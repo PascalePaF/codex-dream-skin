@@ -1,0 +1,11 @@
+.DS_Store
+release/
+runtime/
+*.log
+*.tmp
+Codex Dynamic Skin Verification.png
+Codex Dream Skin Verification.png
+docs/screenshots/
+.idea/
+.vscode/
+*.swp

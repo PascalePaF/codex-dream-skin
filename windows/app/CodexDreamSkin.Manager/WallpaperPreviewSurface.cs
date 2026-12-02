@@ -1,0 +1,455 @@
+using System.Diagnostics;
+using System.Drawing.Imaging;
+using Wpf = System.Windows;
+using WpfMedia = System.Windows.Media;
+using WpfImaging = System.Windows.Media.Imaging;
+
+namespace CodexDreamSkin.Manager;
+
+// Reusable in the manager and in the native underlay's ElementHost. It owns
+// one player, one drawing, and its own disposable copy of each video. Updating
+// presentation never reopens the source or resets playback position.
+internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, IDisposable
+{
+  private readonly string _cacheRoot;
+  private readonly PresentationVisual _visual = new();
+  private MediaContent? _content;
+  private CancellationTokenSource? _loading;
+  private long _sourceRevision;
+  private bool _disposed;
+  private bool _allowAudio = true;
+  private Size _referencePixelSize;
+
+  public WallpaperPreviewSurface() : this(Path.Combine(AppContext.BaseDirectory, "preview-media-cache")) { }
+  public WallpaperPreviewSurface(string cacheRoot)
+  {
+    _cacheRoot = Path.GetFullPath(cacheRoot);
+    Background = WpfMedia.Brushes.Black;
+    ClipToBounds = true;
+    Focusable = false;
+    Children.Add(_visual);
+  }
+
+  public WallpaperPresentation Presentation { get; private set; } = WallpaperPresentation.Default;
+  public string? SourcePath { get; private set; }
+  public Size SourcePixelSize => _content?.SourceSize ?? Size.Empty;
+  public bool IsReady => !_disposed && _content is not null && _content.Failure is null;
+  public bool IsPlaying => !_disposed && _content?.Playing == true;
+  public Exception? LastFailure { get; private set; }
+  public event EventHandler<string>? MediaFailed;
+  internal Wpf.FrameworkElement MediaVisual => _visual;
+  internal double ActualPlaybackSpeed => _content?.Player?.SpeedRatio ?? Presentation.PlaybackSpeed;
+  internal bool ActualIsMuted => _content?.Player?.IsMuted ?? (!_allowAudio || Presentation.IsMuted);
+
+  // The actual wallpaper keeps the default true. A manager preview can set
+  // false to prevent duplicate audio without changing the saved IsMuted draft.
+  public bool AllowAudio
+  {
+    get => _allowAudio;
+    set
+    {
+      VerifyAccess();
+      _allowAudio = value;
+      if (_content?.Player is { } player) ConfigurePlayer(player, Presentation, _content.AudioAllowed, _allowAudio);
+    }
+  }
+
+  // A large preview supplies the official client's physical client dimensions.
+  // Geometry is evaluated there and then scaled into this preview, including
+  // original-size Center/Tile and offsets expressed in target percentages.
+  public Size ReferencePixelSize
+  {
+    get => _referencePixelSize;
+    set
+    {
+      VerifyAccess();
+      if (value != Size.Empty && (value.Width is < 1 or > 32768 || value.Height is < 1 or > 32768))
+        throw new ArgumentOutOfRangeException(nameof(value));
+      _referencePixelSize = value;
+      _visual.ReferencePixelSize = value;
+      _visual.InvalidateVisual();
+    }
+  }
+
+  public void SetPresentation(WallpaperPresentation value)
+  {
+    VerifyAccess();
+    ArgumentNullException.ThrowIfNull(value);
+    value.Validate();
+    // Shader initialization happens before committing the new draft. If the
+    // platform cannot provide it, keep the preceding display and report failure.
+    WallpaperImageEffects.ApplyTo(_visual, value);
+    if (_content?.Player is { } player) ConfigurePlayer(player, value, _content.AudioAllowed, _allowAudio);
+    Presentation = value;
+    _visual.Presentation = value;
+    _visual.InvalidateVisual();
+  }
+
+  public async Task SetSourceAsync(WallpaperItem? item, WpfMedia.ImageSource? fallback = null,
+    CancellationToken token = default)
+  {
+    VerifyAccess();
+    token.ThrowIfCancellationRequested();
+    if (item is null) { CloseMedia(); return; }
+    if (item.Kind == WallpaperKind.Scene)
+    {
+      if (!TrySetStaticPreview(fallback)) CloseMedia();
+      SourcePath = item.Path;
+      return;
+    }
+    var expectedRevision = _sourceRevision + 1;
+    try
+    {
+      await LoadAsync(item.Path, item.Kind, token);
+      if (!_disposed && _sourceRevision == expectedRevision) Play();
+    }
+    catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+    catch (Exception exception) when (exception is not OperationCanceledException)
+    {
+      if (_disposed || _sourceRevision != expectedRevision) return;
+      if (!TrySetStaticPreview(fallback)) CloseMedia();
+      SourcePath = item.Path;
+      LastFailure = exception;
+      MediaFailed?.Invoke(this, exception.Message);
+    }
+  }
+
+  // The native host uses this lower-level operation so preparation failure
+  // cannot be mistaken for a successful thumbnail fallback.
+  public async Task LoadAsync(string path, WallpaperKind kind, CancellationToken token = default)
+  {
+    VerifyAccess();
+    if (kind is not (WallpaperKind.Image or WallpaperKind.Video))
+      throw new InvalidOperationException("场景壁纸需要使用静态预览图。");
+    var revision = ++_sourceRevision;
+    _loading?.Cancel();
+    using var loading = CancellationTokenSource.CreateLinkedTokenSource(token);
+    _loading = loading;
+    var cancellation = loading.Token;
+    MediaContent? candidate = null;
+    try
+    {
+      var full = Path.GetFullPath(path);
+      SettingsStore.EnsureNoReparsePoints(full);
+      if (kind == WallpaperKind.Image)
+      {
+        var image = await Task.Run(() => DecodeImage(full), cancellation);
+        candidate = MediaContent.FromImage(image);
+      }
+      else
+      {
+        var cached = await CopyVideoAsync(full, cancellation);
+        candidate = new MediaContent { CachePath = cached };
+        var player = new WpfMedia.MediaPlayer();
+        candidate.Player = player;
+        candidate.Drawing = new WpfMedia.VideoDrawing { Player = player };
+        ConfigurePlayer(player, Presentation, allowAudio: false);
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var video = candidate;
+        player.MediaOpened += (_, _) =>
+        {
+          if (video.Disposed) return;
+          try
+          {
+            video.SourceSize = new Size(player.NaturalVideoWidth, player.NaturalVideoHeight);
+            NativeWallpaperHost.ValidateSourceSize(video.SourceSize);
+            ((WpfMedia.VideoDrawing)video.Drawing!).Rect = new Wpf.Rect(0, 0, video.SourceSize.Width, video.SourceSize.Height);
+            opened.TrySetResult();
+          }
+          catch (Exception exception) { Fail(video, exception); opened.TrySetException(exception); }
+        };
+        player.MediaFailed += (_, args) =>
+        {
+          if (video.Disposed) return;
+          var exception = new InvalidOperationException("此视频无法由 Windows 播放，请换一份 MP4 或 WebM 壁纸。", args.ErrorException);
+          Fail(video, exception);
+          opened.TrySetException(exception);
+        };
+        player.MediaEnded += (_, _) =>
+        {
+          if (video.Disposed || !video.Playing) return;
+          try { player.Position = TimeSpan.Zero; player.Play(); }
+          catch (Exception exception) { Fail(video, exception); }
+        };
+        player.Open(new Uri(cached, UriKind.Absolute));
+        try { await opened.Task.WaitAsync(TimeSpan.FromSeconds(12), cancellation); }
+        catch (TimeoutException exception) { throw new InvalidOperationException("视频加载超时。", exception); }
+      }
+      cancellation.ThrowIfCancellationRequested();
+      ObjectDisposedException.ThrowIf(_disposed, this);
+      if (revision != _sourceRevision) throw new OperationCanceledException(cancellation);
+      if (candidate.Failure is not null) throw candidate.Failure;
+      var previous = _content;
+      _content = candidate;
+      candidate = null;
+      SourcePath = full;
+      LastFailure = null;
+      _visual.SetSource(_content.Drawing, _content.SourceSize);
+      previous?.Dispose();
+    }
+    finally
+    {
+      candidate?.Dispose();
+      if (ReferenceEquals(_loading, loading)) _loading = null;
+    }
+  }
+
+  public bool TrySetStaticPreview(WpfMedia.ImageSource? source)
+  {
+    VerifyAccess();
+    if (source is not WpfImaging.BitmapSource bitmap) return false;
+    try
+    {
+      NativeWallpaperHost.ValidateSourceSize(new Size(bitmap.PixelWidth, bitmap.PixelHeight));
+      if (!bitmap.IsFrozen)
+      {
+        bitmap = bitmap.CloneCurrentValue();
+        if (!bitmap.CanFreeze) return false;
+        bitmap.Freeze();
+      }
+      var candidate = MediaContent.FromImage(bitmap);
+      CloseMedia();
+      _content = candidate;
+      _visual.SetSource(candidate.Drawing, candidate.SourceSize);
+      return true;
+    }
+    catch (Exception exception) when (exception is InvalidOperationException or ArgumentException or IOException or NotSupportedException)
+    { return false; }
+  }
+
+  public async Task ConfirmPlaybackAsync(CancellationToken token)
+  {
+    VerifyAccess();
+    ThrowIfFailed();
+    var content = _content;
+    if (content?.Player is null) return;
+    StartPlayback(content, allowAudio: false);
+    var clock = Stopwatch.StartNew();
+    var previous = content.Player.Position;
+    var progressed = TimeSpan.Zero;
+    var samples = 0;
+    while (clock.Elapsed < TimeSpan.FromSeconds(5))
+    {
+      await Task.Delay(60, token);
+      ThrowIfFailed();
+      if (_disposed || content.Disposed || !ReferenceEquals(_content, content)) throw new OperationCanceledException(token);
+      var current = content.Player.Position;
+      if (current > previous) { progressed += current - previous; samples++; }
+      previous = current;
+      if (samples >= 2 && progressed >= TimeSpan.FromMilliseconds(120 * Presentation.PlaybackSpeed) &&
+          clock.Elapsed >= TimeSpan.FromMilliseconds(300)) return;
+    }
+    throw new InvalidOperationException("视频未能开始正常播放，原壁纸保持不变。");
+  }
+
+  public void Play()
+  {
+    VerifyAccess();
+    ThrowIfFailed();
+    if (_content is not null) StartPlayback(_content, allowAudio: true);
+  }
+
+  public void Pause()
+  {
+    VerifyAccess();
+    if (_content is not { } content || !content.Playing) return;
+    content.Player?.Pause();
+    content.Playing = false;
+    content.AudioAllowed = false;
+    if (content.Player is not null) content.Player.IsMuted = true;
+  }
+
+  public void CloseMedia()
+  {
+    Dispatcher.VerifyAccess();
+    ++_sourceRevision;
+    _loading?.Cancel();
+    _loading = null;
+    _visual.SetSource(null, Size.Empty);
+    _content?.Dispose();
+    _content = null;
+    SourcePath = null;
+    LastFailure = null;
+  }
+
+  public void Dispose()
+  {
+    if (_disposed) return;
+    CloseMedia();
+    _disposed = true;
+    _visual.Effect = null;
+    Children.Clear();
+  }
+
+  public void ThrowIfFailed()
+  {
+    if (LastFailure is not null || _content?.Failure is not null)
+      throw new InvalidOperationException("壁纸媒体播放失败。", LastFailure ?? _content!.Failure);
+  }
+
+  private new void VerifyAccess()
+  {
+    Dispatcher.VerifyAccess();
+    ObjectDisposedException.ThrowIf(_disposed, this);
+  }
+
+  private void StartPlayback(MediaContent content, bool allowAudio)
+  {
+    content.AudioAllowed = allowAudio;
+    if (content.Player is not null)
+    {
+      ConfigurePlayer(content.Player, Presentation, allowAudio, _allowAudio);
+      if (!content.Playing) content.Player.Play();
+    }
+    content.Playing = true;
+  }
+
+  internal static void ConfigurePlayer(WpfMedia.MediaPlayer player, WallpaperPresentation presentation,
+    bool allowAudio, bool surfaceAllowsAudio = true)
+  {
+    player.SpeedRatio = presentation.PlaybackSpeed;
+    player.IsMuted = !allowAudio || !surfaceAllowsAudio || presentation.IsMuted;
+    player.Volume = 1;
+  }
+
+  private void Fail(MediaContent content, Exception exception)
+  {
+    if (_disposed || content.Disposed) return;
+    content.Failure ??= exception;
+    if (!ReferenceEquals(content, _content)) return;
+    LastFailure = content.Failure;
+    MediaFailed?.Invoke(this, content.Failure.Message);
+  }
+
+  private static WpfImaging.BitmapSource DecodeImage(string path)
+  {
+    using var image = NativeWallpaperHost.LoadOriginalImage(path);
+    var data = image.LockBits(new Rectangle(Point.Empty, image.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+    try
+    {
+      var source = WpfImaging.BitmapSource.Create(image.Width, image.Height, 96, 96,
+        WpfMedia.PixelFormats.Pbgra32, null, data.Scan0, checked(data.Stride * image.Height), data.Stride);
+      source.Freeze();
+      return source;
+    }
+    finally { image.UnlockBits(data); }
+  }
+
+  private async Task<string> CopyVideoAsync(string path, CancellationToken token)
+  {
+    if (_cacheRoot.StartsWith(@"\\", StringComparison.Ordinal)) throw new IOException("视频缓存必须位于本机磁盘。");
+    SettingsStore.EnsureNoReparsePoints(_cacheRoot);
+    Directory.CreateDirectory(_cacheRoot);
+    SettingsStore.EnsureNoReparsePoints(_cacheRoot);
+    var extension = Path.GetExtension(path).ToLowerInvariant();
+    if (extension is not (".mp4" or ".webm")) throw new InvalidOperationException("视频只支持 MP4 和 WebM。");
+    var destination = Path.Combine(_cacheRoot, "wallpaper-" + Guid.NewGuid().ToString("N") + extension);
+    try
+    {
+      await using var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+        65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
+      if (source.Length is < 1 or > 128L * 1024 * 1024) throw new InvalidDataException("视频必须为非空文件且不能超过 128 MB。");
+      await using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write,
+        FileShare.None, 65536, FileOptions.Asynchronous);
+      var buffer = new byte[65536];
+      long total = 0;
+      int count;
+      while ((count = await source.ReadAsync(buffer, token)) > 0)
+      {
+        total += count;
+        if (total > 128L * 1024 * 1024) throw new InvalidDataException("视频超过 128 MB，已停止加载。");
+        await output.WriteAsync(buffer.AsMemory(0, count), token);
+      }
+      return destination;
+    }
+    catch { DeleteCache(destination); throw; }
+  }
+
+  private static void DeleteCache(string path)
+  {
+    void Delete()
+    {
+      SettingsStore.EnsureNoReparsePoints(path);
+      File.Delete(path);
+    }
+    try { Delete(); }
+    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+    {
+      _ = Task.Run(async () =>
+      {
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+          await Task.Delay(250);
+          try { Delete(); return; }
+          catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+      });
+    }
+  }
+
+  private sealed class MediaContent : IDisposable
+  {
+    public WpfMedia.MediaPlayer? Player;
+    public WpfMedia.Drawing? Drawing;
+    public Size SourceSize;
+    public string? CachePath;
+    public Exception? Failure;
+    public bool Disposed, Playing, AudioAllowed;
+    public static MediaContent FromImage(WpfImaging.BitmapSource source) => new()
+    {
+      SourceSize = new Size(source.PixelWidth, source.PixelHeight),
+      Drawing = new WpfMedia.ImageDrawing(source, new Wpf.Rect(0, 0, source.PixelWidth, source.PixelHeight)),
+    };
+    public void Dispose()
+    {
+      if (Disposed) return;
+      Disposed = true;
+      try { Player?.Close(); }
+      catch (Exception exception) when (exception is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
+      if (Drawing is WpfMedia.VideoDrawing video) video.Player = null;
+      if (Drawing is WpfMedia.ImageDrawing image) image.ImageSource = null;
+      Player = null;
+      Drawing = null;
+      if (CachePath is not null) DeleteCache(CachePath);
+      CachePath = null;
+    }
+  }
+
+  private sealed class PresentationVisual : Wpf.FrameworkElement
+  {
+    private WpfMedia.Drawing? _drawing;
+    private Size _sourceSize;
+    public WallpaperPresentation Presentation { get; set; } = WallpaperPresentation.Default;
+    public Size ReferencePixelSize { get; set; }
+    public PresentationVisual()
+    {
+      IsHitTestVisible = false;
+      Focusable = false;
+      ClipToBounds = true;
+      SnapsToDevicePixels = true;
+      UseLayoutRounding = true;
+    }
+    public void SetSource(WpfMedia.Drawing? drawing, Size size)
+    { _drawing = drawing; _sourceSize = size; InvalidateVisual(); }
+    protected override void OnRender(WpfMedia.DrawingContext context)
+    {
+      base.OnRender(context);
+      if (_drawing is null || _sourceSize.IsEmpty || RenderSize.Width <= 0 || RenderSize.Height <= 0) return;
+      var dpi = WpfMedia.VisualTreeHelper.GetDpi(this);
+      var reference = ReferencePixelSize.IsEmpty
+        ? new Size((int)Math.Round(RenderSize.Width * dpi.DpiScaleX), (int)Math.Round(RenderSize.Height * dpi.DpiScaleY))
+        : ReferencePixelSize;
+      if (reference.Width < 1 || reference.Height < 1) return;
+      WpfMedia.RenderOptions.SetBitmapScalingMode(this,
+        (Presentation.Fit is WallpaperFitMode.Center or WallpaperFitMode.Tile) && Presentation.ZoomPercent == 100
+          ? WpfMedia.BitmapScalingMode.NearestNeighbor : WpfMedia.BitmapScalingMode.HighQuality);
+      var brush = NativeWallpaperHost.CreatePresentationBrush(_drawing, _sourceSize, reference, Presentation,
+        reference.Width / RenderSize.Width, reference.Height / RenderSize.Height);
+      context.DrawRectangle(brush, null, new Wpf.Rect(RenderSize));
+    }
+    protected override void OnRenderSizeChanged(Wpf.SizeChangedInfo info)
+    { base.OnRenderSizeChanged(info); InvalidateVisual(); }
+    protected override void OnDpiChanged(Wpf.DpiScale oldDpi, Wpf.DpiScale newDpi)
+    { base.OnDpiChanged(oldDpi, newDpi); InvalidateVisual(); }
+  }
+}

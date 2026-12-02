@@ -1,0 +1,70 @@
+name: Windows custom edition
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-custom-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '8.0.x'
+      - name: Validate product and runtime versions
+        shell: pwsh
+        run: |
+          $product = (Get-Content VERSION -Raw).Trim()
+          if ($product -notmatch '^V\d+\.\d+\.\d+(\.[AB]\d+)?$') { throw 'Invalid product version' }
+          $engine = (Get-Content windows/VERSION -Raw).Trim()
+          [xml]$manager = Get-Content windows/app/CodexDreamSkin.Manager/CodexDreamSkin.Manager.csproj -Raw
+          if ($manager.Project.PropertyGroup.Version -ne $engine) { throw 'Runtime version mismatch' }
+          if ((Get-Content macos/VERSION -Raw).Trim() -ne $engine) { throw 'Retained platform runtime mismatch' }
+      - name: Portable Windows regressions
+        shell: pwsh
+        run: |
+          $nodeTests = @(Get-ChildItem -Path 'windows/tests/*.test.mjs','tools/*.test.mjs' | ForEach-Object { $_.FullName })
+          node --test @nodeTests
+          if ($LASTEXITCODE -ne 0) { throw 'Node tests failed' }
+          node windows/scripts/injector.mjs --check-payload
+          if ($LASTEXITCODE -ne 0) { throw 'Payload check failed' }
+          $env:PSModulePath = "$env:WINDIR\System32\WindowsPowerShell\v1.0\Modules;$env:ProgramFiles\WindowsPowerShell\Modules"
+          powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File windows/tests/run-tests.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Windows tests failed' }
+      - name: Build manager and run isolated self-tests
+        shell: pwsh
+        run: |
+          $nodeExe = (Get-Command node.exe).Source
+          $version = (& $nodeExe --version).Trim()
+          if ($version -notmatch '^v22\.\d+\.\d+$') { throw 'Unexpected Node version' }
+          $license = Join-Path $env:RUNNER_TEMP 'NODE-LICENSE.txt'
+          Invoke-WebRequest "https://raw.githubusercontent.com/nodejs/node/$version/LICENSE" -OutFile $license
+          if ((Get-Item $license).Length -lt 1000) { throw 'Incomplete Node license' }
+          $output = Join-Path $env:GITHUB_WORKSPACE 'artifacts/manager'
+          dotnet publish windows/app/CodexDreamSkin.Manager/CodexDreamSkin.Manager.csproj -c Release -r win-x64 -o $output "-p:NodeExe=$nodeExe" "-p:NodeLicense=$license"
+          if ($LASTEXITCODE -ne 0) { throw 'Manager build failed' }
+          $test = Start-Process (Join-Path $output 'CodexDreamSkinManager.exe') -ArgumentList '--self-test' -WindowStyle Hidden -PassThru -Wait
+          if ($test.ExitCode -ne 0) { throw 'Manager self-test failed' }
+      - name: Build and test modern Setup
+        shell: pwsh
+        run: |
+          ./windows/installer/build-local-release.ps1 -ManagerExe (Join-Path $env:GITHUB_WORKSPACE 'artifacts/manager/CodexDreamSkinManager.exe') -OutputDirectory (Join-Path $env:GITHUB_WORKSPACE 'artifacts/setup') -WorkingDirectory (Join-Path $env:RUNNER_TEMP 'setup-build')
+      - name: Retain tested build
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: codex-dream-skin-windows
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 7

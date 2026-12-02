@@ -1,0 +1,52 @@
+using System.Text.Json;
+
+namespace CodexDreamSkin.Manager;
+
+// Keep schema 1 and its original fields readable by A5/A6. Advanced values are
+// optional and default independently, so an older preference file is unchanged.
+internal static class WallpaperPresentationStorage
+{
+  public static string Serialize(WallpaperPresentation value)
+  {
+    value.Validate();
+    return JsonSerializer.Serialize(new
+    {
+      schemaVersion = 1, revealPercent = value.RevealPercent, fit = value.Fit.ToString(),
+      zoomPercent = value.ZoomPercent, offsetXPercent = value.OffsetXPercent, offsetYPercent = value.OffsetYPercent,
+      brightness = value.Brightness, contrast = value.Contrast, saturation = value.Saturation, hue = value.Hue,
+      gamma = value.Gamma, playbackSpeed = value.PlaybackSpeed, isMuted = value.IsMuted,
+      pauseWhenFullscreen = value.PauseWhenFullscreen, pauseOnBattery = value.PauseOnBattery,
+    });
+  }
+
+  public static WallpaperPresentation Read(JsonElement root)
+  {
+    if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("schemaVersion", out var schema) ||
+        schema.ValueKind != JsonValueKind.Number || !schema.TryGetInt32(out var version) || version != 1)
+      return WallpaperPresentation.Default;
+    return new WallpaperPresentation(Integer("revealPercent", 25, 0, 60), WallpaperPresentation.ReadStoredFit(root))
+    {
+      ZoomPercent = Number("zoomPercent", 100, 25, 300),
+      OffsetXPercent = Number("offsetXPercent", 0, -100, 100),
+      OffsetYPercent = Number("offsetYPercent", 0, -100, 100),
+      Brightness = Integer("brightness", 0, -100, 100),
+      Contrast = Integer("contrast", 0, -100, 100),
+      Saturation = Integer("saturation", 0, -100, 100),
+      Hue = Integer("hue", 0, -180, 180),
+      Gamma = Number("gamma", 1, 0.2, 3),
+      PlaybackSpeed = Number("playbackSpeed", 1, 0.25, 3),
+      IsMuted = Boolean("isMuted", true),
+      PauseWhenFullscreen = Boolean("pauseWhenFullscreen", false),
+      PauseOnBattery = Boolean("pauseOnBattery", false),
+    };
+
+    int Integer(string key, int fallback, int min, int max) =>
+      root.TryGetProperty(key, out var element) && element.ValueKind == JsonValueKind.Number &&
+      element.TryGetInt32(out var number) && number >= min && number <= max ? number : fallback;
+    double Number(string key, double fallback, double min, double max) =>
+      root.TryGetProperty(key, out var element) && element.ValueKind == JsonValueKind.Number &&
+      element.TryGetDouble(out var number) && double.IsFinite(number) && number >= min && number <= max ? number : fallback;
+    bool Boolean(string key, bool fallback) => root.TryGetProperty(key, out var element) &&
+      element.ValueKind is JsonValueKind.True or JsonValueKind.False ? element.GetBoolean() : fallback;
+  }
+}

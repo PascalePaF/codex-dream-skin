@@ -1,0 +1,114 @@
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace CodexDreamSkin.Setup;
+
+internal static class InstallFiles
+{
+  public const string ProductId = "PascalePaF.codex-dream-skin.native";
+  public const string Manager = @"payload\CodexDreamSkinManager.exe";
+  public const string Setup = "codex-dream-skin.setup.exe";
+  public const string Icon = "codex-dream-skin.ico";
+  public const string License = "codex-dream-skin.LICENSE.txt";
+  public const string Manifest = "codex-dream-skin.install.json";
+  public const string DefaultRoot = @"D:\EnglishDownloadInstallPath\Codex-Dynamic-Skin\App";
+  public static readonly string[] Owned = { Manager, Setup, Icon, License };
+  public static readonly JsonSerializerOptions Json = new()
+  { WriteIndented = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, MaxDepth = 10 };
+
+  public static string Root(string path)
+  {
+    if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal) ||
+      path.IndexOf(':', 2) >= 0 || path.Contains('"')) throw new IOException("请选择本机磁盘上的独立程序文件夹。");
+    var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar);
+    if (full.Length < 4 || full.Length > 210 || full.Equals(Path.GetPathRoot(full)?.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+      throw new IOException("不能把磁盘根目录作为程序文件夹。");
+    foreach (var system in new[] { Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+      Environment.GetFolderPath(Environment.SpecialFolder.System), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) })
+      if (!string.IsNullOrEmpty(system) && full.Equals(Path.GetFullPath(system).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+        throw new IOException("请选择独立的程序文件夹。");
+    Safe(full); return full;
+  }
+  public static string At(string root, string relative)
+  {
+    if (!Owned.Contains(relative, StringComparer.Ordinal) && relative != Manifest)
+      throw new IOException("安装清单包含不属于程序的文件。");
+    var path = Path.GetFullPath(Path.Combine(root, relative));
+    if (!path.StartsWith(root.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) throw new IOException("安装路径越界。");
+    Safe(path); return path;
+  }
+  public static void Safe(string path)
+  {
+    for (var current = Path.GetFullPath(path); current is not null; current = Path.GetDirectoryName(current))
+    {
+      try
+      {
+        if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+          throw new IOException("为保护已有数据，安装器不接受目录联接或符号链接。");
+      }
+      catch (FileNotFoundException) { }
+      catch (DirectoryNotFoundException) { }
+    }
+  }
+  public static string Hash(string path)
+  { Safe(path); using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read); return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant(); }
+  public static bool IsHash(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
+  public static InstallManifest? ReadManifest(string root)
+  {
+    var path = At(root, Manifest);
+    if (!File.Exists(path)) return null;
+    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+    if (stream.Length is < 1 or > 32768) throw new IOException("安装清单大小无效。");
+    var manifest = JsonSerializer.Deserialize<InstallManifest>(stream, Json) ?? throw new IOException("安装清单无效。");
+    if (manifest.Schema != 1 || manifest.Product != ProductId || !Guid.TryParseExact(manifest.InstallationId, "N", out _) ||
+      !string.Equals(Root(manifest.Root), root, StringComparison.OrdinalIgnoreCase) || manifest.Files is null || manifest.Files.Count != Owned.Length ||
+      manifest.Files.Keys.Any(name => !Owned.Contains(name, StringComparer.Ordinal)) ||
+      manifest.Files.Values.Any(file => file is null || file.Length is < 1 or > 2L * 1024 * 1024 * 1024 || !IsHash(file.Sha256)))
+      throw new IOException("安装清单不能确认此目录的程序归属。");
+    return manifest;
+  }
+  public static void Verify(string path, OwnedFile expected)
+  {
+    Safe(path);
+    if (!File.Exists(path) || new FileInfo(path).Length != expected.Length || Hash(path) != expected.Sha256)
+      throw new IOException("程序文件已发生变化，安装器已停止，以免覆盖其他文件：" + Path.GetFileName(path));
+  }
+  public static OwnedFile Describe(string path) => new(new FileInfo(path).Length, Hash(path));
+  public static void DeleteVerified(string path, OwnedFile expected)
+  { Verify(path, expected); File.Delete(path); }
+  public static void DeleteEmpty(string path)
+  {
+    Safe(path);
+    if (Directory.Exists(path) && !Directory.EnumerateFileSystemEntries(path).Any()) Directory.Delete(path, recursive: false);
+  }
+}
+
+internal sealed record OwnedFile(long Length, string Sha256);
+internal sealed record InstallManifest(int Schema, string Product, string InstallationId, string Root,
+  string Version, Dictionary<string, OwnedFile> Files);
+internal sealed record PackageMetadata(string Version, string ManagerSha256, string IconSha256,
+  string LicenseSha256, string[] LegacyManagerSha256);
+internal sealed record SetupProgress(double Percent, string Message);
+
+internal sealed class SetupPayload
+{
+  public required PackageMetadata Metadata { get; init; }
+  public required Func<string, Stream> Open { get; init; }
+  public required string SelfPath { get; init; }
+  public static SetupPayload Embedded()
+  {
+    var assembly = Assembly.GetExecutingAssembly();
+    Stream Resource(string name) => assembly.GetManifestResourceStream(name) ?? throw new IOException("安装包不完整，请重新下载。");
+    using var metadataStream = Resource("Setup.Metadata");
+    var metadata = JsonSerializer.Deserialize<PackageMetadata>(metadataStream, InstallFiles.Json) ?? throw new IOException("安装包信息无效。");
+    if (string.IsNullOrWhiteSpace(metadata.Version) || metadata.Version.Length > 64 ||
+      new[] { metadata.ManagerSha256, metadata.IconSha256, metadata.LicenseSha256 }.Any(hash => !InstallFiles.IsHash(hash)) ||
+      metadata.LegacyManagerSha256 is null || metadata.LegacyManagerSha256.Length > 32 || metadata.LegacyManagerSha256.Any(hash => !InstallFiles.IsHash(hash)))
+      throw new IOException("安装包校验信息无效。");
+    return new SetupPayload { Metadata = metadata, SelfPath = Environment.ProcessPath ?? throw new IOException("无法识别安装器路径。"),
+      Open = name => Resource(name switch { InstallFiles.Manager => "Setup.Manager", InstallFiles.Icon => "DreamSkin.Brand.Icon.ico",
+        InstallFiles.License => "Setup.License", _ => throw new IOException("未知程序资源。") }) };
+  }
+}

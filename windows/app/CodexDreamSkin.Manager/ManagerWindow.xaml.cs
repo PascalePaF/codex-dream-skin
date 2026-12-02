@@ -1,0 +1,801 @@
+using System.ComponentModel;
+using System.Collections.Specialized;
+using System.Diagnostics;
+using System.Globalization;
+using System.Windows;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Interop;
+using System.Windows.Threading;
+using WpfContextMenu = System.Windows.Controls.ContextMenu;
+using WpfMenuItem = System.Windows.Controls.MenuItem;
+using WpfListBoxItem = System.Windows.Controls.ListBoxItem;
+using WpfContextMenuEventArgs = System.Windows.Controls.ContextMenuEventArgs;
+using WpfMouseButtonEventArgs = System.Windows.Input.MouseButtonEventArgs;
+using WpfMouseEventArgs = System.Windows.Input.MouseEventArgs;
+using WpfDragEventArgs = System.Windows.DragEventArgs;
+using WpfTextBox = System.Windows.Controls.TextBox;
+using Forms = System.Windows.Forms;
+
+namespace CodexDreamSkin.Manager;
+
+public partial class ManagerWindow : System.Windows.Window, IDisposable
+{
+  private readonly ManagerViewModel _viewModel;
+  private readonly bool _minimized;
+  private readonly bool _enableTray;
+  private readonly DispatcherTimer _statusTimer;
+  private readonly DispatcherTimer _previewTimer;
+  private readonly WallpaperPreviewSurface _previewSurface;
+  private readonly OfficialWindowPreview _officialPreview = new();
+  private WallpaperCard? _previewCard;
+  private IReadOnlyCollection<string> _officialPreviewExecutables = Array.Empty<string>();
+  private long _officialPreviewRequest;
+  private bool _advancedOpen;
+  private bool _expandedPreview;
+  private System.Windows.Rect? _collapsedWindowBounds;
+  private readonly double _collapsedMinWidth;
+  private readonly double _collapsedMinHeight;
+  private readonly ManagerTheme _theme;
+  private const string GroupDragFormat = "CodexDreamSkin.LibraryGroup";
+  private System.Windows.Point? _groupDragOrigin;
+  private string? _dragGroupId;
+  private bool _draggingGroup;
+  private readonly HashSet<string> _previewExcludedProjects = new(StringComparer.OrdinalIgnoreCase);
+  private GroupDropAdorner? _groupDropAdorner;
+  private System.Windows.Documents.AdornerLayer? _groupAdornerLayer;
+  private Forms.NotifyIcon? _tray;
+  private System.Drawing.Icon? _trayIcon;
+  private bool _exitRequested;
+  private bool _disposed;
+  internal FrameworkElement RootView => RootGrid;
+  internal ManagerViewModel ViewModel => _viewModel;
+  internal ManagerTheme Theme => _theme;
+  internal Task PreviewReady { get; private set; } = Task.CompletedTask;
+  internal bool IsAdvancedOpen => _advancedOpen;
+  internal bool IsExpandedPreview => _expandedPreview;
+  public static readonly DependencyProperty OfficialPreviewMessageProperty = DependencyProperty.Register(nameof(OfficialPreviewMessage),
+    typeof(string), typeof(ManagerWindow), new PropertyMetadata(""));
+  public string OfficialPreviewMessage { get => (string)GetValue(OfficialPreviewMessageProperty); private set => SetValue(OfficialPreviewMessageProperty, value); }
+
+  internal ManagerWindow(ManagerViewModel viewModel, bool minimized = false, bool enableTray = true, string? previewCacheRoot = null)
+  {
+    _viewModel = viewModel; _minimized = minimized; _enableTray = enableTray;
+    _theme = new ManagerTheme(viewModel.IsLightTheme);
+    _previewSurface = previewCacheRoot is null ? new WallpaperPreviewSurface() : new WallpaperPreviewSurface(previewCacheRoot);
+    _previewSurface.AllowAudio = false;
+    InitializeComponent();
+    _collapsedMinWidth = MinWidth;
+    _collapsedMinHeight = MinHeight;
+    SmallPreviewHost.Content = _previewSurface;
+    _previewSurface.MediaFailed += OnPreviewFailed;
+    OfficialPreviewNotice.SetBinding(System.Windows.Controls.TextBlock.TextProperty,
+      new System.Windows.Data.Binding(nameof(OfficialPreviewMessage)) { Source = this });
+    _theme.Register(this);
+    _theme.Register(RootGrid.Resources);
+    SetResourceReference(BackgroundProperty, "CanvasBrush");
+    SetResourceReference(ForegroundProperty, "TextBrush");
+    RootGrid.DataContext = viewModel;
+    Title = BrandResources.Name;
+    Icon = BrandResources.WindowIcon;
+    SidebarBrandLogo.Source = BrandResources.Logo;
+    SidebarBrandName.Text = BrandResources.Name;
+    ModernWindowChrome.Configure(this, resizable: true, captionHeight: 48);
+    var caption = ModernWindowChrome.CreateTitleBar(this, BrandResources.Name, resizable: true);
+    caption.SetResourceReference(System.Windows.Controls.Panel.BackgroundProperty, "CaptionBrush");
+    TitleBarHost.Content = caption;
+    FitSelector.ItemsSource = ManagerViewModel.FitChoices;
+    ExpandedFitSelector.ItemsSource = ManagerViewModel.FitChoices;
+    CardSizeSelector.ItemsSource = new[] { new UiChoice<int>(180, "小"), new UiChoice<int>(226, "中"), new UiChoice<int>(300, "大") };
+    CloseBehaviorSelector.ItemsSource = new[] { new UiChoice<bool>(true, "隐藏到托盘"), new UiChoice<bool>(false, "退出管理器") };
+    RestorePaneLayout();
+    _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+    _statusTimer.Tick += (_, _) => _viewModel.RefreshStatus();
+    _previewTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+    _previewTimer.Tick += (_, _) => UpdateOfficialPreview();
+    _viewModel.PropertyChanged += ViewModelChanged;
+    _viewModel.Wallpapers.CollectionChanged += WallpapersChanged;
+    if (enableTray) CreateTray();
+    Loaded += OnLoaded;
+    Closing += OnClosing;
+    Closed += (_, _) => Dispose();
+    LocationChanged += (_, _) => UpdateOfficialPreview();
+    StateChanged += (_, _) => UpdatePreviewVisibility();
+    IsVisibleChanged += (_, _) => UpdatePreviewVisibility();
+    UpdatePreview();
+    UpdateContentVisibility();
+    UpdateLibraryEmptyState();
+  }
+
+  private async void OnLoaded(object sender, RoutedEventArgs args)
+  {
+    await _viewModel.InitializeAsync();
+    if (_disposed) return;
+    if (_enableTray) _statusTimer.Start();
+    if (_minimized && _enableTray) Hide();
+    UpdatePreview();
+    UpdatePreviewVisibility();
+  }
+
+  internal void ShowManager()
+  {
+    if (_disposed) return;
+    Show();
+    if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+    Activate();
+    UpdatePreview();
+  }
+
+  internal void RequestExit()
+  {
+    if (_exitRequested || _disposed) return;
+    _exitRequested = true;
+    Close();
+  }
+
+  private void OnClosing(object? sender, CancelEventArgs args)
+  {
+    if (_exitRequested || !_enableTray || !_viewModel.CloseToTray) return;
+    args.Cancel = true;
+    _previewSurface.Pause();
+    HideOfficialPreview();
+    Hide();
+  }
+
+  public void Dispose()
+  {
+    if (_disposed) return;
+    _disposed = true;
+    _statusTimer.Stop();
+    _previewTimer.Stop();
+    _viewModel.PropertyChanged -= ViewModelChanged;
+    _viewModel.Wallpapers.CollectionChanged -= WallpapersChanged;
+    ClearGroupDropAdorner();
+    _officialPreviewRequest++;
+    if (_previewCard is not null) _previewCard.PropertyChanged -= PreviewCardChanged;
+    _previewSurface.MediaFailed -= OnPreviewFailed;
+    _previewSurface.Dispose();
+    _officialPreview.Dispose();
+    if (_tray is not null) { _tray.Visible = false; _tray.ContextMenuStrip?.Dispose(); _tray.Dispose(); _tray = null; }
+    _trayIcon?.Dispose(); _trayIcon = null;
+  }
+
+  private void CreateTray()
+  {
+    var menu = new Forms.ContextMenuStrip();
+    menu.Items.Add("打开 " + BrandResources.Name, null, (_, _) => Dispatcher.Invoke(ShowManager));
+    menu.Items.Add("暂停 / 恢复壁纸", null, (_, _) => Dispatcher.Invoke(async () => await _viewModel.TogglePauseAsync()));
+    menu.Items.Add(new Forms.ToolStripSeparator());
+    menu.Items.Add("退出管理器", null, (_, _) => Dispatcher.Invoke(RequestExit));
+    _trayIcon = BrandResources.CreateTrayIcon();
+    _tray = new Forms.NotifyIcon
+    {
+      Icon = _trayIcon, Text = BrandResources.Name, ContextMenuStrip = menu, Visible = true,
+    };
+    _tray.DoubleClick += (_, _) => Dispatcher.Invoke(ShowManager);
+    UpdateTrayTheme();
+  }
+
+  private void UpdateTrayTheme()
+  {
+    if (_tray?.ContextMenuStrip is not { } menu) return;
+    var background = (SolidColorBrush)RootGrid.FindResource("RaisedBrush");
+    var foreground = (SolidColorBrush)RootGrid.FindResource("TextBrush");
+    menu.BackColor = System.Drawing.Color.FromArgb(background.Color.R, background.Color.G, background.Color.B);
+    menu.ForeColor = System.Drawing.Color.FromArgb(foreground.Color.R, foreground.Color.G, foreground.Color.B);
+    foreach (Forms.ToolStripItem item in menu.Items) { item.BackColor = menu.BackColor; item.ForeColor = menu.ForeColor; }
+  }
+
+  private void ViewModelChanged(object? sender, PropertyChangedEventArgs args)
+  {
+    if (args.PropertyName == nameof(ManagerViewModel.IsApplying) && _viewModel.IsApplying) ApplicationProgress.ResetForApplication();
+    if (args.PropertyName == nameof(ManagerViewModel.SelectedWallpaper)) UpdatePreview();
+    if (args.PropertyName == nameof(ManagerViewModel.SelectedGroup)) SetExpandedPreview(false);
+    if (args.PropertyName == nameof(ManagerViewModel.DraftPresentation))
+    { SetPreviewPresentation(); UpdateOfficialPreview(); }
+    if (args.PropertyName == nameof(ManagerViewModel.IsSettingsPage))
+    {
+      if (_viewModel.IsSettingsPage) { SetExpandedPreview(false); SetAdvancedOpen(false); }
+      UpdateContentVisibility();
+      UpdatePreview();
+    }
+    if (args.PropertyName == nameof(ManagerViewModel.IsLightTheme))
+    { _theme.Apply(_viewModel.IsLightTheme); UpdateTrayTheme(); }
+    if (args.PropertyName is nameof(ManagerViewModel.SearchText) or nameof(ManagerViewModel.SelectedGroup)) UpdateLibraryEmptyState();
+  }
+
+  private void WallpapersChanged(object? sender, NotifyCollectionChangedEventArgs args) => UpdateLibraryEmptyState();
+  private void UpdateLibraryEmptyState()
+  {
+    var searching = !string.IsNullOrWhiteSpace(_viewModel.SearchText);
+    ClearSearchButton.Visibility = _viewModel.SearchText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    LibraryEmptyState.Visibility = _viewModel.Wallpapers.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    EmptyLibraryTitle.Text = searching ? "没有找到壁纸" :
+      _viewModel.SelectedGroup?.Id is not (null or WallpaperLibraryState.AllGroupId) ? "这个分组还没有壁纸" : "还没有壁纸";
+    EmptyLibraryDescription.Text = searching ? "试试其他关键词" : "拖入图片或视频，开始你的壁纸库";
+    EmptyClearSearchButton.Visibility = searching ? Visibility.Visible : Visibility.Collapsed;
+  }
+  private void OnClearSearch(object sender, RoutedEventArgs args)
+  {
+    _viewModel.SearchText = "";
+    FocusSearch();
+  }
+  private void FocusSearch()
+  {
+    SetExpandedPreview(false);
+    _viewModel.IsSettingsPage = false;
+    System.Windows.Input.FocusManager.SetFocusedElement(RootGrid, SearchBox);
+    SearchBox.Focus();
+    SearchBox.SelectAll();
+  }
+  private void OnWindowPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs args)
+  {
+    if (HandleShortcut(args.Key, System.Windows.Input.Keyboard.Modifiers)) args.Handled = true;
+  }
+  internal bool HandleShortcut(System.Windows.Input.Key key, System.Windows.Input.ModifierKeys modifiers)
+  {
+    if (key == System.Windows.Input.Key.F && modifiers == System.Windows.Input.ModifierKeys.Control)
+    { FocusSearch(); return true; }
+    if (key != System.Windows.Input.Key.Escape || modifiers != System.Windows.Input.ModifierKeys.None) return false;
+    var editing = EnumerateVisuals(RootGrid).OfType<InlineEditText>().Where(editor => editor.IsEditing).ToArray();
+    if (editing.Length > 0)
+    {
+      foreach (var editor in editing) editor.CancelEdit();
+      return true;
+    }
+    if (_advancedOpen) { SetAdvancedOpen(false); return true; }
+    if (_expandedPreview) { SetExpandedPreview(false); return true; }
+    return false;
+  }
+  private static IEnumerable<DependencyObject> EnumerateVisuals(DependencyObject root)
+  {
+    yield return root;
+    if (root is not Visual) yield break;
+    for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
+      foreach (var child in EnumerateVisuals(VisualTreeHelper.GetChild(root, index))) yield return child;
+  }
+
+  // Only an ordinary FileDrop is accepted. The group reorder payload stays
+  // private to the sidebar; neither path changes or moves a source file.
+  internal static bool TryReadDroppedFiles(System.Windows.IDataObject data, out string[] paths)
+  {
+    paths = Array.Empty<string>();
+    try
+    {
+      if (data.GetDataPresent(GroupDragFormat, autoConvert: false) ||
+          !data.GetDataPresent(System.Windows.DataFormats.FileDrop, autoConvert: false) ||
+          data.GetData(System.Windows.DataFormats.FileDrop, autoConvert: false) is not string[] supplied ||
+          supplied.Length is < 1 || supplied.Length > WallpaperLibraryState.MaximumItems) return false;
+      var unique = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+      foreach (var path in supplied)
+      {
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path)) return false;
+        var full = Path.GetFullPath(path);
+        if (!WallpaperCatalog.IsSupported(full) || !File.Exists(full) || Directory.Exists(full)) return false;
+        unique.Add(full);
+      }
+      paths = unique.ToArray();
+      return paths.Length > 0;
+    }
+    catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException or System.Runtime.InteropServices.ExternalException)
+    { return false; }
+  }
+  private void OnLibraryDragOver(object sender, WpfDragEventArgs args)
+  {
+    var accepted = (args.AllowedEffects & System.Windows.DragDropEffects.Copy) != 0 && TryReadDroppedFiles(args.Data, out _);
+    args.Effects = accepted ? System.Windows.DragDropEffects.Copy : System.Windows.DragDropEffects.None;
+    LibraryDropOverlay.Visibility = accepted ? Visibility.Visible : Visibility.Collapsed;
+    args.Handled = true;
+  }
+  private void OnLibraryDragLeave(object sender, WpfDragEventArgs args)
+  {
+    var point = args.GetPosition(LibraryPage);
+    if (point.X < 0 || point.Y < 0 || point.X > LibraryPage.ActualWidth || point.Y > LibraryPage.ActualHeight)
+      LibraryDropOverlay.Visibility = Visibility.Collapsed;
+  }
+  private async void OnLibraryDrop(object sender, WpfDragEventArgs args)
+  {
+    LibraryDropOverlay.Visibility = Visibility.Collapsed;
+    args.Handled = true;
+    args.Effects = System.Windows.DragDropEffects.None;
+    if ((args.AllowedEffects & System.Windows.DragDropEffects.Copy) == 0) return;
+    if (TryReadDroppedFiles(args.Data, out _)) args.Effects = System.Windows.DragDropEffects.Copy;
+    await ImportDroppedFilesAsync(args.Data);
+  }
+  internal async Task<bool> ImportDroppedFilesAsync(System.Windows.IDataObject data)
+  {
+    if (!TryReadDroppedFiles(data, out var paths))
+    {
+      _viewModel.ReportError(new ArgumentException("请拖入 PNG、JPEG、WebP、MP4 或 WebM 文件。"));
+      return false;
+    }
+    await _viewModel.AddLocalFilesAsync(paths);
+    return !_viewModel.IsErrorMessage;
+  }
+
+  private void UpdatePreview()
+  {
+    if (_disposed) return;
+    if (!ReferenceEquals(_previewCard, _viewModel.SelectedWallpaper))
+    {
+      if (_previewCard is not null) _previewCard.PropertyChanged -= PreviewCardChanged;
+      _previewCard = _viewModel.SelectedWallpaper;
+      if (_previewCard is not null) _previewCard.PropertyChanged += PreviewCardChanged;
+    }
+    SetPreviewPresentation();
+    if (_viewModel.IsSettingsPage || (_previewCard is { } card && _previewExcludedProjects.Any(project => IsPathInside(card.Item.Path, project))))
+    { _previewSurface.CloseMedia(); return; }
+    PreviewReady = LoadPreviewAsync();
+  }
+  private void SetPreviewPresentation()
+  {
+    try { _previewSurface.SetPresentation(_viewModel.DraftPresentation); }
+    catch (Exception error) { _viewModel.ReportError(error); }
+  }
+  private async Task LoadPreviewAsync()
+  {
+    try
+    {
+      await _previewSurface.SetSourceAsync(_previewCard?.Item, _previewCard?.Thumbnail);
+      if (_disposed) return;
+      if (!IsVisible || WindowState == WindowState.Minimized) _previewSurface.Pause();
+      UpdateOfficialPreview();
+    }
+    catch (OperationCanceledException) { }
+    catch (Exception error) { if (!_disposed) _viewModel.ReportError(error); }
+  }
+  private void PreviewCardChanged(object? sender, PropertyChangedEventArgs args)
+  {
+    if (args.PropertyName == nameof(WallpaperCard.Thumbnail) && _previewCard?.Item.Kind == WallpaperKind.Scene) UpdatePreview();
+  }
+  private void OnPreviewFailed(object? sender, string error) { if (!_disposed) _viewModel.ReportError(new InvalidOperationException(error)); }
+
+  private void OnToggleAdvanced(object sender, RoutedEventArgs args) => SetAdvancedOpen(!_advancedOpen);
+  internal void SetAdvancedOpen(bool open)
+  {
+    if (_advancedOpen == open || _disposed) return;
+    _advancedOpen = open;
+    AdvancedPage.Visibility = AdvancedDivider.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+    AdvancedColumn.Width = new GridLength(open ? 320 : 0);
+    AdvancedGutterColumn.Width = new GridLength(open ? 8 : 0);
+    SidebarColumn.MinWidth = open ? 150 : 180;
+    LibraryColumn.MinWidth = open ? 160 : 240;
+    PreviewColumn.MinWidth = open ? 210 : 285;
+    AdvancedToggleButton.Content = ExpandedAdvancedButton.Content = open ? "收起高级" : "高级";
+    if (open && IsVisible && WindowState == WindowState.Normal)
+    {
+      _collapsedWindowBounds = new System.Windows.Rect(Left, Top, ActualWidth, ActualHeight);
+      var work = CurrentWorkArea();
+      MinWidth = Math.Min(_collapsedMinWidth, work.Width);
+      MinHeight = Math.Min(_collapsedMinHeight, work.Height);
+      var expanded = ExpandedBounds(_collapsedWindowBounds.Value, work, 328);
+      Left = expanded.Left; Top = expanded.Top; Width = expanded.Width; Height = expanded.Height;
+    }
+    else if (!open)
+    {
+      if (_collapsedWindowBounds is { } previous && WindowState != WindowState.Minimized)
+      { Left = previous.Left; Top = previous.Top; Width = previous.Width; Height = previous.Height; }
+      _collapsedWindowBounds = null;
+      MinWidth = _collapsedMinWidth;
+      MinHeight = _collapsedMinHeight;
+    }
+    UpdateOfficialPreview();
+  }
+  internal static System.Windows.Rect ExpandedBounds(System.Windows.Rect original, System.Windows.Rect workArea, double extraWidth)
+  {
+    var width = Math.Min(workArea.Width, original.Width + Math.Max(0, extraWidth));
+    var height = Math.Min(workArea.Height, original.Height);
+    return new System.Windows.Rect(Math.Clamp(original.Left, workArea.Left, workArea.Right - width),
+      Math.Clamp(original.Top, workArea.Top, workArea.Bottom - height), width, height);
+  }
+  private System.Windows.Rect CurrentWorkArea()
+  {
+    var handle = new WindowInteropHelper(this).Handle;
+    if (handle == IntPtr.Zero) return SystemParameters.WorkArea;
+    var work = Forms.Screen.FromHandle(handle).WorkingArea;
+    var transform = PresentationSource.FromVisual(this)?.CompositionTarget?.TransformFromDevice ?? Matrix.Identity;
+    var topLeft = transform.Transform(new System.Windows.Point(work.Left, work.Top));
+    var bottomRight = transform.Transform(new System.Windows.Point(work.Right, work.Bottom));
+    return new System.Windows.Rect(topLeft, bottomRight);
+  }
+  private void OnResetAdvanced(object? sender, EventArgs args) => _viewModel.ResetAdvancedSettings();
+  private void OnAdvancedValidationFailed(object? sender, string message) => _viewModel.ReportError(new ArgumentException(message));
+  private void OnExpandPreview(object sender, WpfMouseButtonEventArgs args) { SetExpandedPreview(true); args.Handled = true; }
+  private void OnCollapsePreview(object sender, RoutedEventArgs args) => SetExpandedPreview(false);
+  internal void SetExpandedPreview(bool expanded)
+  {
+    if (_expandedPreview == expanded || _disposed) return;
+    _expandedPreview = expanded;
+    _officialPreviewRequest++;
+    SmallPreviewHost.Content = null; ExpandedPreviewHost.Content = null;
+    LibraryProgressHost.Content = null; ExpandedProgressHost.Content = null;
+    (expanded ? ExpandedPreviewHost : SmallPreviewHost).Content = _previewSurface;
+    (expanded ? ExpandedProgressHost : LibraryProgressHost).Content = ApplyProgressArea;
+    UpdateContentVisibility();
+    if (expanded && IsVisible) _ = ConnectOfficialPreviewAsync();
+    else HideOfficialPreview();
+    if (!expanded) _previewSurface.ReferencePixelSize = System.Drawing.Size.Empty;
+  }
+  private void UpdateContentVisibility()
+  {
+    var libraryVisible = !_expandedPreview && !_viewModel.IsSettingsPage;
+    LibraryPage.Visibility = SmallPreviewPage.Visibility = PreviewSplitter.Visibility = libraryVisible ? Visibility.Visible : Visibility.Collapsed;
+    ExpandedPreviewPage.Visibility = _expandedPreview && !_viewModel.IsSettingsPage ? Visibility.Visible : Visibility.Collapsed;
+  }
+  private async void OnRetryOfficialPreview(object sender, RoutedEventArgs args) => await ConnectOfficialPreviewAsync();
+  private async Task ConnectOfficialPreviewAsync()
+  {
+    var request = ++_officialPreviewRequest;
+    OfficialPreviewMessage = "正在连接官方窗口预览…";
+    OfficialPreviewNoticePanel.Visibility = Visibility.Visible;
+    RetryOfficialPreviewButton.IsEnabled = false;
+    try
+    {
+      var paths = await _viewModel.GetOfficialPreviewExecutablesAsync();
+      if (_disposed || request != _officialPreviewRequest || !_expandedPreview || !IsVisible) return;
+      _officialPreviewExecutables = paths;
+      UpdateOfficialPreview();
+      _previewTimer.Start();
+    }
+    catch (OperationCanceledException) { }
+    catch (Exception error) { if (!_disposed && request == _officialPreviewRequest) OfficialPreviewMessage = error.Message; }
+    finally { if (!_disposed && request == _officialPreviewRequest) RetryOfficialPreviewButton.IsEnabled = true; }
+  }
+  private void OnPreviewViewportChanged(object sender, SizeChangedEventArgs args) => UpdateOfficialPreview();
+  private void UpdatePreviewVisibility()
+  {
+    if (_disposed) return;
+    if (!IsVisible || WindowState == WindowState.Minimized || _viewModel.IsSettingsPage)
+    { _previewSurface.Pause(); HideOfficialPreview(); return; }
+    try { _previewSurface.Play(); }
+    catch (Exception error) { _viewModel.ReportError(error); }
+    if (_expandedPreview) _ = ConnectOfficialPreviewAsync();
+  }
+  private void HideOfficialPreview()
+  { _previewTimer.Stop(); _officialPreview.Hide(); }
+  private void UpdateOfficialPreview()
+  {
+    if (_disposed || !_expandedPreview || !IsVisible || WindowState == WindowState.Minimized || _viewModel.IsSettingsPage ||
+        ExpandedPreviewStage.ActualWidth < 1 || ExpandedPreviewStage.ActualHeight < 1) { HideOfficialPreview(); return; }
+    var handle = new WindowInteropHelper(this).Handle;
+    if (handle == IntPtr.Zero) return;
+    var bounds = ExpandedPreviewStage.TransformToAncestor(this).TransformBounds(new System.Windows.Rect(ExpandedPreviewStage.RenderSize));
+    var dpi = VisualTreeHelper.GetDpi(this);
+    var pixels = System.Drawing.Rectangle.FromLTRB((int)Math.Round(bounds.Left * dpi.DpiScaleX), (int)Math.Round(bounds.Top * dpi.DpiScaleY),
+      (int)Math.Round(bounds.Right * dpi.DpiScaleX), (int)Math.Round(bounds.Bottom * dpi.DpiScaleY));
+    var status = _officialPreview.Update(handle, pixels, _viewModel.RevealPercent, _officialPreviewExecutables);
+    OfficialPreviewMessage = status.Available ? "" : status.Message;
+    OfficialPreviewNoticePanel.Visibility = status.Available ? Visibility.Collapsed : Visibility.Visible;
+    if (status.Available)
+    {
+      _previewSurface.ReferencePixelSize = status.SourceSize;
+      ExpandedPreviewHost.HorizontalAlignment = System.Windows.HorizontalAlignment.Left;
+      ExpandedPreviewHost.VerticalAlignment = VerticalAlignment.Top;
+      ExpandedPreviewHost.Width = status.DestinationBounds.Width / dpi.DpiScaleX;
+      ExpandedPreviewHost.Height = status.DestinationBounds.Height / dpi.DpiScaleY;
+      ExpandedPreviewHost.Margin = new Thickness((status.DestinationBounds.Left - pixels.Left) / dpi.DpiScaleX,
+        (status.DestinationBounds.Top - pixels.Top) / dpi.DpiScaleY, 0, 0);
+    }
+    else
+    {
+      _previewSurface.ReferencePixelSize = System.Drawing.Size.Empty;
+      ExpandedPreviewHost.Width = ExpandedPreviewHost.Height = double.NaN;
+      ExpandedPreviewHost.Margin = new Thickness(0);
+      ExpandedPreviewHost.HorizontalAlignment = System.Windows.HorizontalAlignment.Stretch;
+      ExpandedPreviewHost.VerticalAlignment = VerticalAlignment.Stretch;
+    }
+  }
+
+  internal void RestorePaneLayout()
+  {
+    var left = double.IsFinite(_viewModel.SidebarFraction) ? Math.Clamp(_viewModel.SidebarFraction, 0.12, 0.40) : 0.18;
+    var middle = double.IsFinite(_viewModel.LibraryFraction) ? Math.Clamp(_viewModel.LibraryFraction, 0.30, 0.80) : 54d / 82d;
+    SidebarColumn.Width = new GridLength(left, GridUnitType.Star);
+    LibraryColumn.Width = new GridLength((1 - left) * middle, GridUnitType.Star);
+    PreviewColumn.Width = new GridLength((1 - left) * (1 - middle), GridUnitType.Star);
+  }
+  private void OnPaneDragCompleted(object sender, DragCompletedEventArgs args)
+  {
+    var total = SidebarColumn.ActualWidth + LibraryColumn.ActualWidth + PreviewColumn.ActualWidth;
+    var rest = LibraryColumn.ActualWidth + PreviewColumn.ActualWidth;
+    if (total > 0 && rest > 0) _viewModel.SaveLayout(SidebarColumn.ActualWidth / total, LibraryColumn.ActualWidth / rest);
+  }
+  private void OnResetLayout(object sender, RoutedEventArgs args) { _viewModel.ResetLayout(); RestorePaneLayout(); }
+  private void OnSettings(object sender, RoutedEventArgs args) => _viewModel.IsSettingsPage = true;
+  private void OnToggleManagerTheme(object sender, RoutedEventArgs args) => _viewModel.IsLightTheme = !_viewModel.IsLightTheme;
+  private void OnLibraryTitle(object sender, RoutedEventArgs args)
+  {
+    SetExpandedPreview(false);
+    if (!_viewModel.IsSettingsPage) return;
+    _viewModel.IsSettingsPage = false;
+    _viewModel.LibraryExpanded = true;
+  }
+  private void OnBackToLibrary(object sender, RoutedEventArgs args) { SetExpandedPreview(false); _viewModel.IsSettingsPage = false; UpdatePreview(); }
+  private void OnDismissMessage(object sender, RoutedEventArgs args) => _viewModel.ClearMessage();
+  private async void OnApply(object sender, RoutedEventArgs args)
+  {
+    if (RevealEditor.CommitEdit() && ExpandedRevealEditor.CommitEdit() && AdvancedPanel.CommitEdits()) await _viewModel.ApplyAsync();
+  }
+  private async void OnTogglePause(object sender, RoutedEventArgs args) => await _viewModel.TogglePauseAsync();
+  private async void OnRemove(object sender, RoutedEventArgs args) => await _viewModel.RemoveAsync();
+  private async void OnRestore(object sender, RoutedEventArgs args)
+  { RevealEditor.CancelEdit(); ExpandedRevealEditor.CancelEdit(); AdvancedPanel.CancelEdits(); await _viewModel.RestoreAsync(); }
+  private void OnRevealCommitted(object? sender, InlineTextCommittedEventArgs args)
+  {
+    if (int.TryParse(args.NewText, NumberStyles.Integer, CultureInfo.CurrentCulture, out var value) && value is >= 0 and <= 60)
+      _viewModel.RevealPercent = value;
+    else
+    {
+      args.Cancel = true;
+      _viewModel.ReportError(new ArgumentException("请输入 0 到 60 之间的整数。"));
+    }
+  }
+  private async void OnGroupNameCommitted(object? sender, InlineTextCommittedEventArgs args)
+  {
+    if (sender is FrameworkElement { DataContext: LibraryGroup group })
+      await _viewModel.RenameGroupAsync(group, args.NewText);
+  }
+  private void OnGroupMouseDown(object sender, WpfMouseButtonEventArgs args)
+  {
+    _groupDragOrigin = null; _dragGroupId = null;
+    if (FindAncestor<WpfListBoxItem>(args.OriginalSource as DependencyObject) is not { DataContext: LibraryGroup group } row) return;
+    _viewModel.IsSettingsPage = false;
+    var editor = FindDescendant<InlineEditText>(row);
+    if (FindAncestor<WpfTextBox>(args.OriginalSource as DependencyObject) is not null || editor?.IsEditing == true) return;
+    if (args.ClickCount >= 2)
+    {
+      GroupsList.SelectedItem = group;
+      editor?.BeginEdit();
+      args.Handled = true;
+      return;
+    }
+    _groupDragOrigin = args.GetPosition(GroupsList);
+    _dragGroupId = group.Id;
+  }
+  private void OnGroupMouseMove(object sender, WpfMouseEventArgs args)
+  {
+    if (args.LeftButton != System.Windows.Input.MouseButtonState.Pressed)
+    { _groupDragOrigin = null; _dragGroupId = null; return; }
+    if (_draggingGroup ||
+        _groupDragOrigin is not { } start || _dragGroupId is not { } id) return;
+    var position = args.GetPosition(GroupsList);
+    if (Math.Abs(position.X - start.X) < SystemParameters.MinimumHorizontalDragDistance &&
+        Math.Abs(position.Y - start.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+    var group = _viewModel.Groups.FirstOrDefault(item => item.Id == id);
+    if (group is null) return;
+    if (GroupsList.ItemContainerGenerator.ContainerFromItem(group) is WpfListBoxItem row &&
+        FindDescendant<InlineEditText>(row)?.IsEditing == true) return;
+    _draggingGroup = true;
+    try
+    {
+      System.Windows.DragDrop.DoDragDrop(GroupsList, new System.Windows.DataObject(GroupDragFormat, id), System.Windows.DragDropEffects.Move);
+    }
+    finally
+    {
+      _draggingGroup = false; _groupDragOrigin = null; _dragGroupId = null;
+      ClearGroupDropAdorner();
+    }
+  }
+  private void OnGroupMouseUp(object sender, WpfMouseButtonEventArgs args)
+  { _groupDragOrigin = null; _dragGroupId = null; }
+  private void OnGroupMouseLeave(object sender, WpfMouseEventArgs args)
+  {
+    if (!_draggingGroup) { _groupDragOrigin = null; _dragGroupId = null; }
+  }
+  private void OnGroupDragOver(object sender, WpfDragEventArgs args)
+  {
+    args.Handled = true;
+    args.Effects = System.Windows.DragDropEffects.None;
+    ClearGroupDropAdorner();
+    if (!TryGetGroupDrop(args, out _, out _, out var row, out var after)) return;
+    args.Effects = System.Windows.DragDropEffects.Move;
+    _groupAdornerLayer = System.Windows.Documents.AdornerLayer.GetAdornerLayer(row);
+    if (_groupAdornerLayer is null) return;
+    _groupDropAdorner = new GroupDropAdorner(row, after);
+    _groupAdornerLayer.Add(_groupDropAdorner);
+  }
+  private void OnGroupDragLeave(object sender, WpfDragEventArgs args) => ClearGroupDropAdorner();
+  private async void OnGroupDrop(object sender, WpfDragEventArgs args)
+  {
+    args.Handled = true;
+    var valid = TryGetGroupDrop(args, out var source, out var target, out _, out var after);
+    ClearGroupDropAdorner();
+    if (valid) await _viewModel.ReorderGroupAsync(source!, target!, after);
+  }
+  private bool TryGetGroupDrop(WpfDragEventArgs args, out LibraryGroup? source, out LibraryGroup? target,
+    out WpfListBoxItem row, out bool after)
+  {
+    source = null; target = null; row = null!; after = false;
+    if (!args.Data.GetDataPresent(GroupDragFormat) || args.Data.GetData(GroupDragFormat) is not string id) return false;
+    source = _viewModel.Groups.FirstOrDefault(group => group.Id == id);
+    row = FindAncestor<WpfListBoxItem>(args.OriginalSource as DependencyObject)!;
+    if (row is null && _viewModel.Groups.LastOrDefault() is { } last &&
+        GroupsList.ItemContainerGenerator.ContainerFromItem(last) is WpfListBoxItem lastRow &&
+        args.GetPosition(lastRow).Y >= lastRow.ActualHeight)
+      row = lastRow;
+    target = row?.DataContext as LibraryGroup;
+    if (source is null || target is null || source.Id == target.Id) return false;
+    after = args.GetPosition(row!).Y >= row!.ActualHeight / 2;
+    return true;
+  }
+  private void ClearGroupDropAdorner()
+  {
+    if (_groupDropAdorner is not null) _groupAdornerLayer?.Remove(_groupDropAdorner);
+    _groupDropAdorner = null; _groupAdornerLayer = null;
+  }
+  private void BeginGroupRename(LibraryGroup group)
+  {
+    var current = _viewModel.Groups.FirstOrDefault(item => item.Id == group.Id);
+    if (current is null) return;
+    GroupsList.SelectedItem = current;
+    GroupsList.ScrollIntoView(current);
+    GroupsList.UpdateLayout();
+    if (GroupsList.ItemContainerGenerator.ContainerFromItem(current) is WpfListBoxItem row)
+      FindDescendant<InlineEditText>(row)?.BeginEdit();
+  }
+  private async void OnCreateGroup(object sender, RoutedEventArgs args)
+  {
+    var name = ManagerDialogs.Prompt(this, "新建分组", "分组名称");
+    if (name is not null) await _viewModel.CreateGroupAsync(name);
+  }
+  private void OnGroupContextMenuOpening(object sender, WpfContextMenuEventArgs args)
+  {
+    var row = FindAncestor<WpfListBoxItem>(args.OriginalSource as DependencyObject);
+    var group = row?.DataContext as LibraryGroup ??
+      (args.CursorLeft == -1 && args.CursorTop == -1 ? GroupsList.SelectedItem as LibraryGroup : null);
+    if (group is null) { args.Handled = true; return; }
+    GroupsList.SelectedItem = group;
+    BuildGroupContextMenu(group);
+  }
+  internal WpfContextMenu BuildGroupContextMenu(LibraryGroup group)
+  {
+    var menu = PrepareContextMenu(GroupsList.ContextMenu);
+    AddMenuItem(menu, "重命名", () =>
+    {
+      Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() => BeginGroupRename(group)));
+      return Task.CompletedTask;
+    }).Name = "RenameGroupMenuItem";
+    if (group.IsCustom)
+    {
+      var remove = AddMenuItem(menu, "删除分组", async () => await _viewModel.DeleteGroupAsync(group));
+      remove.Name = "DeleteGroupMenuItem";
+      remove.SetResourceReference(WpfMenuItem.ForegroundProperty, "ErrorBrush");
+    }
+    return menu;
+  }
+  private void OnWallpaperContextMenuOpening(object sender, WpfContextMenuEventArgs args)
+  {
+    var row = FindAncestor<WpfListBoxItem>(args.OriginalSource as DependencyObject);
+    var card = row?.DataContext as WallpaperCard ??
+      (args.CursorLeft == -1 && args.CursorTop == -1 ? WallpaperItems.SelectedItem as WallpaperCard : null);
+    if (card is null) { args.Handled = true; return; }
+    BuildWallpaperContextMenu(card);
+  }
+  internal WpfContextMenu BuildWallpaperContextMenu(WallpaperCard card)
+  {
+    var menu = PrepareContextMenu(WallpaperItems.ContextMenu);
+    AddMenuItem(menu, "选择并预览", () => { _viewModel.SelectedWallpaper = card; return Task.CompletedTask; });
+    var groups = new WpfMenuItem { Header = "加入分组" };
+    foreach (var group in _viewModel.Groups.Where(group => group.IsCustom))
+    {
+      var entry = new WpfMenuItem { Header = group.Name };
+      entry.Click += async (_, _) => await _viewModel.AddToGroupAsync(card, group);
+      groups.Items.Add(entry);
+    }
+    var create = new WpfMenuItem { Header = "新建分组…" };
+    create.Click += async (_, _) =>
+    {
+      var name = ManagerDialogs.Prompt(this, "新建分组", "分组名称");
+      if (name is not null) await _viewModel.CreateGroupAsync(name, card);
+    };
+    groups.Items.Add(create); menu.Items.Add(groups);
+    if (_viewModel.SelectedGroup is { IsCustom: true } current)
+      AddMenuItem(menu, "从当前分组移出", async () => await _viewModel.RemoveFromGroupAsync(card, current));
+    menu.Items.Add(new System.Windows.Controls.Separator());
+    AddMenuItem(menu, "在资源管理器中定位", () => { OpenExplorer(card.Item.Path, select: true); return Task.CompletedTask; });
+    var remove = AddMenuItem(menu, "从壁纸库移除", async () => await _viewModel.RemoveLibraryItemAsync(card));
+    remove.Name = "RemoveLibraryMenuItem";
+    remove.SetResourceReference(WpfMenuItem.ForegroundProperty, "ErrorBrush");
+    if (card.Item.Source == WallpaperSource.WallpaperEngine && card.Item.WallpaperEngineReference is not null)
+    {
+      menu.Items.Add(new System.Windows.Controls.Separator());
+      var delete = AddMenuItem(menu, "删除源文件（回收站）", () => ConfirmWallpaperDeletionAsync(card));
+      delete.Name = "DeleteWallpaperFilesMenuItem";
+      delete.SetResourceReference(WpfMenuItem.ForegroundProperty, "ErrorBrush");
+    }
+    return menu;
+  }
+  private WpfContextMenu PrepareContextMenu(WpfContextMenu menu)
+  {
+    menu.Items.Clear();
+    if (menu.Resources.MergedDictionaries.Count == 0)
+      menu.Resources.MergedDictionaries.Add(new ResourceDictionary
+        { Source = new Uri("/CodexDreamSkinManager;component/ManagerStyles.xaml", UriKind.Relative) });
+    _theme.Register(menu.Resources);
+    return menu;
+  }
+  private async Task ConfirmWallpaperDeletionAsync(WallpaperCard card)
+  {
+    try
+    {
+      var plan = _viewModel.GetWallpaperDeletionInfo(card);
+      if (_previewExcludedProjects.Contains(plan.ProjectDirectory))
+        throw new InvalidOperationException("这个壁纸正在移入回收站。");
+      if (!ManagerDialogs.ConfirmWallpaperDeletion(this, plan.Title, plan.ProjectDirectory)) return;
+      _previewExcludedProjects.Add(plan.ProjectDirectory);
+      try
+      {
+        if (_previewSurface.SourcePath is { } preview && IsPathInside(preview, plan.ProjectDirectory)) _previewSurface.CloseMedia();
+        await _viewModel.DeleteWallpaperFilesAsync(plan);
+      }
+      finally
+      {
+        _previewExcludedProjects.Remove(plan.ProjectDirectory);
+        if (!_disposed) UpdatePreview();
+      }
+    }
+    catch (Exception error) { _viewModel.ReportError(error); }
+  }
+  private static bool IsPathInside(string path, string directory) => Path.GetFullPath(path).StartsWith(
+    Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar,
+    StringComparison.OrdinalIgnoreCase);
+  private static WpfMenuItem AddMenuItem(WpfContextMenu menu, string label, Func<Task> action)
+  {
+    var entry = new WpfMenuItem { Header = label };
+    entry.Click += async (_, _) => await action();
+    menu.Items.Add(entry);
+    return entry;
+  }
+  private static T? FindDescendant<T>(DependencyObject source) where T : DependencyObject
+  {
+    for (var index = 0; index < VisualTreeHelper.GetChildrenCount(source); index++)
+    {
+      var child = VisualTreeHelper.GetChild(source, index);
+      if (child is T result) return result;
+      if (FindDescendant<T>(child) is { } descendant) return descendant;
+    }
+    return null;
+  }
+  private static T? FindAncestor<T>(DependencyObject? source) where T : DependencyObject
+  {
+    while (source is not null)
+    {
+      if (source is T target) return target;
+      source = source is Visual ? VisualTreeHelper.GetParent(source) : LogicalTreeHelper.GetParent(source);
+    }
+    return null;
+  }
+
+  private async void OnAddLocalFiles(object sender, RoutedEventArgs args)
+  {
+    var picker = new Microsoft.Win32.OpenFileDialog
+    {
+      Title = "添加本地壁纸", Multiselect = true, CheckFileExists = true,
+      Filter = "壁纸|*.png;*.jpg;*.jpeg;*.webp;*.mp4;*.webm",
+    };
+    if (picker.ShowDialog(this) == true) await _viewModel.AddLocalFilesAsync(picker.FileNames);
+  }
+  private async void OnImportWallpaperEngine(object sender, RoutedEventArgs args) =>
+    await ManagerDialogs.ImportWallpaperEngineAsync(this, _viewModel);
+  private async void OnSavedThemes(object sender, RoutedEventArgs args) =>
+    await ManagerDialogs.SelectSavedThemeAsync(this, _viewModel);
+  private async void OnChooseLibrary(object sender, RoutedEventArgs args)
+  {
+    var picker = new Microsoft.Win32.OpenFolderDialog { Title = "选择壁纸库目录", InitialDirectory = _viewModel.LibraryPath };
+    if (picker.ShowDialog(this) == true) await _viewModel.SetLibraryPathAsync(picker.FolderName);
+  }
+  private void OnOpenLibrary(object sender, RoutedEventArgs args) => OpenExplorer(_viewModel.LibraryPath, select: false);
+  private void OpenExplorer(string path, bool select)
+  {
+    try
+    {
+      var start = new ProcessStartInfo("explorer.exe") { UseShellExecute = true };
+      if (select) start.ArgumentList.Add("/select,");
+      start.ArgumentList.Add(path);
+      Process.Start(start);
+    }
+    catch (Exception error) { _viewModel.ReportError(error); }
+  }
+
+  private sealed record UiChoice<T>(T Value, string Label);
+}

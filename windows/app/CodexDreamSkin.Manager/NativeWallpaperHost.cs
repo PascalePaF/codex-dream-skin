@@ -1,0 +1,714 @@
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Windows.Forms.Integration;
+using WpfMedia = System.Windows.Media;
+using WpfImaging = System.Windows.Media.Imaging;
+
+namespace CodexDreamSkin.Manager;
+
+internal interface IWallpaperHost : IDisposable
+{
+  bool IsActive { get; }
+  bool IsPaused { get; }
+  int RevealPercent { get; }
+  WallpaperFitMode FitMode => WallpaperFitMode.Fill;
+  WallpaperPresentation Presentation => new(RevealPercent, FitMode);
+  string? AutomaticPauseReason => null;
+  string? LastError => null;
+  long ActiveGeneration => 0;
+  long FallbackGeneration => 0;
+  Task ApplyAsync(string mediaPath, WallpaperKind kind,
+    IReadOnlyCollection<string> officialExecutables, CancellationToken cancellationToken,
+    WallpaperPresentation? presentation = null);
+  void SetReveal(int percent);
+  void Pause();
+  void Resume();
+  void Remove();
+}
+
+// The official client owns all input and content. This owns only a separate,
+// non-activating media window immediately behind one verified client window.
+internal sealed class NativeWallpaperHost : IWallpaperHost
+{
+  private readonly string _cacheRoot;
+  private readonly int _threadId = Environment.CurrentManagedThreadId;
+  private readonly System.Windows.Forms.Timer _timer = new() { Interval = 150 };
+  private NativeWallpaperTarget? _target;
+  private WallpaperWindow? _window;
+  private NativeOpacityLease? _lease;
+  private FallbackMedia? _fallback;
+  private long _nextGeneration;
+  private bool _disposed;
+  private bool _paused;
+  private bool _suspended;
+  private bool _applying;
+  private bool _handlingPlaybackFailure;
+
+  public NativeWallpaperHost(string? cacheRoot = null)
+  {
+    _cacheRoot = Path.GetFullPath(cacheRoot ?? Path.Combine(
+      Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+      "CodexDreamSkin", "native-wallpaper-cache"));
+    _timer.Tick += (_, _) => Synchronize();
+  }
+
+  public bool IsActive => !_disposed && !_paused && _lease is not null && _window is not null;
+  public bool IsPaused => !_disposed && _paused && _window is not null;
+  public int RevealPercent { get; private set; } = 25;
+  public WallpaperFitMode FitMode { get; private set; } = WallpaperFitMode.Fill;
+  public WallpaperPresentation Presentation { get; private set; } = WallpaperPresentation.Default;
+  public string? AutomaticPauseReason { get; private set; }
+  public string? LastError { get; private set; }
+  public long ActiveGeneration { get; private set; }
+  public long FallbackGeneration => _fallback?.Generation ?? 0;
+  internal IntPtr TargetHandle => _target?.Handle ?? IntPtr.Zero;
+  internal IntPtr UnderlayHandle => _window?.Handle ?? IntPtr.Zero;
+  internal int? TargetProcessId => _target?.ProcessId;
+  internal bool TargetBorderSuppressed => _lease?.BorderSuppressed == true;
+  internal bool UnderlayBorderSuppressed => _window?.BorderSuppressed == true;
+
+  public static bool TryRunGuard(string[] args, out int exitCode) =>
+    NativeOpacityLease.TryRunGuard(args, out exitCode);
+
+  internal static byte AlphaForReveal(int percent) =>
+    (byte)Math.Round(255 * (1 - Math.Clamp(percent, 0, 60) / 100d));
+
+  public async Task ApplyAsync(string mediaPath, WallpaperKind kind,
+    IReadOnlyCollection<string> officialExecutables, CancellationToken cancellationToken,
+    WallpaperPresentation? presentation = null)
+  {
+    CheckThread();
+    var requested = presentation ?? Presentation;
+    requested.Validate();
+    if (_applying) throw new InvalidOperationException("壁纸正在切换，请稍后重试。");
+    if (kind == WallpaperKind.Scene)
+      throw new InvalidOperationException("整窗壁纸暂不播放 Wallpaper Engine 场景，请使用场景预览图。");
+    if (kind is not (WallpaperKind.Image or WallpaperKind.Video))
+      throw new InvalidOperationException("壁纸媒体类型无效。");
+
+    var path = Path.GetFullPath(mediaPath);
+    if (!File.Exists(path)) throw new FileNotFoundException("壁纸文件不存在。", path);
+    var limit = kind == WallpaperKind.Video ? 128L * 1024 * 1024 : 16L * 1024 * 1024;
+    if (new FileInfo(path).Length is < 1 || new FileInfo(path).Length > limit)
+      throw new InvalidOperationException(kind == WallpaperKind.Video
+        ? "整窗视频壁纸不能超过 128 MB。" : "整窗图片壁纸不能超过 16 MB。");
+
+    var target = NativeWallpaperTarget.Find(officialExecutables);
+    var rectangle = target.GetClientBounds(requireVisible: true);
+    WallpaperWindow? candidate = null;
+    NativeOpacityLease? candidateLease = null;
+    var reuseLease = _lease is not null && _target?.Same(target) == true;
+    _applying = true;
+    try
+    {
+      candidate = new WallpaperWindow(rectangle.Size, requested);
+      candidate.PlaybackFailed += OnPlaybackFailed;
+      await candidate.PrepareAsync(path, kind, _cacheRoot, cancellationToken);
+      await candidate.ConfirmPlaybackAsync(cancellationToken);
+      cancellationToken.ThrowIfCancellationRequested();
+      ObjectDisposedException.ThrowIf(_disposed, this);
+      candidate.ThrowIfFailed();
+      target.GetClientBounds(requireVisible: true);
+      if (reuseLease && _lease is not null && _target?.Same(target) == true && _lease.IsManaged)
+      {
+        candidateLease = _lease;
+      }
+      else
+      {
+        reuseLease = false;
+        // If a newer external operation changed this same window, release
+        // our old lease before capturing a new baseline. It must never restore
+        // over the freshly acquired lease after the new media is committed.
+        if (_lease is not null && _target?.Same(target) == true)
+        {
+          _lease.Dispose();
+          _lease = null;
+        }
+        // The independent recovery process may take time to start. Keep the
+        // manager's UI thread available so Pause/Remove can cancel this apply.
+        candidateLease = await Task.Run(() =>
+          NativeOpacityLease.Create(target, AlphaForReveal(requested.RevealPercent)), cancellationToken);
+      }
+      cancellationToken.ThrowIfCancellationRequested();
+      ObjectDisposedException.ThrowIf(_disposed, this);
+      // A late decoder failure or visibility recovery may have installed a
+      // new lease while guard startup was awaiting. Reuse that live baseline
+      // instead of letting its later disposal undo this candidate's opacity.
+      if (_target?.Same(target) == true && _lease?.IsManaged == true &&
+          !ReferenceEquals(candidateLease, _lease))
+      {
+        candidateLease?.Dispose();
+        candidateLease = _lease;
+        reuseLease = true;
+      }
+      var automaticReason = EvaluateAutomaticPause(requested, target);
+      candidate.PositionBehind(target);
+      candidateLease.SetAlpha(AlphaForReveal(requested.RevealPercent));
+      if (automaticReason is null) candidate.Play();
+      else candidate.Pause(); // Freeze the prepared frame; keep its window/opacity.
+      candidate.ThrowIfFailed();
+
+      var previousWindow = _window;
+      var previousTarget = _target;
+      var previousLease = _lease;
+      var previousGeneration = ActiveGeneration;
+      var previousPresentation = Presentation;
+      var olderFallback = _fallback;
+      _target = target;
+      _window = candidate;
+      _lease = candidateLease;
+      ActiveGeneration = ++_nextGeneration;
+      RevealPercent = requested.RevealPercent;
+      FitMode = requested.Fit;
+      Presentation = requested;
+      candidate = null;
+      candidateLease = null;
+      _paused = false;
+      _suspended = false;
+      AutomaticPauseReason = automaticReason;
+      LastError = null;
+      _fallback = null;
+      if (previousWindow is not null && previousTarget is not null && previousWindow.LastFailure is null)
+      {
+        previousWindow.Pause();
+        previousWindow.Hide();
+        _fallback = new FallbackMedia(previousWindow, previousTarget, previousGeneration, previousPresentation);
+      }
+      else previousWindow?.Dispose();
+      if (previousLease is not null && !ReferenceEquals(previousLease, _lease)) previousLease.Dispose();
+      olderFallback?.Window.Dispose();
+      _timer.Start();
+    }
+    catch
+    {
+      candidate?.Dispose();
+      if (!reuseLease) candidateLease?.Dispose();
+      else if (candidateLease?.IsManaged == true)
+        candidateLease.SetAlpha(AlphaForReveal(RevealPercent));
+      throw;
+    }
+    finally { _applying = false; }
+  }
+
+  public void SetReveal(int percent)
+  {
+    CheckThread();
+    if (percent is < 0 or > 60) throw new ArgumentOutOfRangeException(nameof(percent));
+    if (IsActive) _lease!.SetAlpha(AlphaForReveal(percent));
+    RevealPercent = percent;
+    Presentation = Presentation with { RevealPercent = percent };
+  }
+
+  public void Pause()
+  {
+    CheckThread();
+    _timer.Stop();
+    _lease?.Dispose();
+    _lease = null;
+    _window?.Pause();
+    _window?.Hide();
+    _paused = _window is not null;
+    _suspended = false;
+    AutomaticPauseReason = null;
+  }
+
+  public void Resume()
+  {
+    CheckThread();
+    if (_window is null || _target is null)
+      throw new InvalidOperationException("请先选择一张壁纸。");
+    if (IsActive) return;
+    _target.GetClientBounds(requireVisible: true);
+    var automaticReason = EvaluateAutomaticPause(Presentation, _target);
+    NativeOpacityLease? lease = null;
+    try
+    {
+      lease = NativeOpacityLease.Create(_target, AlphaForReveal(RevealPercent));
+      _window.PositionBehind(_target);
+      lease.SetAlpha(AlphaForReveal(RevealPercent));
+      if (automaticReason is null) _window.Play();
+      else _window.Pause();
+      _lease = lease;
+      lease = null;
+      _paused = false;
+      _suspended = false;
+      AutomaticPauseReason = automaticReason;
+      LastError = null;
+      _timer.Start();
+    }
+    catch
+    {
+      _window.Hide();
+      lease?.Dispose();
+      throw;
+    }
+  }
+
+  public void Remove()
+  {
+    CheckThread();
+    _timer.Stop();
+    _lease?.Dispose();
+    _lease = null;
+    _window?.Dispose();
+    _window = null;
+    _fallback?.Window.Dispose();
+    _fallback = null;
+    ActiveGeneration = 0;
+    _target = null;
+    _paused = false;
+    _suspended = false;
+    AutomaticPauseReason = null;
+    LastError = null;
+  }
+
+  public void Dispose()
+  {
+    if (_disposed) return;
+    Remove();
+    _timer.Dispose();
+    _disposed = true;
+  }
+
+  private void Synchronize()
+  {
+    if (_disposed || _paused || _target is null || _window is null) return;
+    try
+    {
+      if (!_target.IsAlive()) { Remove(); return; }
+      if (!_target.IsVisible())
+      {
+        _lease?.Dispose();
+        _lease = null;
+        _window.Hide();
+        _window.Pause();
+        _suspended = true;
+        return;
+      }
+      var automaticReason = EvaluateAutomaticPause(Presentation, _target);
+      var shouldResumeMedia = AutomaticPauseReason is null ||
+        AutomaticPausePolicy.MayAutomaticallyResume(_paused, AutomaticPauseReason, automaticReason);
+      AutomaticPauseReason = automaticReason;
+      if (_suspended)
+      {
+        NativeOpacityLease? resumed = null;
+        try
+        {
+          resumed = NativeOpacityLease.Create(_target, AlphaForReveal(RevealPercent));
+          _window.PositionBehind(_target);
+          resumed.SetAlpha(AlphaForReveal(RevealPercent));
+          _lease = resumed;
+          resumed = null;
+          _suspended = false;
+        }
+        finally { resumed?.Dispose(); }
+      }
+      if (_lease is null || !_lease.IsManaged)
+      {
+        LastError = "客户端的窗口透明设置发生变化，整窗壁纸已暂停。";
+        Pause();
+        return;
+      }
+      _window.PositionBehind(_target);
+      if (automaticReason is not null) _window.Pause();
+      else if (shouldResumeMedia) _window.Play();
+    }
+    catch (Exception exception)
+    {
+      LastError = exception.Message;
+      try { Pause(); } catch { _window?.Hide(); }
+    }
+  }
+
+  private void CheckThread()
+  {
+    ObjectDisposedException.ThrowIf(_disposed, this);
+    if (Environment.CurrentManagedThreadId != _threadId ||
+        Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
+      throw new InvalidOperationException("整窗壁纸操作必须在管理器界面线程执行。");
+  }
+
+  private static string? EvaluateAutomaticPause(WallpaperPresentation presentation, NativeWallpaperTarget target) =>
+    !presentation.PauseOnBattery && !presentation.PauseWhenFullscreen ? null :
+      AutomaticPausePolicy.Evaluate(presentation, AutomaticPausePolicy.Capture(target.Handle, target.ProcessId));
+
+  private sealed record FallbackMedia(WallpaperWindow Window, NativeWallpaperTarget Target, long Generation,
+    WallpaperPresentation Presentation);
+
+  private void OnPlaybackFailed(object? sender, string message)
+  {
+    if (_disposed || sender is not WallpaperWindow failed) return;
+    if (_fallback?.Window == failed)
+    {
+      _fallback = null;
+      failed.Dispose();
+      return;
+    }
+    // Candidates also subscribe before Prepare. Their failure is latched in
+    // the window and will fail the awaiting transaction, without touching us.
+    if (_window != failed || _handlingPlaybackFailure) return;
+    _handlingPlaybackFailure = true;
+    var fallback = _fallback;
+    _fallback = null;
+    try
+    {
+      if (fallback is null) throw new InvalidOperationException(message);
+      fallback.Window.ThrowIfFailed();
+      if (!fallback.Target.IsAlive()) throw new InvalidOperationException("上一张壁纸对应的窗口已经关闭。");
+
+      var automaticReason = _paused ? null : EvaluateAutomaticPause(fallback.Presentation, fallback.Target);
+      var shouldDisplay = !_paused && fallback.Target.IsVisible();
+      var sameTarget = _target?.Same(fallback.Target) == true;
+      if (!sameTarget || !shouldDisplay)
+      {
+        _lease?.Dispose();
+        _lease = null;
+      }
+      if (shouldDisplay)
+      {
+        var lease = _lease ?? NativeOpacityLease.Create(fallback.Target, AlphaForReveal(fallback.Presentation.RevealPercent));
+        try
+        {
+          fallback.Window.PositionBehind(fallback.Target);
+          lease.SetAlpha(AlphaForReveal(fallback.Presentation.RevealPercent));
+          if (automaticReason is null) fallback.Window.Play();
+          else fallback.Window.Pause();
+          fallback.Window.ThrowIfFailed();
+          _lease = lease;
+        }
+        catch
+        {
+          if (!ReferenceEquals(lease, _lease)) lease.Dispose();
+          throw;
+        }
+      }
+      else
+      {
+        fallback.Window.Pause();
+        fallback.Window.Hide();
+      }
+
+      _window = fallback.Window;
+      _target = fallback.Target;
+      ActiveGeneration = fallback.Generation;
+      RevealPercent = fallback.Presentation.RevealPercent;
+      FitMode = fallback.Presentation.Fit;
+      Presentation = fallback.Presentation;
+      AutomaticPauseReason = automaticReason;
+      _suspended = !_paused && !shouldDisplay;
+      failed.Dispose();
+      LastError = "视频播放失败，已恢复上一张壁纸。" + message;
+      if (!_paused) _timer.Start();
+    }
+    catch (Exception exception)
+    {
+      fallback?.Window.Dispose();
+      LastError = "视频播放失败，壁纸已暂停。" + exception.Message;
+      try { Pause(); } catch (Exception restoreError) { LastError += " " + restoreError.Message; }
+    }
+    finally { _handlingPlaybackFailure = false; }
+  }
+
+  private sealed class WallpaperWindow : Form
+  {
+    private ElementHost? _mediaHost;
+    private WallpaperPreviewSurface? _surface;
+    private bool _disposing;
+    private Size _regionSize;
+    private bool _regionMaximized;
+    private readonly WallpaperPresentation _presentation;
+    public event EventHandler<string>? PlaybackFailed;
+    public Exception? LastFailure { get; private set; }
+    internal bool BorderSuppressed { get; private set; }
+
+    public WallpaperWindow(Size size, WallpaperPresentation presentation)
+    {
+      _presentation = presentation;
+      FormBorderStyle = FormBorderStyle.None;
+      ShowInTaskbar = false;
+      StartPosition = FormStartPosition.Manual;
+      AutoScaleMode = AutoScaleMode.None;
+      ClientSize = size;
+      Enabled = false;
+      BackColor = Color.Black;
+      SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+        ControlStyles.UserPaint, true);
+    }
+
+    protected override bool ShowWithoutActivation => true;
+    protected override void OnHandleCreated(EventArgs args)
+    {
+      base.OnHandleCreated(args);
+      // This is our own disposable window; no other application's original
+      // DWM state is involved and the client-aligned bounds stay unchanged.
+      BorderSuppressed = NativeDwmBorder.TrySuppress(Handle);
+    }
+    protected override CreateParams CreateParams
+    {
+      get
+      {
+        var value = base.CreateParams;
+        value.ExStyle |= 0x08000000 | 0x00000080 | 0x00000020;
+        value.Style |= 0x08000000;
+        return value;
+      }
+    }
+
+    protected override void WndProc(ref Message message)
+    {
+      if (message.Msg == 0x84) { message.Result = new IntPtr(-1); return; }
+      if (message.Msg == 0x21) { message.Result = new IntPtr(3); return; }
+      base.WndProc(ref message);
+    }
+
+    public async Task PrepareAsync(string path, WallpaperKind kind, string cacheRoot, CancellationToken token)
+    {
+      _ = Handle;
+      _surface = new WallpaperPreviewSurface(cacheRoot) { IsHitTestVisible = false };
+      _surface.SetPresentation(_presentation);
+      _surface.MediaFailed += (_, message) => RecordFailure(new InvalidOperationException(message));
+      _mediaHost = new ElementHost
+        { Dock = DockStyle.Fill, Child = _surface, Enabled = false, BackColor = Color.Black };
+      Controls.Add(_mediaHost);
+      _ = _mediaHost.Handle;
+      await _surface.LoadAsync(path, kind, token);
+    }
+
+    public Task ConfirmPlaybackAsync(CancellationToken token) =>
+      _surface?.ConfirmPlaybackAsync(token) ?? Task.CompletedTask;
+
+    public void ThrowIfFailed()
+    {
+      if (LastFailure is not null) throw new InvalidOperationException("视频播放失败，原壁纸保持不变。", LastFailure);
+      _surface?.ThrowIfFailed();
+    }
+
+    // Kept as a single failure entry point for asynchronous decoder errors and
+    // the existing private native smoke's deterministic late-failure injection.
+    private void RecordFailure(Exception exception)
+    {
+      if (_disposing) return;
+      LastFailure ??= exception;
+      PlaybackFailed?.Invoke(this, LastFailure.Message);
+    }
+
+    public void PositionBehind(NativeWallpaperTarget target)
+    {
+      var rectangle = target.GetClientBounds(requireVisible: true);
+      if (NativeWallpaperWindows.IsTopMost(target.Handle))
+        throw new InvalidOperationException("请先取消 ChatGPT 窗口置顶，再使用整窗壁纸。");
+      if (!Visible)
+      {
+        if (!NativeWallpaperWindows.SetWindowPos(Handle, target.Handle,
+            rectangle.X, rectangle.Y, rectangle.Width, rectangle.Height, 0x0010 | 0x0200))
+          throw new InvalidOperationException("无法定位壁纸窗口。");
+        Show();
+      }
+      if (!Visible || Bounds != rectangle || NativeWallpaperWindows.GetWindow(Handle, 3) != target.Handle)
+      {
+        if (!NativeWallpaperWindows.SetWindowPos(Handle, target.Handle,
+            rectangle.X, rectangle.Y, rectangle.Width, rectangle.Height, 0x0010 | 0x0200 | 0x0040))
+          throw new InvalidOperationException("无法将壁纸放到客户端窗口后方。");
+      }
+      var maximized = NativeWallpaperWindows.IsZoomed(target.Handle);
+      if (_regionSize != rectangle.Size || _regionMaximized != maximized)
+      {
+        var previous = Region;
+        Region = maximized ? null : RoundedRegion(rectangle.Size,
+          Math.Clamp((int)Math.Round(NativeWallpaperWindows.GetDpiForWindow(target.Handle) / 96d * 8), 4, 24));
+        previous?.Dispose();
+        _regionSize = rectangle.Size;
+        _regionMaximized = maximized;
+      }
+      Invalidate();
+    }
+
+    public void Play() { ThrowIfFailed(); _surface?.Play(); }
+    public void Pause() => _surface?.Pause();
+
+    protected override void Dispose(bool disposing)
+    {
+      if (disposing && !_disposing)
+      {
+        _disposing = true;
+        _surface?.Dispose();
+        if (_mediaHost is not null) { _mediaHost.Child = null; _mediaHost.Dispose(); _mediaHost = null; }
+        _surface = null;
+      }
+      base.Dispose(disposing);
+    }
+
+    private static Region RoundedRegion(Size size, int radius)
+    {
+      var diameter = Math.Max(1, Math.Min(radius * 2, Math.Min(size.Width, size.Height)));
+      using var path = new GraphicsPath();
+      path.AddArc(0, 0, diameter, diameter, 180, 90);
+      path.AddArc(size.Width - diameter, 0, diameter, diameter, 270, 90);
+      path.AddArc(size.Width - diameter, size.Height - diameter, diameter, diameter, 0, 90);
+      path.AddArc(0, size.Height - diameter, diameter, diameter, 90, 90);
+      path.CloseFigure();
+      return new Region(path);
+    }
+  }
+  internal static Bitmap LoadOriginalImage(string path)
+  {
+    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+    if (stream.Length is < 1 or > 16L * 1024 * 1024)
+      throw new InvalidDataException("整窗图片必须为非空文件且不能超过 16 MB。");
+    // OnDemand reads the decoder's real dimensions before copying any pixels.
+    // The independent bitmap releases the source file after this call returns.
+    var decoder = WpfImaging.BitmapDecoder.Create(stream, WpfImaging.BitmapCreateOptions.PreservePixelFormat,
+      WpfImaging.BitmapCacheOption.OnDemand);
+    if (decoder.Frames.Count == 0) throw new InvalidDataException("图片没有可以显示的画面。");
+    var frame = decoder.Frames[0];
+    ValidateSourceSize(new Size(frame.PixelWidth, frame.PixelHeight));
+    var orientation = RotateFlipType.RotateNoneFlipNone;
+    try { orientation = ReadOrientation(frame.Metadata as WpfImaging.BitmapMetadata); }
+    catch (Exception exception) when (exception is NotSupportedException or InvalidOperationException or
+      System.Runtime.InteropServices.COMException)
+    {
+      // Some installed WIC codecs decode pixels but do not expose metadata.
+    }
+    var converted = new WpfImaging.FormatConvertedBitmap(frame, WpfMedia.PixelFormats.Pbgra32, null, 0);
+    var bitmap = new Bitmap(frame.PixelWidth, frame.PixelHeight, PixelFormat.Format32bppPArgb);
+    try
+    {
+      bitmap.SetResolution(96, 96);
+      var data = bitmap.LockBits(new Rectangle(Point.Empty, bitmap.Size), ImageLockMode.WriteOnly,
+        PixelFormat.Format32bppPArgb);
+      try
+      {
+        converted.CopyPixels(System.Windows.Int32Rect.Empty, data.Scan0,
+          checked(data.Stride * bitmap.Height), data.Stride);
+      }
+      finally { bitmap.UnlockBits(data); }
+      bitmap.RotateFlip(orientation);
+      return bitmap;
+    }
+    catch { bitmap.Dispose(); throw; }
+  }
+
+  private static RotateFlipType ReadOrientation(WpfImaging.BitmapMetadata? metadata)
+  {
+    if (metadata is null) return RotateFlipType.RotateNoneFlipNone;
+    foreach (var query in new[] { "/app1/ifd/{ushort=274}", "/ifd/{ushort=274}" })
+    {
+      try
+      {
+        if (!metadata.ContainsQuery(query)) continue;
+        return Convert.ToUInt16(metadata.GetQuery(query), System.Globalization.CultureInfo.InvariantCulture) switch
+        {
+          2 => RotateFlipType.RotateNoneFlipX,
+          3 => RotateFlipType.Rotate180FlipNone,
+          4 => RotateFlipType.Rotate180FlipX,
+          5 => RotateFlipType.Rotate90FlipX,
+          6 => RotateFlipType.Rotate90FlipNone,
+          7 => RotateFlipType.Rotate270FlipX,
+          8 => RotateFlipType.Rotate270FlipNone,
+          _ => RotateFlipType.RotateNoneFlipNone,
+        };
+      }
+      catch (Exception exception) when (exception is NotSupportedException or ArgumentException or
+        InvalidOperationException or OverflowException or System.Runtime.InteropServices.COMException) { }
+    }
+    return RotateFlipType.RotateNoneFlipNone;
+  }
+
+  internal static void ValidateSourceSize(Size size)
+  {
+    if (size.Width is < 1 or > 16384 || size.Height is < 1 or > 16384 ||
+        (long)size.Width * size.Height > 50_000_000)
+      throw new InvalidDataException("壁纸画面尺寸无效或超过 16384 像素 / 5000 万像素限制。");
+  }
+
+  internal static void DrawPresentedImage(Graphics graphics, Image image, Size target, WallpaperFitMode mode)
+  {
+    var destination = PresentationRectangle(image.Size, target, mode);
+    if (destination.IsEmpty) return;
+    var state = graphics.Save();
+    try
+    {
+      graphics.PageUnit = GraphicsUnit.Pixel;
+      graphics.SetClip(new Rectangle(Point.Empty, target), CombineMode.Intersect);
+      graphics.Clear(Color.Black);
+      if (mode == WallpaperFitMode.Tile)
+      {
+        using var brush = new TextureBrush(image, WrapMode.Tile);
+        graphics.FillRectangle(brush, new Rectangle(Point.Empty, target));
+      }
+      else
+      {
+        graphics.InterpolationMode = mode == WallpaperFitMode.Center
+          ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBicubic;
+        graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        using var attributes = new ImageAttributes();
+        attributes.SetWrapMode(WrapMode.TileFlipXY);
+        graphics.DrawImage(image, new[]
+        {
+          new PointF(destination.Left, destination.Top), new PointF(destination.Right, destination.Top),
+          new PointF(destination.Left, destination.Bottom),
+        }, new RectangleF(0, 0, image.Width, image.Height), GraphicsUnit.Pixel, attributes);
+      }
+    }
+    finally { graphics.Restore(state); }
+  }
+
+  internal static WpfMedia.DrawingBrush CreatePresentationBrush(WpfMedia.Drawing drawing, Size source,
+    Size target, WallpaperFitMode mode, double dpiScaleX = 1, double dpiScaleY = 1)
+    => CreatePresentationBrush(drawing, source, target, new WallpaperPresentation(25, mode), dpiScaleX, dpiScaleY);
+
+  internal static WpfMedia.DrawingBrush CreatePresentationBrush(WpfMedia.Drawing drawing, Size source,
+    Size target, WallpaperPresentation presentation, double dpiScaleX = 1, double dpiScaleY = 1)
+  {
+    if (!double.IsFinite(dpiScaleX) || !double.IsFinite(dpiScaleY) || dpiScaleX <= 0 || dpiScaleY <= 0)
+      throw new ArgumentOutOfRangeException(nameof(dpiScaleX));
+    var destination = PresentationRectangle(source, target, presentation);
+    if (destination.IsEmpty) throw new ArgumentException("壁纸与窗口尺寸必须大于零。");
+    return new WpfMedia.DrawingBrush(drawing)
+    {
+      ViewboxUnits = WpfMedia.BrushMappingMode.Absolute,
+      Viewbox = new System.Windows.Rect(0, 0, source.Width, source.Height),
+      ViewportUnits = WpfMedia.BrushMappingMode.Absolute,
+      Viewport = new System.Windows.Rect(destination.X / dpiScaleX, destination.Y / dpiScaleY,
+        destination.Width / dpiScaleX, destination.Height / dpiScaleY),
+      Stretch = WpfMedia.Stretch.Fill,
+      TileMode = presentation.Fit == WallpaperFitMode.Tile ? WpfMedia.TileMode.Tile : WpfMedia.TileMode.None,
+      AlignmentX = WpfMedia.AlignmentX.Left,
+      AlignmentY = WpfMedia.AlignmentY.Top,
+    };
+  }
+
+  internal static RectangleF CoverRectangle(Size source, Size target)
+    => PresentationRectangle(source, target, WallpaperFitMode.Fill);
+
+  internal static RectangleF PresentationRectangle(Size source, Size target, WallpaperPresentation presentation)
+  {
+    presentation.Validate();
+    var original = PresentationRectangle(source, target, presentation.Fit);
+    if (original.IsEmpty) return original;
+    var scale = presentation.ZoomPercent / 100d;
+    var anchorX = presentation.Fit == WallpaperFitMode.Tile ? 0 : target.Width / 2d;
+    var anchorY = presentation.Fit == WallpaperFitMode.Tile ? 0 : target.Height / 2d;
+    return new RectangleF((float)(anchorX + (original.X - anchorX) * scale + target.Width * presentation.OffsetXPercent / 100),
+      (float)(anchorY + (original.Y - anchorY) * scale + target.Height * presentation.OffsetYPercent / 100),
+      (float)(original.Width * scale), (float)(original.Height * scale));
+  }
+
+  internal static RectangleF PresentationRectangle(Size source, Size target, WallpaperFitMode mode)
+  {
+    if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
+    if (source.Width < 1 || source.Height < 1 || target.Width < 1 || target.Height < 1)
+      return RectangleF.Empty;
+    if (mode == WallpaperFitMode.Stretch) return new RectangleF(PointF.Empty, target);
+    if (mode == WallpaperFitMode.Center)
+      return new RectangleF(MathF.Floor((target.Width - source.Width) / 2f),
+        MathF.Floor((target.Height - source.Height) / 2f), source.Width, source.Height);
+    if (mode == WallpaperFitMode.Tile) return new RectangleF(PointF.Empty, source);
+    var horizontal = target.Width / (float)source.Width;
+    var vertical = target.Height / (float)source.Height;
+    var scale = mode == WallpaperFitMode.Fit ? Math.Min(horizontal, vertical) : Math.Max(horizontal, vertical);
+    var width = source.Width * scale;
+    var height = source.Height * scale;
+    return new RectangleF((target.Width - width) / 2, (target.Height - height) / 2, width, height);
+  }
+}

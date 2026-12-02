@@ -1,0 +1,39 @@
+<UserControl x:Class="CodexDreamSkin.Manager.AdvancedWallpaperPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:CodexDreamSkin.Manager">
+  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Margin="20,24,20,24">
+      <TextBlock Text="高级设置" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,24" />
+      <TextBlock Text="画面" FontWeight="SemiBold" Margin="0,0,0,12" />
+      <local:DraftNumberSlider x:Name="ZoomEditor" Label="缩放" Minimum="25" Maximum="300" Step="1" DecimalPlaces="1" Suffix="%"
+                              Value="{Binding ZoomPercent, Mode=TwoWay}" Margin="0,0,0,12" />
+      <local:DraftNumberSlider x:Name="OffsetXEditor" Label="水平位置" Minimum="-100" Maximum="100" Suffix="%" DecimalPlaces="1"
+                              Value="{Binding OffsetXPercent, Mode=TwoWay}" Margin="0,0,0,12" />
+      <local:DraftNumberSlider x:Name="OffsetYEditor" Label="垂直位置" Minimum="-100" Maximum="100" Suffix="%" DecimalPlaces="1"
+                              Value="{Binding OffsetYPercent, Mode=TwoWay}" Margin="0,0,0,12" />
+      <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,10,0,18" />
+      <TextBlock Text="色彩" FontWeight="SemiBold" Margin="0,0,0,12" />
+      <local:DraftNumberSlider x:Name="BrightnessEditor" Label="亮度" Minimum="-100" Maximum="100"
+                              Value="{Binding Brightness, Mode=TwoWay}" Margin="0,0,0,12" />
+      <local:DraftNumberSlider x:Name="ContrastEditor" Label="对比度" Minimum="-100" Maximum="100"
+                              Value="{Binding Contrast, Mode=TwoWay}" Margin="0,0,0,12" />
+      <local:DraftNumberSlider x:Name="SaturationEditor" Label="饱和度" Minimum="-100" Maximum="100"
+                              Value="{Binding Saturation, Mode=TwoWay}" Margin="0,0,0,12" />
+      <local:DraftNumberSlider x:Name="HueEditor" Label="色相" Minimum="-180" Maximum="180" Suffix="°"
+                              Value="{Binding Hue, Mode=TwoWay}" Margin="0,0,0,12" />
+      <local:DraftNumberSlider x:Name="GammaEditor" Label="伽马" Minimum="0.2" Maximum="3" Step="0.05" DecimalPlaces="2"
+                              Value="{Binding Gamma, Mode=TwoWay}" Margin="0,0,0,12" />
+      <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,10,0,18" />
+      <TextBlock Text="播放" FontWeight="SemiBold" Margin="0,0,0,12" />
+      <local:DraftNumberSlider x:Name="SpeedEditor" Label="播放速度" Minimum="0.25" Maximum="3" Step="0.05" DecimalPlaces="2" Suffix="×"
+                              Value="{Binding PlaybackSpeed, Mode=TwoWay}" Margin="0,0,0,16" />
+      <CheckBox Content="静音" IsChecked="{Binding IsMuted, Mode=TwoWay}" />
+      <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,22,0,18" />
+      <TextBlock Text="自动暂停" FontWeight="SemiBold" Margin="0,0,0,16" />
+      <CheckBox Content="其他应用全屏时暂停" IsChecked="{Binding PauseWhenFullscreen, Mode=TwoWay}" Margin="0,0,0,16" />
+      <CheckBox Content="使用电池时暂停" IsChecked="{Binding PauseOnBattery, Mode=TwoWay}" />
+      <Button x:Name="ResetAdvancedButton" Content="复位高级参数" Click="OnReset" Margin="0,28,0,0" />
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

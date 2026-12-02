@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType><TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF><UseWindowsForms>true</UseWindowsForms><EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>disable</ImplicitUsings><Nullable>enable</Nullable><NoWarn>$(NoWarn);WFAC010</NoWarn>
+    <AssemblyName>CodexDreamSkinSetup</AssemblyName><RootNamespace>CodexDreamSkin.Setup</RootNamespace>
+    <StartupObject>CodexDreamSkin.Setup.Program</StartupObject><ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>1.0.0</Version><InformationalVersion>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)\..\..\..\VERSION').Trim())</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Product>codex dream skin</Product><Description>Current-user installer for codex dream skin.</Description>
+    <Authors>PascalePaF; Codex Dream Skin contributors</Authors><Deterministic>true</Deterministic>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier><SelfContained>true</SelfContained><PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract><EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <PublishTrimmed>false</PublishTrimmed><DebugType>embedded</DebugType>
+    <BrandLogo Condition="'$(BrandLogo)'==''">$(MSBuildProjectDirectory)\..\..\assets\brand\codex-dream-skin.png</BrandLogo>
+    <BrandIcon Condition="'$(BrandIcon)'==''">$(MSBuildProjectDirectory)\..\..\assets\codex-dream-skin.ico</BrandIcon>
+    <LicenseFile Condition="'$(LicenseFile)'==''">$(MSBuildProjectDirectory)\..\..\..\LICENSE</LicenseFile>
+    <ApplicationIcon Condition="Exists('$(BrandIcon)')">$(BrandIcon)</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\CodexDreamSkin.Manager\ModernWindowChrome.cs" Link="Shared\ModernWindowChrome.cs" />
+    <Compile Include="..\CodexDreamSkin.Manager\BrandResources.cs" Link="Shared\BrandResources.cs" />
+    <EmbeddedResource Include="$(BrandLogo)" LogicalName="DreamSkin.Brand.Logo.png" Condition="Exists('$(BrandLogo)')" />
+    <EmbeddedResource Include="$(BrandIcon)" LogicalName="DreamSkin.Brand.Icon.ico" Condition="Exists('$(BrandIcon)')" />
+    <EmbeddedResource Include="$(LicenseFile)" LogicalName="Setup.License" Condition="Exists('$(LicenseFile)')" />
+    <EmbeddedResource Include="$(ManagerExe)" LogicalName="Setup.Manager" Condition="Exists('$(ManagerExe)')" />
+    <EmbeddedResource Include="$(PackageMetadata)" LogicalName="Setup.Metadata" Condition="Exists('$(PackageMetadata)')" />
+    <EmbeddedResource Include="cleanup-runner.ps1" LogicalName="Setup.Cleanup" />
+  </ItemGroup>
+  <Target Name="ValidateSetupPayload" BeforeTargets="Publish">
+    <Error Condition="!Exists('$(ManagerExe)')" Text="ManagerExe must be the reviewed single-file manager." />
+    <Error Condition="!Exists('$(PackageMetadata)')" Text="Use build-local-release.ps1 to supply hashed package metadata." />
+    <Error Condition="!Exists('$(BrandLogo)') or !Exists('$(BrandIcon)') or !Exists('$(LicenseFile)')" Text="Brand PNG/ICO and license are required." />
+  </Target>
+</Project>

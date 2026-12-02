@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 使用说明 / Usage
+    url: https://github.com/PascalePaF/codex-dream-skin#readme
+    about: Windows 定制版安装和使用
+  - name: 安全问题 / Security
+    url: https://github.com/PascalePaF/codex-dream-skin/security/policy
+    about: 请勿在公开问题中提交凭据或私人数据
