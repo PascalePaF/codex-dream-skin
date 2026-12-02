@@ -78,10 +78,8 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     RootGrid.DataContext = viewModel;
     Title = BrandResources.Name;
     Icon = BrandResources.WindowIcon;
-    SidebarBrandLogo.Source = BrandResources.Logo;
-    SidebarBrandName.Text = BrandResources.Name;
     ModernWindowChrome.Configure(this, resizable: true, captionHeight: 48);
-    var caption = ModernWindowChrome.CreateTitleBar(this, BrandResources.Name, resizable: true);
+    var caption = ModernWindowChrome.CreateTitleBar(this, $"{BrandResources.Name} · {viewModel.Version}", resizable: true);
     caption.SetResourceReference(System.Windows.Controls.Panel.BackgroundProperty, "CaptionBrush");
     TitleBarHost.Content = caption;
     FitSelector.ItemsSource = ManagerViewModel.FitChoices;

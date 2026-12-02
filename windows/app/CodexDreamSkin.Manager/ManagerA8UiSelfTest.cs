@@ -55,13 +55,11 @@ internal static class ManagerA8UiSelfTest
       chrome.CaptionHeight == 48 && chrome.ResizeBorderThickness.Left > 0 &&
       window.ResizeMode is Wpf.ResizeMode.CanResize or Wpf.ResizeMode.CanResizeWithGrip,
       "The new shell lost its native resize/caption contract or enabled layered transparency.");
-    Require(window.Title == BrandResources.Name && window.Icon is not null &&
-      Named<Controls.TextBlock>(fixture.View, "CaptionText").Text == BrandResources.Name &&
-      Named<Controls.TextBlock>(fixture.View, "SidebarBrandName").Text == BrandResources.Name,
-      "The title, taskbar icon and sidebar do not share the new brand.");
-    Require(Named<Controls.Image>(fixture.View, "SidebarBrandLogo").Source is Imaging.BitmapSource { PixelWidth: > 16, PixelHeight: > 16 } &&
-      Named<Controls.Image>(fixture.View, "BrandLogo").Source is Imaging.BitmapSource { PixelWidth: > 16, PixelHeight: > 16 },
-      "The title/sidebar are missing the real raster brand resource.");
+    Require(window.Title == $"{BrandResources.Name} · {window.ViewModel.Version}" && window.Icon is not null &&
+      Named<Controls.TextBlock>(fixture.View, "CaptionText").Text == window.Title,
+      "The title bar lost the product name, version or taskbar icon.");
+    Require(Named<Controls.Image>(fixture.View, "BrandLogo").Source is Imaging.BitmapSource { PixelWidth: > 16, PixelHeight: > 16 },
+      "The title bar is missing the real raster brand resource.");
     foreach (var name in new[] { "MinimizeButton", "MaximizeButton", "CloseButton" })
       Require(System.Windows.Shell.WindowChrome.GetIsHitTestVisibleInChrome(Named<Controls.Button>(fixture.View, name)),
         "A caption action is inside the draggable non-client region: " + name);
@@ -186,7 +184,7 @@ internal static class ManagerA8UiSelfTest
           var bitmap = new Imaging.RenderTargetBitmap((int)(size.Width * dpi / 96), (int)(size.Height * dpi / 96),
             dpi, dpi, Media.PixelFormats.Pbgra32);
           bitmap.Render(fixture.View);
-          foreach (var name in new[] { "BrandLogo", "SidebarBrandLogo" })
+          foreach (var name in new[] { "BrandLogo" })
             Require(NonBackgroundPixels(bitmap, Bounds(fixture.View, Named<Wpf.FrameworkElement>(fixture.View, name)), dpi,
               ((Media.SolidColorBrush)fixture.View.FindResource("SurfaceBrush")).Color) > 12,
               "The real brand image rendered blank at " + dpi + " DPI: " + name);
