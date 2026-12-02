@@ -480,7 +480,8 @@ internal sealed class WallpaperSceneRenderer
         using var document = JsonDocument.Parse(bytes.AsMemory(start), new JsonDocumentOptions { MaxDepth = 32 });
         var root = document.RootElement; var keys = new HashSet<string>(StringComparer.Ordinal);
         if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Any(property => !keys.Add(property.Name)) ||
-            !root.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String || type.GetString() != "scene" ||
+            !root.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String ||
+            !string.Equals(type.GetString(), "scene", StringComparison.OrdinalIgnoreCase) ||
             !root.TryGetProperty("file", out var file) || file.ValueKind != JsonValueKind.String ||
             (!string.Equals(file.GetString(), "scene.pkg", StringComparison.OrdinalIgnoreCase) &&
              !string.Equals(file.GetString(), "scene.json", StringComparison.OrdinalIgnoreCase)))

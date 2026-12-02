@@ -68,6 +68,32 @@ internal static class ManagerA9RendererSelfTest
     var expected = new WallpaperRenderedScene(image, 7, 3, hash);
     Require(renderer.TryReadCached(source) == expected && renderer.TryReadCached(source, requireCurrentSource: true) == expected,
       "Valid exact source/canvas cache did not load.");
+    void SetProject(string json)
+    {
+      File.WriteAllText(projectPath, json);
+      manifest["ProjectSha256"] = Digest(File.ReadAllBytes(projectPath));
+      Save();
+    }
+    foreach (var sceneType in new[] { "scene", "Scene", "SCENE", "sCeNe" })
+    {
+      SetProject(JsonSerializer.Serialize(new { type = sceneType, file = "scene.json" }));
+      Require(renderer.TryReadCached(source, requireCurrentSource: true) == expected,
+        "A valid scene type differing only by case was rejected by the real source validator.");
+    }
+    foreach (var invalidProject in new[]
+    {
+      "{\"type\":\"Web\",\"file\":\"scene.json\"}", "{\"type\":\"scene-web\",\"file\":\"scene.json\"}",
+      "{\"type\":\"scene \",\"file\":\"scene.json\"}", "{\"type\":\" scene\",\"file\":\"scene.json\"}",
+      "{\"type\":null,\"file\":\"scene.json\"}", "{\"type\":1,\"file\":\"scene.json\"}", "{\"file\":\"scene.json\"}",
+    })
+    {
+      // Keep both hashes valid so rejection must come from the actual input
+      // declaration check, not a stale cache or a fabricated invalid package.
+      SetProject(invalidProject);
+      Require(renderer.TryReadCached(source, requireCurrentSource: true) is null && renderer.TryReadCached(source) == expected,
+        "A non-scene, lookalike or missing type declaration was accepted as a scene.");
+    }
+    SetProject("{\"type\":\"scene\",\"file\":\"scene.json\"}");
     File.AppendAllText(projectPath, " ");
     Require(renderer.TryReadCached(source, requireCurrentSource: true) is null && renderer.TryReadCached(source) == expected,
       "Source changes did not invalidate reuse or incorrectly broke offline finished images.");
