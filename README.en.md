@@ -6,12 +6,15 @@ Image and video wallpapers for a normally launched official Codex desktop window
 
 [简体中文](README.md) · [Downloads](https://github.com/PascalePaF/codex-dream-skin/releases) · [Changes](CUSTOM_CHANGELOG.md) · [Issues](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). Current product version: **V1.0.0.A8**. It is an independent project, not an official OpenAI product, and does not take over how Codex starts. See [NOTICE](NOTICE.md) for attribution and branding, and [LICENSE](LICENSE) for the MIT software license.
+This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). Current product version: **V1.0.0.A9**. It is an independent project, not an official OpenAI product, and does not take over how Codex starts. See [NOTICE](NOTICE.md) for attribution and branding, and [LICENSE](LICENSE) for the MIT software license.
 
 ## Features
 
 - Minimal custom title bar, light/dark themes, consistent dialogs, installer and uninstaller, and a suit-inspired taskbar/tray icon.
 - Local images, videos and downloaded Wallpaper Engine projects, with groups, reordering, rename and search.
+- Removing a library item preserves the other cards, decoded thumbnails, scroll position and unaffected preview.
+- Wallpaper Engine imports have uncropped previews, multiple selection and search. Scene projects are rendered at their original canvas size and saved as local PNGs, with progress, cancellation and individual failure reports.
+- Background monitoring prepares original-size images and 4K MP4s after downloaded files stabilize. Persistent output records prevent duplicate work; pause, image-only processing and 5/10/15/30-second clips are available.
 - Drop media files into the library; Ctrl+F searches, Esc leaves editing or expanded preview.
 - Resizable three-pane layout, uncropped thumbnails and five fitting modes.
 - 0–60% wallpaper reveal, integer snapping, inline numbers, keyboard and focused mouse-wheel adjustments.
@@ -28,9 +31,15 @@ Windows 10/11 x64 is required. The installer includes the runtime. Releases are 
 
 ## Limits and data
 
-This mode adjusts opacity for the **whole official window, including text and buttons**, rather than only the chat background. It binds one visible main window; disable always-on-top before applying. Scene projects use a static project preview; Web projects are unsupported. Expanded preview is read-only and requires a visible, non-minimized official window.
+This mode adjusts opacity for the **whole official window, including text and buttons**, rather than only the chat background. It binds one visible main window; disable always-on-top before applying. Expanded preview is read-only and requires a visible, non-minimized official window.
 
-The manager does not modify official installation files, inject CSS or read/upload conversations. Settings and compatibility runtime live under %LOCALAPPDATA%\CodexDreamSkin. Media stays at its source; playback cache lives beside the program. Uninstall preserves user data. Windows-owned file pickers keep their native appearance.
+Scene imports produce a **static PNG of the composed scene**, retaining its original canvas dimensions. While running, the manager monitors downloaded projects, including existing downloads on its first scan, and processes stable files one at a time into PNGs and **10-second, 30 fps 4K MP4s**. Settings can disable monitoring or videos, change clip duration and pause the queue. Completed work survives restarts; changes to sources or video parameters trigger regeneration. Original video files are preserved byte for byte.
+
+Initial generation requires a locally installed official Wallpaper Engine and complete downloaded project assets. The manager starts the engine if necessary, uses a dedicated temporary render window and closes that window on completion or cancellation; it does not switch desktop wallpapers or capture the desktop/chat window. Video capture retains aspect ratio and real-time speed without recording system audio. Output is 30 fps, while actual animation smoothness depends on Wallpaper Engine's source playback rate. 4K output cannot create detail absent from the source, and fixed-duration clips are not guaranteed to loop seamlessly. Saved media works without keeping Wallpaper Engine running. A scene's context menu can add its generated video to the library; Apply remains explicit. Web/application projects are unsupported; missing Workshop assets must finish downloading through Steam first.
+
+Scene capture requires Windows 10 1903 or newer. PNGs are limited to 64 MiB, 16384 pixels per side and 50 million pixels overall. Unsupported sizes fail explicitly instead of being silently downscaled. Portable theme ZIPs retain their existing 10 MiB background-image limit.
+
+The manager does not modify official installation files, inject CSS or read/upload conversations. Settings and compatibility runtime live under %LOCALAPPDATA%\CodexDreamSkin. Source media stays in place; generated images/videos, queue records, saved scene themes and playback cache live in native-wallpaper-cache beside the program, on D with the default installation location. Background generation pauses at its 10 GiB cache budget without deleting existing output. 4K recording uses GPU and disk resources. Uninstall and ordinary library removal preserve these files. Windows-owned file pickers keep their native appearance.
 
 ## Development
 

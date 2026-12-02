@@ -29,6 +29,8 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   private readonly WallpaperPreviewSurface _previewSurface;
   private readonly OfficialWindowPreview _officialPreview = new();
   private WallpaperCard? _previewCard;
+  private CancellationTokenSource? _previewCancellation;
+  private long _previewRequest;
   private IReadOnlyCollection<string> _officialPreviewExecutables = Array.Empty<string>();
   private long _officialPreviewRequest;
   private bool _advancedOpen;
@@ -47,6 +49,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   private Forms.NotifyIcon? _tray;
   private System.Drawing.Icon? _trayIcon;
   private bool _exitRequested;
+  private bool _exitReady;
   private bool _disposed;
   internal FrameworkElement RootView => RootGrid;
   internal ManagerViewModel ViewModel => _viewModel;
@@ -86,6 +89,8 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     ExpandedFitSelector.ItemsSource = ManagerViewModel.FitChoices;
     CardSizeSelector.ItemsSource = new[] { new UiChoice<int>(180, "小"), new UiChoice<int>(226, "中"), new UiChoice<int>(300, "大") };
     CloseBehaviorSelector.ItemsSource = new[] { new UiChoice<bool>(true, "隐藏到托盘"), new UiChoice<bool>(false, "退出管理器") };
+    GenerationDurationSelector.ItemsSource = new[] { new UiChoice<int>(5, "5 秒"), new UiChoice<int>(10, "10 秒"),
+      new UiChoice<int>(15, "15 秒"), new UiChoice<int>(30, "30 秒") };
     RestorePaneLayout();
     _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
     _statusTimer.Tick += (_, _) => _viewModel.RefreshStatus();
@@ -124,17 +129,26 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     UpdatePreview();
   }
 
-  internal void RequestExit()
+  internal async void RequestExit()
   {
     if (_exitRequested || _disposed) return;
     _exitRequested = true;
-    Close();
+    await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
+    try { await _viewModel.StopAutoRenderAsync(); }
+    catch (Exception error) { _viewModel.ReportError(error); }
+    finally
+    {
+      _exitReady = true;
+      if (!_disposed) Close();
+    }
   }
 
   private void OnClosing(object? sender, CancelEventArgs args)
   {
-    if (_exitRequested || !_enableTray || !_viewModel.CloseToTray) return;
+    if (_exitReady || _disposed) return;
     args.Cancel = true;
+    if (_exitRequested) return;
+    if (!_enableTray || !_viewModel.CloseToTray) { RequestExit(); return; }
     _previewSurface.Pause();
     HideOfficialPreview();
     Hide();
@@ -144,6 +158,8 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   {
     if (_disposed) return;
     _disposed = true;
+    _previewRequest++;
+    _previewCancellation?.Cancel();
     _statusTimer.Stop();
     _previewTimer.Stop();
     _viewModel.PropertyChanged -= ViewModelChanged;
@@ -322,7 +338,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     }
     SetPreviewPresentation();
     if (_viewModel.IsSettingsPage || (_previewCard is { } card && _previewExcludedProjects.Any(project => IsPathInside(card.Item.Path, project))))
-    { _previewSurface.CloseMedia(); return; }
+    { _previewRequest++; _previewCancellation?.Cancel(); _previewSurface.CloseMedia(); return; }
     PreviewReady = LoadPreviewAsync();
   }
   private void SetPreviewPresentation()
@@ -332,15 +348,25 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   }
   private async Task LoadPreviewAsync()
   {
+    _previewCancellation?.Cancel();
+    using var cancellation = new CancellationTokenSource();
+    _previewCancellation = cancellation;
+    var request = ++_previewRequest;
+    var card = _previewCard;
     try
     {
-      await _previewSurface.SetSourceAsync(_previewCard?.Item, _previewCard?.Thumbnail);
-      if (_disposed) return;
+      var item = card?.Item;
+      if (item?.Kind == WallpaperKind.Scene)
+        item = await _viewModel.ResolvePreviewSourceAsync(item, cancellation.Token);
+      if (_disposed || request != _previewRequest || cancellation.IsCancellationRequested) return;
+      await _previewSurface.SetSourceAsync(item, card?.Thumbnail, cancellation.Token);
+      if (_disposed || request != _previewRequest) return;
       if (!IsVisible || WindowState == WindowState.Minimized) _previewSurface.Pause();
       UpdateOfficialPreview();
     }
     catch (OperationCanceledException) { }
-    catch (Exception error) { if (!_disposed) _viewModel.ReportError(error); }
+    catch (Exception error) { if (!_disposed && request == _previewRequest) _viewModel.ReportError(error); }
+    finally { if (ReferenceEquals(_previewCancellation, cancellation)) _previewCancellation = null; }
   }
   private void PreviewCardChanged(object? sender, PropertyChangedEventArgs args)
   {
@@ -500,6 +526,13 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   }
   private void OnResetLayout(object sender, RoutedEventArgs args) { _viewModel.ResetLayout(); RestorePaneLayout(); }
   private void OnSettings(object sender, RoutedEventArgs args) => _viewModel.IsSettingsPage = true;
+  private void OnGenerationSettings(object sender, RoutedEventArgs args)
+  {
+    _viewModel.IsSettingsPage = true;
+    Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => { if (!_disposed) AutoGenerationSection.BringIntoView(); }));
+  }
+  private async void OnToggleGenerationPause(object sender, RoutedEventArgs args) => await _viewModel.ToggleGenerationPauseAsync();
+  private void OnOpenGeneratedFolder(object sender, RoutedEventArgs args) => _viewModel.OpenGeneratedFolder();
   private void OnToggleManagerTheme(object sender, RoutedEventArgs args) => _viewModel.IsLightTheme = !_viewModel.IsLightTheme;
   private void OnLibraryTitle(object sender, RoutedEventArgs args)
   {
@@ -691,6 +724,11 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
       AddMenuItem(menu, "从当前分组移出", async () => await _viewModel.RemoveFromGroupAsync(card, current));
     menu.Items.Add(new System.Windows.Controls.Separator());
     AddMenuItem(menu, "在资源管理器中定位", () => { OpenExplorer(card.Item.Path, select: true); return Task.CompletedTask; });
+    if (RenderedSceneFiles.HasReference(card.Item.WallpaperEngineReference))
+      AddMenuItem(menu, "定位生成的图片", () =>
+      { OpenExplorer(card.Item.WallpaperEngineReference!.RenderedImagePath!, select: true); return Task.CompletedTask; });
+    if (card.Item.Kind == WallpaperKind.Scene && card.Item.Source == WallpaperSource.WallpaperEngine && card.Item.WallpaperEngineReference is not null)
+      AddMenuItem(menu, "添加已生成的视频", () => _viewModel.ImportGeneratedVideoAsync(card)).Name = "AddGeneratedVideoMenuItem";
     var remove = AddMenuItem(menu, "从壁纸库移除", async () => await _viewModel.RemoveLibraryItemAsync(card));
     remove.Name = "RemoveLibraryMenuItem";
     remove.SetResourceReference(WpfMenuItem.ForegroundProperty, "ErrorBrush");

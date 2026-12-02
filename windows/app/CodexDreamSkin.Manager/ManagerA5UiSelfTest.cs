@@ -332,15 +332,15 @@ internal static class ManagerA5UiSelfTest
     Pump(model.ReloadLibraryAsync(), "library refresh during saved-theme read");
     Pump(model.ThumbnailsReady, "refreshed thumbnails during saved-theme read");
     Layout(view, new Wpf.Size(1280, 800));
-    var rebound = model.Wallpapers.Single(card => card.Item.Path == original.Item.Path);
-    Require(!ReferenceEquals(original, rebound) && ReferenceEquals(list.SelectedItem, rebound) &&
-      ReferenceEquals(model.SelectedWallpaper, rebound), "Reload did not exercise same-path selection through newly bound card controls.");
+    var retained = model.Wallpapers.Single(card => card.Item.Path == original.Item.Path);
+    Require(ReferenceEquals(original, retained) && ReferenceEquals(list.SelectedItem, retained) &&
+      ReferenceEquals(model.SelectedWallpaper, retained), "A no-op refresh replaced the existing selected card or broke its real control binding.");
     refreshGate.SetResult(ThemeResult("saved-during-refresh", cards[6]));
-    Pump(reading, "saved-theme read after same-path rebind");
+    Pump(reading, "saved-theme read after incremental refresh");
     reads.Remove("saved-during-refresh");
     Require(model.SelectedWallpaper?.Item.Path == cards[6].Item.Path && model.RevealPercent == reveal && model.FitMode == fit,
-      "Same-path selection rebinding incorrectly invalidated the pending saved-theme request.");
-    report.Add("PASS real wallpaper-tree refresh/rebind preserves the pending saved-theme request");
+      "Incremental refresh incorrectly invalidated the pending saved-theme request.");
+    report.Add("PASS incremental wallpaper-tree refresh retains the selected card and pending saved-theme request");
 
     model.IsSettingsPage = true;
     var navigationGate = new TaskCompletionSource<ProcessResult>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -598,7 +598,29 @@ internal static class ManagerA5UiSelfTest
       var expectedLeft = columns[0].ActualWidth + grid.ColumnDefinitions[1].ActualWidth;
       Require(Math.Abs(Bounds(view, settings).Left - expectedLeft) <= 1 &&
         Math.Abs(Bounds(view, settings).Right - size.Width) <= 1, "Settings do not merge the middle and right panes.");
+      var settingsScroll = Named<Controls.ScrollViewer>(view, "SettingsScroll");
+      settingsScroll.ScrollToTop(); Layout(view, size);
+      SaveRendering(view, size, "settings-top", report);
+      var viewport = Descendants(settingsScroll).OfType<Controls.ScrollContentPresenter>().First();
+      var cardSelector = Named<Controls.ComboBox>(view, "CardSizeSelector");
+      var closeSelector = Named<Controls.ComboBox>(view, "CloseBehaviorSelector");
+      var viewportBounds = Bounds(view, viewport);
+      var firstTop = Math.Min(Bounds(view, cardSelector).Top, Bounds(view, closeSelector).Top);
+      var lastBottom = Math.Max(Bounds(view, cardSelector).Bottom, Bounds(view, closeSelector).Bottom);
+      Require(lastBottom - firstTop <= viewportBounds.Height, "Existing settings cannot fit together in their scroll viewport.");
+      settingsScroll.ScrollToVerticalOffset(Math.Max(0, settingsScroll.VerticalOffset + firstTop - viewportBounds.Top - 16));
+      Layout(view, size); viewportBounds = Bounds(view, viewport);
+      foreach (var selector in new[] { cardSelector, closeSelector })
+      {
+        var bounds = Bounds(view, selector);
+        Require(selector.IsEnabled && selector.IsHitTestVisible && bounds.Width > 50 && bounds.Height >= 30 &&
+          bounds.Left >= viewportBounds.Left - 1 && bounds.Right <= viewportBounds.Right + 1 &&
+          bounds.Top >= viewportBounds.Top - 1 && bounds.Bottom <= viewportBounds.Bottom + 1,
+          "An existing settings selector is unreachable after scrolling: " + selector.Name);
+      }
       SaveRendering(view, size, "settings", report);
+      settingsScroll.ScrollToTop(); Layout(view, size);
+      Require(settingsScroll.VerticalOffset < 1, "Settings cannot return to the top after inspecting the original controls.");
     }
     model.IsSettingsPage = false;
     Require(host.Touches == touches && calls.Count == count && !window.IsVisible,
@@ -675,6 +697,15 @@ internal static class ManagerA5UiSelfTest
       Require(libraryColors > 40 && previewColors > 40 && toolbarText > 10 && applyText > 3,
         $"Incomplete library render: cards={libraryColors}, preview={previewColors}, toolbar={toolbarText}, Apply={applyText}.");
       report.Add($"PASS rendered library {size}: cards={libraryColors}; preview={previewColors}; toolbar={toolbarText}; Apply={applyText}; status={statusText}");
+    }
+    else if (page == "settings-top")
+    {
+      var settingsText = Count(Bounds(view, Named<Wpf.FrameworkElement>(view, "SettingsPage")), Light);
+      var monitorText = Count(Bounds(view, Named<Wpf.FrameworkElement>(view, "AutoGenerateEnabledCheckBox")), Light);
+      var durationText = Count(Bounds(view, Named<Wpf.FrameworkElement>(view, "GenerationDurationSelector")), Light);
+      Require(settingsText > 40 && monitorText > 3 && durationText > 3,
+        $"Incomplete settings-top render: text={settingsText}, monitor={monitorText}, duration={durationText}.");
+      report.Add($"PASS rendered settings top {size}: text={settingsText}; monitor={monitorText}; duration={durationText}; status={statusText}");
     }
     else
     {

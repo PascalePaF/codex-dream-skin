@@ -1,0 +1,500 @@
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Windows.Threading;
+using Wpf = System.Windows;
+using Controls = System.Windows.Controls;
+using Primitives = System.Windows.Controls.Primitives;
+using Media = System.Windows.Media;
+using Imaging = System.Windows.Media.Imaging;
+using Binding = System.Windows.Data.Binding;
+
+namespace CodexDreamSkin.Manager;
+
+internal sealed class WallpaperImportCard(WallpaperEngineItem item) : INotifyPropertyChanged
+{
+  private bool selected;
+  private Imaging.BitmapSource? thumbnail;
+  private bool loading = true;
+  public WallpaperEngineItem Item { get; } = item;
+  public string Name => Item.Name;
+  public string Detail => Item.Kind == WallpaperKind.Scene ? "场景项目 · 静态预览" : Item.Kind == WallpaperKind.Video ? "动态壁纸 · 视频预览" : "静态壁纸";
+  public string PreviewLabel => Item.Kind == WallpaperKind.Scene ? "项目提供的静态预览" : Item.Kind == WallpaperKind.Video ? "视频缩略预览" : "图片预览";
+  public bool IsSelected { get => selected; set { if (selected == value) return; selected = value; Changed(); } }
+  public Imaging.BitmapSource? Thumbnail { get => thumbnail; set { thumbnail = value; Changed(); Changed(nameof(PlaceholderVisibility)); } }
+  public bool IsLoading { get => loading; set { loading = value; Changed(nameof(Placeholder)); } }
+  public string Placeholder => loading ? "正在载入预览…" : "暂无可用预览";
+  public Wpf.Visibility PlaceholderVisibility => Thumbnail is null ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
+  public event PropertyChangedEventHandler? PropertyChanged;
+  private void Changed([CallerMemberName] string? property = null) => PropertyChanged?.Invoke(this, new(property));
+}
+
+internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
+{
+  internal const int PageSize = 60;
+  private readonly Func<CancellationToken, Task<IReadOnlyList<WallpaperEngineItem>>> readItems;
+  private readonly Func<WallpaperEngineItem, CancellationToken, Task<Imaging.BitmapSource?>> loadPreview;
+  private readonly Func<IReadOnlyList<WallpaperEngineItem>, IProgress<WallpaperImportProgress>, CancellationToken, Task<WallpaperImportResult>> importItems;
+  private readonly CancellationTokenSource lifetime = new();
+  private readonly SemaphoreSlim decodeSlots = new(2);
+  private readonly List<Task> previewTasks = new();
+  private readonly Controls.ItemsControl itemsControl;
+  private readonly Controls.TextBox search;
+  private readonly Controls.TextBlock status, pageStatus, previewName, previewKind, previewHint, previewEmpty;
+  private readonly Controls.Image largePreview;
+  private readonly Controls.Button import, importAll, selectPage, clear, previous, next, cancel;
+  private readonly Controls.StackPanel heading;
+  private readonly Controls.Grid tools;
+  private readonly Controls.Grid selectionBody, outcome;
+  private readonly Controls.TextBlock outcomeTitle, outcomeSummary;
+  private readonly Controls.ItemsControl failureItems;
+  private readonly Controls.ProgressBar progress;
+  private readonly Controls.ScrollViewer listScroll;
+  private readonly List<WallpaperImportCard> cards = new();
+  private WallpaperImportCard[] filtered = Array.Empty<WallpaperImportCard>();
+  private WallpaperImportCard[] visible = Array.Empty<WallpaperImportCard>();
+  private CancellationTokenSource? pageCancellation;
+  private Task? initialize, stop, importingTask;
+  private CancellationTokenSource? importCancellation;
+  private long importRevision;
+  private int page;
+  private bool closed, catalogReady, importing, showingOutcome, compact;
+  private WallpaperImportCard? active;
+  private Controls.ControlTemplate? cardTemplate;
+  internal Wpf.FrameworkElement RootView { get; }
+  internal IReadOnlyList<WallpaperImportCard> Cards => cards;
+  internal IReadOnlyList<WallpaperImportCard> VisibleCards => visible;
+  internal IReadOnlyList<WallpaperEngineItem> SelectedItems { get; private set; } = Array.Empty<WallpaperEngineItem>();
+  internal Task PreviewsReady => Task.WhenAll(previewTasks.ToArray());
+  internal WallpaperImportCard? ActiveCard => active;
+  internal bool IsClosed => closed;
+  internal bool IsImporting => importing;
+  internal WallpaperImportResult? LastResult { get; private set; }
+
+  internal WallpaperImportWindow(Wpf.Window? owner, ManagerTheme theme,
+    Func<CancellationToken, Task<IReadOnlyList<WallpaperEngineItem>>> readItems,
+    Func<IReadOnlyList<WallpaperEngineItem>, IProgress<WallpaperImportProgress>, CancellationToken, Task<WallpaperImportResult>> importItems,
+    Func<WallpaperEngineItem, CancellationToken, Task<Imaging.BitmapSource?>>? loadPreview = null)
+  {
+    this.readItems = readItems; this.importItems = importItems; this.loadPreview = loadPreview ?? WallpaperImportPreview.LoadAsync;
+    Title = BrandResources.Title("导入 Wallpaper Engine"); Icon = BrandResources.WindowIcon;
+    Width = 1080; Height = 740; MinWidth = 620; MinHeight = 420;
+    FontFamily = owner?.FontFamily ?? new Media.FontFamily("Segoe UI Variable Text, Microsoft YaHei UI");
+    FontSize = 13; UseLayoutRounding = true; SnapsToDevicePixels = true; ShowInTaskbar = false;
+    WindowStartupLocation = Wpf.WindowStartupLocation.CenterScreen;
+    if (owner?.IsVisible == true) { Owner = owner; WindowStartupLocation = Wpf.WindowStartupLocation.CenterOwner; }
+    Wpf.NameScope.SetNameScope(this, new Wpf.NameScope());
+    Resources.MergedDictionaries.Add(new Wpf.ResourceDictionary { Source = new Uri("/CodexDreamSkinManager;component/ManagerStyles.xaml", UriKind.Relative) });
+    theme.Register(this); SetResourceReference(BackgroundProperty, "SurfaceBrush"); SetResourceReference(ForegroundProperty, "TextBrush");
+    var root = new Controls.Grid { Margin = new Wpf.Thickness(24, 18, 24, 22) };
+    root.Resources.MergedDictionaries.Add(Resources);
+    root.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "TextBrush");
+    root.SetValue(System.Windows.Documents.TextElement.FontFamilyProperty, FontFamily);
+    foreach (var length in new[] { Wpf.GridLength.Auto, Wpf.GridLength.Auto, new Wpf.GridLength(1, Wpf.GridUnitType.Star), Wpf.GridLength.Auto })
+      root.RowDefinitions.Add(new Controls.RowDefinition { Height = length });
+    heading = Named(new Controls.StackPanel { Margin = new Wpf.Thickness(0, 0, 0, 16) }, "ImportHeading");
+    heading.Children.Add(Text("选择要导入的壁纸", 23));
+    heading.Children.Add(Text("预览保留完整比例。勾选喜欢的项目，或一次导入全部。", 13, "MutedBrush", new Wpf.Thickness(0, 6, 0, 0)));
+    root.Children.Add(heading);
+    tools = Named(new Controls.Grid { Margin = new Wpf.Thickness(0, 0, 0, 14) }, "ImportSelectionTools");
+    tools.ColumnDefinitions.Add(new Controls.ColumnDefinition());
+    tools.ColumnDefinitions.Add(new Controls.ColumnDefinition { Width = Wpf.GridLength.Auto });
+    var searchHost = new Controls.Grid();
+    search = Named(new Controls.TextBox { MinHeight = 38 }, "ImportSearch");
+    var watermark = Text("搜索名称", 13, "MutedBrush", new Wpf.Thickness(12, 0, 12, 0)); watermark.IsHitTestVisible = false;
+    searchHost.Children.Add(search); searchHost.Children.Add(watermark); tools.Children.Add(searchHost);
+    var selectionActions = new Controls.StackPanel { Orientation = Controls.Orientation.Horizontal };
+    selectPage = Button("全选本页", "SelectImportPage"); clear = Button("清空所选", "ClearImportSelection");
+    selectionActions.Children.Add(selectPage); selectionActions.Children.Add(clear);
+    Controls.Grid.SetColumn(selectionActions, 1); tools.Children.Add(selectionActions);
+    Controls.Grid.SetRow(tools, 1); root.Children.Add(tools);
+    var body = selectionBody = new Controls.Grid { MinHeight = 0 };
+    body.ColumnDefinitions.Add(new Controls.ColumnDefinition { Width = new Wpf.GridLength(3, Wpf.GridUnitType.Star) });
+    body.ColumnDefinitions.Add(new Controls.ColumnDefinition { Width = new Wpf.GridLength(16) });
+    body.ColumnDefinitions.Add(new Controls.ColumnDefinition { Width = new Wpf.GridLength(2, Wpf.GridUnitType.Star), MinWidth = 180 });
+    var library = new Controls.Grid();
+    library.RowDefinitions.Add(new Controls.RowDefinition()); library.RowDefinitions.Add(new Controls.RowDefinition { Height = Wpf.GridLength.Auto });
+    itemsControl = Named(new Controls.ItemsControl(), "ImportCards");
+    var panel = new Wpf.FrameworkElementFactory(typeof(ResponsiveWallpaperPanel));
+    panel.SetValue(ResponsiveWallpaperPanel.DesiredItemWidthProperty, 210d); panel.SetValue(ResponsiveWallpaperPanel.GapProperty, 12d);
+    itemsControl.ItemsPanel = new Controls.ItemsPanelTemplate(panel);
+    listScroll = Named(new Controls.ScrollViewer { Content = itemsControl, HorizontalScrollBarVisibility = Controls.ScrollBarVisibility.Disabled,
+      VerticalScrollBarVisibility = Controls.ScrollBarVisibility.Auto, CanContentScroll = false }, "ImportListScroll");
+    library.Children.Add(listScroll);
+    var paging = new Controls.Grid { Margin = new Wpf.Thickness(0, 12, 0, 0) };
+    paging.ColumnDefinitions.Add(new Controls.ColumnDefinition()); paging.ColumnDefinitions.Add(new Controls.ColumnDefinition { Width = Wpf.GridLength.Auto });
+    pageStatus = Named(Text("", 12, "MutedBrush"), "ImportPageStatus"); paging.Children.Add(pageStatus);
+    var pageActions = new Controls.StackPanel { Orientation = Controls.Orientation.Horizontal };
+    previous = Button("‹", "PreviousImportPage"); next = Button("›", "NextImportPage");
+    previous.MinWidth = next.MinWidth = 36; previous.Padding = next.Padding = new Wpf.Thickness(10, 3, 10, 3);
+    pageActions.Children.Add(previous); pageActions.Children.Add(next);
+    Controls.Grid.SetColumn(pageActions, 1); paging.Children.Add(pageActions); Controls.Grid.SetRow(paging, 1); library.Children.Add(paging);
+    body.Children.Add(library);
+    var detail = new Controls.Grid();
+    detail.RowDefinitions.Add(new Controls.RowDefinition());
+    detail.RowDefinitions.Add(new Controls.RowDefinition { Height = Wpf.GridLength.Auto });
+    var picture = new Controls.Grid();
+    largePreview = Named(new Controls.Image { Stretch = Media.Stretch.Uniform, Margin = new Wpf.Thickness(12) }, "ImportLargePreview");
+    previewEmpty = Text("点击壁纸查看预览", 13, "MutedBrush"); previewEmpty.TextAlignment = Wpf.TextAlignment.Center;
+    picture.Children.Add(largePreview); picture.Children.Add(previewEmpty);
+    var pictureFrame = Named(new Controls.Border { CornerRadius = new Wpf.CornerRadius(10), Child = picture, MinHeight = 0,
+      BorderThickness = new Wpf.Thickness(1) }, "ImportPreviewFrame");
+    pictureFrame.SetResourceReference(Controls.Border.BackgroundProperty, "PreviewCanvasBrush");
+    pictureFrame.SetResourceReference(Controls.Border.BorderBrushProperty, "LineBrush"); detail.Children.Add(pictureFrame);
+    var description = new Controls.StackPanel { Margin = new Wpf.Thickness(0, 13, 0, 0) };
+    previewName = Named(Text("尚未选择", 16), "ImportPreviewName"); previewName.MaxHeight = 48;
+    previewKind = Text("", 12, "MutedBrush", new Wpf.Thickness(0, 5, 0, 0));
+    previewHint = Text("", 12, "MutedBrush", new Wpf.Thickness(0, 5, 0, 0));
+    description.Children.Add(previewName); description.Children.Add(previewKind); description.Children.Add(previewHint);
+    Controls.Grid.SetRow(description, 1); detail.Children.Add(description); Controls.Grid.SetColumn(detail, 2); body.Children.Add(detail);
+    var contentHost = new Controls.Grid(); contentHost.Children.Add(body);
+    outcome = Named(new Controls.Grid { Visibility = Wpf.Visibility.Collapsed }, "ImportOutcome");
+    outcome.RowDefinitions.Add(new Controls.RowDefinition { Height = Wpf.GridLength.Auto });
+    outcome.RowDefinitions.Add(new Controls.RowDefinition { Height = Wpf.GridLength.Auto });
+    outcome.RowDefinitions.Add(new Controls.RowDefinition());
+    outcome.RowDefinitions.Add(new Controls.RowDefinition { Height = Wpf.GridLength.Auto });
+    outcomeTitle = Named(Text("", 22), "ImportOutcomeTitle"); outcome.Children.Add(outcomeTitle);
+    outcomeSummary = Named(Text("", 14, "MutedBrush", new Wpf.Thickness(0, 10, 0, 14)), "ImportOutcomeSummary");
+    Controls.Grid.SetRow(outcomeSummary, 1); outcome.Children.Add(outcomeSummary);
+    failureItems = Named(new Controls.ItemsControl(), "ImportFailures");
+    var failureScroll = Named(new Controls.ScrollViewer { Content = failureItems, HorizontalScrollBarVisibility = Controls.ScrollBarVisibility.Disabled,
+      VerticalScrollBarVisibility = Controls.ScrollBarVisibility.Auto }, "ImportFailureScroll");
+    Controls.Grid.SetRow(failureScroll, 2); outcome.Children.Add(failureScroll);
+    var back = Button("返回选择", "ReturnToImportSelection"); back.HorizontalAlignment = Wpf.HorizontalAlignment.Left;
+    back.Margin = new Wpf.Thickness(0, 14, 0, 0); back.Click += (_, _) => ReturnToSelection();
+    Controls.Grid.SetRow(back, 3); outcome.Children.Add(back); contentHost.Children.Add(outcome);
+    Controls.Grid.SetRow(contentHost, 2); root.Children.Add(contentHost);
+    var footer = Named(new Controls.Grid { Margin = new Wpf.Thickness(0, 16, 0, 0) }, "ImportFooter");
+    footer.RowDefinitions.Add(new Controls.RowDefinition { Height = Wpf.GridLength.Auto });
+    footer.RowDefinitions.Add(new Controls.RowDefinition { Height = Wpf.GridLength.Auto });
+    progress = Named(new Controls.ProgressBar { Height = 3, Minimum = 0, Maximum = 100 }, "ImportLoadProgress"); footer.Children.Add(progress);
+    var bottom = new Controls.Grid { Margin = new Wpf.Thickness(0, 12, 0, 0) };
+    bottom.ColumnDefinitions.Add(new Controls.ColumnDefinition());
+    bottom.ColumnDefinitions.Add(new Controls.ColumnDefinition { Width = Wpf.GridLength.Auto });
+    status = Named(Text("正在读取已下载的壁纸…", 12, "MutedBrush"), "ImportStatus");
+    status.MaxHeight = 40; status.TextTrimming = Wpf.TextTrimming.CharacterEllipsis;
+    status.SetBinding(ToolTipProperty, new Binding(nameof(Controls.TextBlock.Text)) { Source = status });
+    bottom.Children.Add(status);
+    var actions = new Controls.WrapPanel { HorizontalAlignment = Wpf.HorizontalAlignment.Right };
+    importAll = Button("导入全部", "ImportAllButton"); cancel = Button("关闭", "CancelImportButton");
+    import = Button("导入所选", "ImportSelectedButton", primary: true);
+    actions.Children.Add(importAll); actions.Children.Add(cancel); actions.Children.Add(import);
+    Controls.Grid.SetColumn(actions, 1); bottom.Children.Add(actions); Controls.Grid.SetRow(bottom, 1); footer.Children.Add(bottom);
+    Controls.Grid.SetRow(footer, 3); root.Children.Add(footer);
+    RootView = ModernWindowChrome.Attach(this, Title, root, resizable: true);
+    RootView.SizeChanged += (_, args) => UpdateCompactLayout(args.NewSize.Height);
+    search.TextChanged += (_, _) => { watermark.Visibility = search.Text.Length == 0 ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed; RefreshFilter(); };
+    selectPage.Click += (_, _) => { foreach (var card in visible) card.IsSelected = true; RefreshStatus(); };
+    clear.Click += (_, _) => { foreach (var card in cards) card.IsSelected = false; RefreshStatus(); };
+    previous.Click += (_, _) => ChangePage(page - 1); next.Click += (_, _) => ChangePage(page + 1);
+    import.Click += async (_, _) => await BeginImportAsync(all: false); importAll.Click += async (_, _) => await BeginImportAsync(all: true);
+    cancel.Click += (_, _) => { if (importing) CancelImport(); else Close(); };
+    PreviewKeyDown += (_, args) =>
+    {
+      if (args.Key != System.Windows.Input.Key.Escape) return;
+      if (importing) CancelImport(); else Close(); args.Handled = true;
+    };
+    Loaded += async (_, _) => await InitializeAsync();
+    Closed += (_, _) => { _ = StopAsync(); };
+    SourceInitialized += (_, _) => ConstrainToMonitor();
+    UpdateCompactLayout(Height);
+    RefreshStatus();
+  }
+  internal Task InitializeAsync() => initialize ??= InitializeCoreAsync();
+  private async Task InitializeCoreAsync()
+  {
+    try
+    {
+      var discovered = await readItems(lifetime.Token);
+      if (closed) return;
+      var unique = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+      foreach (var item in discovered)
+      {
+        lifetime.Token.ThrowIfCancellationRequested();
+        if (unique.Add(item.WorkshopRoot + "\n" + item.WorkshopId))
+        {
+          var card = new WallpaperImportCard(item); card.PropertyChanged += CardChanged; cards.Add(card);
+        }
+        if (cards.Count % 128 == 0) await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
+      }
+      if (closed) return;
+      catalogReady = true; RefreshFilter();
+    }
+    catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+    catch (Exception error)
+    {
+      if (!closed) { status.Text = error.Message; status.SetResourceReference(Controls.TextBlock.ForegroundProperty, "ErrorBrush"); progress.Visibility = Wpf.Visibility.Collapsed; }
+    }
+  }
+  private void CardChanged(object? sender, PropertyChangedEventArgs args)
+  {
+    if (closed || importing || showingOutcome || sender is not WallpaperImportCard card) return;
+    if (args.PropertyName == nameof(WallpaperImportCard.IsSelected)) { ShowPreview(card); RefreshStatus(); }
+    if (ReferenceEquals(card, active) && args.PropertyName is nameof(WallpaperImportCard.Thumbnail) or nameof(WallpaperImportCard.Placeholder)) ShowPreview(card);
+  }
+  internal void ShowPreview(WallpaperImportCard card)
+  {
+    if (closed || !cards.Contains(card)) return;
+    active = card; largePreview.Source = card.Thumbnail;
+    previewName.Text = card.Name; previewKind.Text = card.Detail + " · " + card.Item.SizeLabel; previewHint.Text = card.PreviewLabel;
+    previewEmpty.Text = card.Placeholder; previewEmpty.Visibility = card.PlaceholderVisibility;
+  }
+  internal void RefreshFilter()
+  {
+    if (closed || importing || showingOutcome) return;
+    var query = search.Text.Trim();
+    filtered = cards.Where(card => card.Name.Contains(query, StringComparison.CurrentCultureIgnoreCase)).ToArray(); page = 0; RefreshPage();
+  }
+  internal void ChangePage(int requested)
+  {
+    if (closed || importing || showingOutcome) return;
+    page = Math.Clamp(requested, 0, Math.Max(0, (filtered.Length - 1) / PageSize)); RefreshPage();
+  }
+  private void RefreshPage()
+  {
+    Cancel(pageCancellation);
+    visible = filtered.Skip(page * PageSize).Take(PageSize).ToArray();
+    if (active is not null && !visible.Contains(active))
+    {
+      active = null; largePreview.Source = null; previewName.Text = "尚未选择"; previewKind.Text = previewHint.Text = "";
+      previewEmpty.Text = visible.Length == 0 ? "没有匹配项目" : "点击壁纸查看预览"; previewEmpty.Visibility = Wpf.Visibility.Visible;
+    }
+    foreach (var card in cards) if (!visible.Contains(card) && !ReferenceEquals(active, card)) card.Thumbnail = null;
+    itemsControl.Items.Clear();
+    foreach (var card in visible) itemsControl.Items.Add(CreateCard(card));
+    listScroll.ScrollToTop(); RefreshStatus();
+    if (visible.Length == 0) { progress.Visibility = Wpf.Visibility.Collapsed; return; }
+    if (active is null) ShowPreview(visible[0]);
+    var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token); pageCancellation = cancellation;
+    previewTasks.RemoveAll(task => task.IsCompleted);
+    var task = LoadPageAsync(visible, cancellation); previewTasks.Add(task);
+  }
+  private async Task LoadPageAsync(WallpaperImportCard[] requested, CancellationTokenSource cancellation)
+  {
+    var index = 0; var loaded = 0;
+    try
+    {
+      await Task.WhenAll(Worker(), Worker());
+      async Task Worker()
+      {
+        while (index < requested.Length)
+        {
+          cancellation.Token.ThrowIfCancellationRequested();
+          var card = requested[index++];
+          if (card.Thumbnail is null)
+          {
+            card.IsLoading = true;
+            await decodeSlots.WaitAsync(cancellation.Token);
+            try
+            {
+              var bitmap = await loadPreview(card.Item, cancellation.Token);
+              cancellation.Token.ThrowIfCancellationRequested();
+              if (!closed) card.Thumbnail = bitmap;
+            }
+            finally { decodeSlots.Release(); }
+          }
+          if (closed || cancellation.IsCancellationRequested) return;
+          card.IsLoading = false; loaded++;
+          if (ReferenceEquals(pageCancellation, cancellation)) { progress.Value = loaded * 100d / requested.Length; progress.Visibility = Wpf.Visibility.Visible; }
+        }
+      }
+    }
+    catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+    catch (Exception)
+    {
+      if (!closed && ReferenceEquals(pageCancellation, cancellation)) foreach (var card in requested) card.IsLoading = false;
+    }
+    finally
+    {
+      if (ReferenceEquals(pageCancellation, cancellation)) { pageCancellation = null; if (!closed) progress.Visibility = Wpf.Visibility.Collapsed; }
+      cancellation.Dispose();
+    }
+  }
+  private Primitives.ToggleButton CreateCard(WallpaperImportCard card)
+  {
+    var button = new Primitives.ToggleButton { DataContext = card, HorizontalContentAlignment = Wpf.HorizontalAlignment.Stretch,
+      VerticalContentAlignment = Wpf.VerticalAlignment.Stretch, Padding = new Wpf.Thickness(0), ToolTip = card.Name };
+    button.Template = cardTemplate ??= (Controls.ControlTemplate)System.Windows.Markup.XamlReader.Parse("""
+      <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="ToggleButton">
+        <Border x:Name="Card" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" CornerRadius="10" BorderThickness="1"
+                Background="{DynamicResource RaisedBrush}" BorderBrush="{DynamicResource CardBorderBrush}" Padding="8">
+          <ContentPresenter/>
+        </Border><ControlTemplate.Triggers>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+            <Setter TargetName="Card" Property="Background" Value="{DynamicResource SelectionBrush}"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate>
+      """);
+    button.SetBinding(Primitives.ToggleButton.IsCheckedProperty, new Binding(nameof(WallpaperImportCard.IsSelected)) { Mode = System.Windows.Data.BindingMode.TwoWay });
+    var content = new Controls.StackPanel();
+    var frame = new WallpaperAspectFrame();
+    var picture = new Controls.Grid();
+    var image = new Controls.Image { Stretch = Media.Stretch.Uniform, Margin = new Wpf.Thickness(4) };
+    image.SetBinding(Controls.Image.SourceProperty, new Binding(nameof(WallpaperImportCard.Thumbnail))); picture.Children.Add(image);
+    var placeholder = Text("", 12, "MutedBrush"); placeholder.TextAlignment = Wpf.TextAlignment.Center;
+    placeholder.SetBinding(Controls.TextBlock.TextProperty, new Binding(nameof(WallpaperImportCard.Placeholder)));
+    placeholder.SetBinding(VisibilityProperty, new Binding(nameof(WallpaperImportCard.PlaceholderVisibility))); picture.Children.Add(placeholder);
+    var mark = new Controls.Border { CornerRadius = new Wpf.CornerRadius(10), Width = 22, Height = 22,
+      HorizontalAlignment = Wpf.HorizontalAlignment.Right, VerticalAlignment = Wpf.VerticalAlignment.Top, Margin = new Wpf.Thickness(5),
+      Child = new Controls.TextBlock { Text = "✓", HorizontalAlignment = Wpf.HorizontalAlignment.Center, VerticalAlignment = Wpf.VerticalAlignment.Center } };
+    mark.SetResourceReference(Controls.Border.BackgroundProperty, "AccentBrush"); mark.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "OnColorBrush");
+    mark.SetBinding(VisibilityProperty, new Binding(nameof(WallpaperImportCard.IsSelected)) { Converter = new Controls.BooleanToVisibilityConverter() }); picture.Children.Add(mark);
+    var background = new Controls.Border { CornerRadius = new Wpf.CornerRadius(6), Child = picture };
+    background.SetResourceReference(Controls.Border.BackgroundProperty, "PreviewCanvasBrush"); frame.Child = background; content.Children.Add(frame);
+    var title = Text(card.Name, 13, "TextBrush", new Wpf.Thickness(2, 9, 2, 3)); title.MaxHeight = 40; title.TextTrimming = Wpf.TextTrimming.CharacterEllipsis;
+    content.Children.Add(title); content.Children.Add(Text(card.Detail, 11, "MutedBrush", new Wpf.Thickness(2, 0, 2, 2)));
+    button.Content = content; button.Click += (_, _) => ShowPreview(card); return button;
+  }
+  private void RefreshStatus()
+  {
+    if (closed) return;
+    UpdateSectionVisibility();
+    var count = cards.Count(card => card.IsSelected);
+    if (!importing && !showingOutcome) status.Text = !catalogReady ? "正在读取已下载的壁纸…" : cards.Count == 0 ? "没有找到可导入的壁纸" :
+      $"共 {cards.Count} 个 · 已选 {count} 个";
+    pageStatus.Text = filtered.Length == 0 ? "没有匹配项目" : $"{page + 1} / {(filtered.Length + PageSize - 1) / PageSize} 页 · {filtered.Length} 个";
+    import.Content = count == 0 ? "导入所选" : $"导入所选 ({count})";
+    var editing = !importing && !showingOutcome;
+    import.IsEnabled = editing && catalogReady && count > 0; importAll.IsEnabled = editing && catalogReady && cards.Count > 0;
+    selectPage.IsEnabled = editing && visible.Length > 0; clear.IsEnabled = editing && count > 0;
+    previous.IsEnabled = editing && page > 0; next.IsEnabled = editing && (page + 1) * PageSize < filtered.Length;
+    search.IsEnabled = editing && catalogReady; selectionBody.IsEnabled = editing;
+  }
+  internal IReadOnlyList<WallpaperEngineItem> CaptureSelection(bool all) => (all ? cards : cards.Where(card => card.IsSelected)).Select(card => card.Item).ToArray();
+  internal Task BeginImportAsync(bool all)
+  {
+    if (closed || importing || showingOutcome || !catalogReady) return Task.CompletedTask;
+    var selected = CaptureSelection(all); if (selected.Count == 0) return Task.CompletedTask;
+    SelectedItems = selected; importing = true; LastResult = null;
+    Cancel(pageCancellation); pageCancellation = null;
+    importCancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+    progress.Value = 0; progress.Visibility = Wpf.Visibility.Visible; progress.SetResourceReference(Controls.ProgressBar.ForegroundProperty, "ProgressBrush");
+    status.Text = $"准备导入 {selected.Count} 个项目…"; cancel.Content = "取消导入"; cancel.IsEnabled = true;
+    RefreshStatus();
+    return importingTask = ImportCoreAsync(selected, importCancellation, ++importRevision);
+  }
+  private async Task ImportCoreAsync(IReadOnlyList<WallpaperEngineItem> selected, CancellationTokenSource cancellation, long revision)
+  {
+    var uncertainCancellation = false;
+    WallpaperImportResult result;
+    try
+    {
+      var updates = new Progress<WallpaperImportProgress>(update =>
+      {
+        if (closed || !importing || revision != importRevision || cancellation.IsCancellationRequested) return;
+        var completed = Math.Clamp(update.Completed, 0, selected.Count);
+        progress.Value = Math.Max(progress.Value, completed * 100d / selected.Count);
+        status.Text = $"{completed}/{selected.Count} · {update.Stage} · {update.CurrentName}";
+      });
+      result = await importItems(selected, updates, cancellation.Token);
+    }
+    catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+    { uncertainCancellation = true; result = new WallpaperImportResult(0, Array.Empty<WallpaperImportFailure>(), true); }
+    catch (Exception error)
+    { result = new WallpaperImportResult(0, new[] { new WallpaperImportFailure("本次导入", error.Message) }, false); }
+    finally
+    {
+      if (ReferenceEquals(importCancellation, cancellation)) importCancellation = null;
+      cancellation.Dispose(); importing = false;
+    }
+    LastResult = result;
+    if (closed) return;
+    showingOutcome = true; selectionBody.Visibility = Wpf.Visibility.Collapsed; outcome.Visibility = Wpf.Visibility.Visible;
+    outcomeTitle.Text = result.Cancelled ? "导入已取消" : result.Failures.Count > 0 ? "部分项目未完成" : "导入完成";
+    outcomeSummary.Text = uncertainCancellation ? "已停止剩余任务。已完成的项目可在壁纸库中查看。" :
+      $"已导入 {result.ImportedCount} 个项目，{result.Failures.Count} 个项目失败。" + (result.Cancelled ? " 已完成的项目已保留。" : " 可回到壁纸库选择并应用。");
+    failureItems.Items.Clear();
+    foreach (var failure in result.Failures)
+    {
+      var panel = new Controls.StackPanel { Margin = new Wpf.Thickness(12, 10, 12, 10) };
+      panel.Children.Add(Text(failure.Name, 14));
+      panel.Children.Add(Text(failure.Message, 12, "ErrorBrush", new Wpf.Thickness(0, 6, 0, 0)));
+      var border = new Controls.Border { Child = panel, CornerRadius = new Wpf.CornerRadius(8), Margin = new Wpf.Thickness(0, 0, 0, 8) };
+      border.SetResourceReference(Controls.Border.BackgroundProperty, "RaisedBrush"); failureItems.Items.Add(border);
+    }
+    if (!result.Cancelled) progress.Value = 100;
+    progress.SetResourceReference(Controls.ProgressBar.ForegroundProperty, result.Cancelled || result.Failures.Count > 0 ? "StatusPausedDotBrush" : "SuccessBrush");
+    status.Text = result.Cancelled ? "剩余导入已停止" : $"已完成 · 成功 {result.ImportedCount} · 失败 {result.Failures.Count}";
+    cancel.Content = "关闭"; cancel.IsEnabled = true; RefreshStatus();
+  }
+  internal void CancelImport()
+  {
+    if (!importing || closed) return;
+    Cancel(importCancellation); cancel.IsEnabled = false; status.Text = "正在取消导入，请稍候…";
+  }
+  internal void ReturnToSelection()
+  {
+    if (closed || importing) return;
+    showingOutcome = false; outcome.Visibility = Wpf.Visibility.Collapsed; selectionBody.Visibility = Wpf.Visibility.Visible;
+    progress.Value = 0; progress.SetResourceReference(Controls.ProgressBar.ForegroundProperty, "ProgressBrush");
+    RefreshPage();
+  }
+  internal Task StopAsync()
+  {
+    if (stop is not null) return stop;
+    closed = true; lifetime.Cancel(); Cancel(pageCancellation);
+    return stop = StopCoreAsync();
+  }
+  private async Task StopCoreAsync()
+  {
+    try
+    {
+      var tasks = previewTasks.ToList();
+      if (initialize is not null) tasks.Add(initialize);
+      if (importingTask is not null) tasks.Add(importingTask);
+      await Task.WhenAll(tasks);
+    }
+    finally
+    {
+      foreach (var card in cards) { card.PropertyChanged -= CardChanged; card.Thumbnail = null; }
+      largePreview.Source = null; itemsControl.Items.Clear(); previewTasks.Clear();
+      lifetime.Dispose(); decodeSlots.Dispose();
+    }
+  }
+  public ValueTask DisposeAsync() => new(StopAsync());
+  private static void Cancel(CancellationTokenSource? source) { try { source?.Cancel(); } catch (ObjectDisposedException) { } }
+  internal void ConstrainToWorkArea(double width, double height)
+  {
+    if (!double.IsFinite(width) || !double.IsFinite(height) || width < 100 || height < 100) return;
+    MaxWidth = Math.Max(100, width - 24); MaxHeight = Math.Max(100, height - 24);
+    MinWidth = Math.Min(620, MaxWidth); MinHeight = Math.Min(420, MaxHeight);
+    Width = Math.Min(1080, MaxWidth); Height = Math.Min(740, MaxHeight);
+    UpdateCompactLayout(Height);
+  }
+  private void UpdateCompactLayout(double height)
+  {
+    if (!double.IsFinite(height) || height <= 0) return;
+    compact = height < 580;
+    UpdateSectionVisibility();
+  }
+  private void UpdateSectionVisibility()
+  {
+    heading.Visibility = compact || showingOutcome ? Wpf.Visibility.Collapsed : Wpf.Visibility.Visible;
+    tools.Visibility = showingOutcome ? Wpf.Visibility.Collapsed : Wpf.Visibility.Visible;
+  }
+  protected override void OnDpiChanged(Wpf.DpiScale oldDpi, Wpf.DpiScale newDpi) { base.OnDpiChanged(oldDpi, newDpi); ConstrainToMonitor(); }
+  private void ConstrainToMonitor()
+  {
+    var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle; if (handle == IntPtr.Zero) return;
+    var info = new MonitorInformation { Size = Marshal.SizeOf<MonitorInformation>() };
+    if (GetMonitorInfo(MonitorFromWindow(handle, 2), ref info))
+    { var dpi = Media.VisualTreeHelper.GetDpi(this); ConstrainToWorkArea((info.Work.Right - info.Work.Left) / dpi.DpiScaleX, (info.Work.Bottom - info.Work.Top) / dpi.DpiScaleY); }
+  }
+  [StructLayout(LayoutKind.Sequential)] private struct Rectangle { public int Left, Top, Right, Bottom; }
+  [StructLayout(LayoutKind.Sequential)] private struct MonitorInformation { public int Size; public Rectangle Monitor, Work; public uint Flags; }
+  [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInformation info);
+  private T Named<T>(T element, string name) where T : Wpf.FrameworkElement { element.Name = name; RegisterName(name, element); return element; }
+  private Controls.Button Button(string label, string name, bool primary = false)
+  {
+    var button = Named(new Controls.Button { Content = label, MinHeight = 36, MinWidth = 76, Padding = new Wpf.Thickness(12, 8, 12, 8),
+      Margin = new Wpf.Thickness(8, 0, 0, 0) }, name);
+    if (primary) button.SetResourceReference(StyleProperty, "PrimaryButton"); return button;
+  }
+  private static Controls.TextBlock Text(string value, double size, string resource = "TextBrush", Wpf.Thickness? margin = null)
+  {
+    var text = new Controls.TextBlock { Text = value, FontSize = size, TextWrapping = Wpf.TextWrapping.Wrap, Margin = margin ?? new Wpf.Thickness(0) };
+    text.SetResourceReference(Controls.TextBlock.ForegroundProperty, resource); return text;
+  }
+}

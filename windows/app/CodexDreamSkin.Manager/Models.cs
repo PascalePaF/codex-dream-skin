@@ -15,6 +15,7 @@ internal enum WallpaperSource
 {
   Library,
   WallpaperEngine,
+  RenderedScene,
 }
 
 internal sealed class WallpaperEngineReference
@@ -23,6 +24,10 @@ internal sealed class WallpaperEngineReference
   public string WorkshopRoot { get; set; } = string.Empty;
   public string RelativePath { get; set; } = string.Empty;
   public string Name { get; set; } = string.Empty;
+  public string? RenderedImagePath { get; set; }
+  public string? RenderedImageSha256 { get; set; }
+  public int RenderedWidth { get; set; }
+  public int RenderedHeight { get; set; }
   [JsonExtensionData]
   public Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
@@ -125,6 +130,9 @@ internal sealed class AppSettings
   public bool MinimizeToTrayOnClose { get; set; } = true;
   public bool IsLightTheme { get; set; }
   public int WallpaperCardWidth { get; set; } = 226;
+  public bool AutoGenerateEnabled { get; set; } = true;
+  public bool AutoGenerateVideo { get; set; } = true;
+  public int AutoGenerateVideoSeconds { get; set; } = 10;
   public List<WallpaperEngineReference> WallpaperEngineImports { get; set; } = new();
   public double SidebarFraction { get; set; } = 0.18;
   public double LibraryFraction { get; set; } = 54d / 82d;
@@ -134,6 +142,7 @@ internal sealed class AppSettings
   public Dictionary<string, string> BuiltInGroupNames { get; set; } = new(StringComparer.Ordinal);
   public List<string> ExcludedWallpaperKeys { get; set; } = new();
   public List<string> LocalWallpaperPaths { get; set; } = new();
+  public Dictionary<string, string> LocalWallpaperNames { get; set; } = new(StringComparer.OrdinalIgnoreCase);
   [JsonExtensionData]
   public Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }

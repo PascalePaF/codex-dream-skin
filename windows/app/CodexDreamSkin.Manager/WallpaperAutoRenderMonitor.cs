@@ -1,0 +1,729 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace CodexDreamSkin.Manager;
+
+// Owns a durable cache-preparation queue only. No library settings, desktop
+// client, wallpaper host or source-deletion API is reachable from this class.
+internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
+{
+  private const int MaximumJobs = 10000;
+  private const int ManifestLimit = 8 * 1024 * 1024;
+  private static readonly TimeSpan ScanInterval = TimeSpan.FromSeconds(30);
+  private static readonly TimeSpan StableInterval = TimeSpan.FromSeconds(20);
+  private static readonly JsonSerializerOptions JsonOptions = new()
+  { MaxDepth = 12, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
+  private readonly string _cacheRoot;
+  private readonly string _statePath;
+  private readonly Func<CancellationToken, Task<IReadOnlyList<WallpaperEngineItem>>> _discover;
+  private readonly Func<WallpaperAutoRenderRequest, IProgress<WallpaperAutoRenderProgress>, CancellationToken, Task<WallpaperAutoRenderResult>> _process;
+  private readonly IWallpaperAutoRenderClock _clock;
+  private readonly object _sync = new();
+  private readonly SemaphoreSlim _cycle = new(1, 1);
+  private readonly SemaphoreSlim _wake = new(0, 1);
+  private readonly CancellationTokenSource _lifetime = new();
+  private readonly Dictionary<string, Job> _jobs = new(StringComparer.Ordinal);
+  private readonly Dictionary<string, VerifiedArtifact> _verified = new(StringComparer.OrdinalIgnoreCase);
+  private readonly Dictionary<string, string> _verifiedSources = new(StringComparer.Ordinal);
+  private readonly HashSet<string> _announced = new(StringComparer.Ordinal);
+  private Dictionary<string, WallpaperEngineItem> _present = new(StringComparer.Ordinal);
+  private WallpaperAutoRenderOptions _options;
+  private WallpaperAutoRenderSnapshot _snapshot;
+  private CancellationTokenSource? _loopCancellation;
+  private CancellationTokenSource? _operation;
+  private Task? _loop;
+  private FileStream? _lease;
+  private bool _paused, _stopping, _disposed, _loaded;
+  private long _generation;
+  private string? _stateHash, _manifestFault, _latestFailure;
+  private DateTimeOffset _lastScan = DateTimeOffset.MinValue;
+  private DateTimeOffset _discoveryRetry = DateTimeOffset.MinValue;
+  private int _discoveryFailures;
+  private long _cacheBytes;
+
+  public WallpaperAutoRenderMonitor(string cacheRoot,
+    Func<CancellationToken, Task<IReadOnlyList<WallpaperEngineItem>>> discover,
+    Func<WallpaperAutoRenderRequest, IProgress<WallpaperAutoRenderProgress>, CancellationToken, Task<WallpaperAutoRenderResult>> process,
+    WallpaperAutoRenderOptions? options = null, IWallpaperAutoRenderClock? clock = null)
+  {
+    _cacheRoot = LocalPath(cacheRoot); _statePath = Path.Combine(_cacheRoot, "auto-render-state.json");
+    SettingsStore.EnsureNoReparsePoints(_cacheRoot);
+    _discover = discover ?? throw new ArgumentNullException(nameof(discover));
+    _process = process ?? throw new ArgumentNullException(nameof(process));
+    _options = options ?? new(); _options.Validate(); _clock = clock ?? new SystemClock();
+    _snapshot = new(_options.Enabled ? WallpaperAutoRenderPhase.Idle : WallpaperAutoRenderPhase.Disabled,
+      0, 0, 0, null, 0, _options.Enabled ? "等待扫描" : "后台监测已关闭", null, 0, _options.Enabled, false, null);
+  }
+
+  public event EventHandler<WallpaperAutoRenderSnapshot>? StatusChanged;
+  public event Action<WallpaperEngineItem, WallpaperAutoRenderResult>? ItemCompleted;
+  public WallpaperAutoRenderSnapshot Snapshot { get { lock (_sync) return _snapshot; } }
+
+  public void Start()
+  {
+    lock (_sync)
+    {
+      ObjectDisposedException.ThrowIf(_disposed, this);
+      if (_loop is { IsCompleted: false }) return;
+      _stopping = false; _loopCancellation?.Dispose();
+      _loopCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+      var token = _loopCancellation.Token;
+      _loop = Task.Run(() => RunAsync(token));
+    }
+  }
+  public void UpdateOptions(WallpaperAutoRenderOptions options)
+  {
+    ArgumentNullException.ThrowIfNull(options); options.Validate();
+    CancellationTokenSource? pending;
+    lock (_sync)
+    {
+      ObjectDisposedException.ThrowIf(_disposed, this);
+      if (_options == options) return;
+      _options = options; _generation++; pending = _operation;
+    }
+    Cancel(pending);
+    PublishPassive(pending is null ? null : WallpaperAutoRenderPhase.Pausing,
+      pending is null ? null : "正在停止当前任务并更新生成设置…");
+    Wake();
+  }
+  public void SetPaused(bool paused)
+  {
+    CancellationTokenSource? pending;
+    lock (_sync)
+    {
+      ObjectDisposedException.ThrowIf(_disposed, this);
+      if (_paused == paused) return;
+      _paused = paused; _generation++; pending = _operation;
+    }
+    if (paused) Cancel(pending);
+    PublishPassive(paused && pending is not null ? WallpaperAutoRenderPhase.Pausing : null,
+      paused && pending is not null ? "正在停止当前生成，已保存成品会保留…" : null);
+    Wake();
+  }
+  public async Task StopAsync()
+  {
+    Task? loop; CancellationTokenSource? operation; CancellationTokenSource? loopCancellation;
+    lock (_sync)
+    {
+      if (_disposed) return;
+      _stopping = true; _generation++; loop = _loop; operation = _operation; loopCancellation = _loopCancellation;
+    }
+    PublishPassive(WallpaperAutoRenderPhase.Stopping, "正在停止后台生成…");
+    Cancel(operation); Cancel(loopCancellation); Wake();
+    if (loop is not null) await loop.ConfigureAwait(false);
+    await _cycle.WaitAsync().ConfigureAwait(false);
+    try { PublishPassive(WallpaperAutoRenderPhase.Stopped, "后台生成已停止"); }
+    finally { _cycle.Release(); }
+  }
+  public Task PollOnceAsync(CancellationToken cancellationToken = default) => CycleAsync(forceScan: true, cancellationToken);
+
+  private async Task RunAsync(CancellationToken token)
+  {
+    try
+    {
+      while (!token.IsCancellationRequested)
+      {
+        var progressed = await CycleAsync(forceScan: false, token).ConfigureAwait(false);
+        if (progressed) { await Task.Yield(); continue; }
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var delay = _clock.DelayAsync(ScanInterval, waiting.Token);
+        var wake = _wake.WaitAsync(waiting.Token);
+        await Task.WhenAny(delay, wake).ConfigureAwait(false);
+        waiting.Cancel();
+        try { await Task.WhenAll(delay, wake).ConfigureAwait(false); } catch (OperationCanceledException) { }
+      }
+    }
+    catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+  }
+
+  private async Task<bool> CycleAsync(bool forceScan, CancellationToken caller)
+  {
+    await _cycle.WaitAsync(caller).ConfigureAwait(false);
+    using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, caller);
+    var token = cancellation.Token;
+    WallpaperAutoRenderOptions options; long generation;
+    lock (_sync) { options = _options; generation = _generation; _operation = cancellation; }
+    try
+    {
+      if (_disposed || _stopping || _paused || !options.Enabled) { PublishPassive(); return false; }
+      await Task.Run(LoadState, token).ConfigureAwait(false);
+      if (_manifestFault is not null) { Publish(WallpaperAutoRenderPhase.Failed, _manifestFault); return false; }
+      var now = _clock.UtcNow;
+      if (now < _discoveryRetry) { Publish(WallpaperAutoRenderPhase.WaitingRetry, "等待下次扫描重试", next: _discoveryRetry); return false; }
+      if (forceScan || now - _lastScan >= ScanInterval)
+      {
+        Publish(WallpaperAutoRenderPhase.Scanning, "正在检查已下载壁纸…");
+        IReadOnlyList<WallpaperEngineItem> discovered;
+        try { discovered = await _discover(token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception error)
+        {
+          _latestFailure = Clean(error.Message); _discoveryFailures++;
+          _discoveryRetry = now + Backoff(_discoveryFailures);
+          Publish(WallpaperAutoRenderPhase.WaitingRetry, "壁纸扫描失败，稍后重试", next: _discoveryRetry); return false;
+        }
+        token.ThrowIfCancellationRequested();
+        await ScanAsync(discovered, token).ConfigureAwait(false);
+        _lastScan = now; _discoveryFailures = 0; _discoveryRetry = DateTimeOffset.MinValue;
+      }
+      _cacheBytes = await Task.Run(() => MeasureCache(token), token).ConfigureAwait(false);
+
+      foreach (var pair in _present.OrderBy(pair => _jobs[pair.Key].StableSinceUtc).ThenBy(pair => pair.Key, StringComparer.Ordinal))
+      {
+        token.ThrowIfCancellationRequested();
+        var item = pair.Value; var job = _jobs[pair.Key]; now = _clock.UtcNow;
+        if (job.SourceFingerprint.Length > 0 && job.AttemptKey.Length > 0 && job.AttemptKey != RequestKey(job, options))
+        { job.Failures = 0; job.NextAttemptUtc = DateTimeOffset.MinValue; job.LastFailure = null; }
+        if (job.Observations < 2 || now - job.StableSinceUtc < StableInterval || job.Downloading || now < job.NextAttemptUtc) continue;
+        try
+        {
+          var current = await Task.Run(() => Inspect(item, token), token).ConfigureAwait(false);
+          if (Observe(job, current, now)) { SaveState(); continue; }
+          if (job.SourceFingerprint.Length == 0 || !_verifiedSources.TryGetValue(job.Key, out var verifiedMetadata) || verifiedMetadata != current.Fingerprint)
+          {
+            // Persisted size/mtime observations are useful for readiness, but do
+            // not prove that the bytes survived an app restart unchanged.
+            var fingerprint = await Task.Run(() => SourceHash(item, current.Fingerprint, token), token).ConfigureAwait(false);
+            var afterHash = await Task.Run(() => Inspect(item, token), token).ConfigureAwait(false);
+            if (Observe(job, afterHash, _clock.UtcNow)) { SaveState(); continue; }
+            if (fingerprint != job.SourceFingerprint)
+            {
+              job.SourceFingerprint = fingerprint; job.CompletedKey = "";
+              job.Failures = 0; job.LastFailure = null; job.NextAttemptUtc = DateTimeOffset.MinValue;
+              SaveState();
+            }
+            _verifiedSources[job.Key] = current.Fingerprint;
+          }
+          var requestKey = RequestKey(job, options);
+          if (job.CompletedKey == requestKey)
+          {
+            if (await ArtifactsValidAsync(job.Artifacts, token).ConfigureAwait(false))
+            {
+              // A prior run may have committed output just before its UI metadata
+              // update was interrupted. Replay once without regenerating anything.
+              if (_announced.Add(job.Key + ":" + requestKey)) NotifyCompleted(item, new(job.Artifacts.ToArray()));
+              continue;
+            }
+            job.CompletedKey = ""; job.Artifacts = new(); SaveState();
+          }
+          var reservation = item.Kind == WallpaperKind.Video ? 128L * 1024 * 1024 :
+            (options.GenerateVideo ? 192L : 64L) * 1024 * 1024;
+          if (_cacheBytes > options.CacheLimitBytes - reservation)
+          { Publish(WallpaperAutoRenderPhase.CacheFull, "缓存剩余空间不足以生成下一个成品，已暂停；现有文件不会被删除"); return false; }
+          var drive = new DriveInfo(Path.GetPathRoot(_cacheRoot)!);
+          if (drive.AvailableFreeSpace < reservation + 32L * 1024 * 1024)
+          {
+            _latestFailure = "缓存所在磁盘可用空间不足，后台生成已暂停；现有文件不会被删除。";
+            Publish(WallpaperAutoRenderPhase.Failed, _latestFailure); return false;
+          }
+          if (job.AttemptKey != requestKey) { job.Failures = 0; job.NextAttemptUtc = DateTimeOffset.MinValue; }
+          job.AttemptKey = requestKey;
+          job.NextAttemptUtc = now + TimeSpan.FromSeconds(30); SaveState();
+          Publish(WallpaperAutoRenderPhase.Generating, "正在准备本地成品…", item.Name);
+          var progress = new DirectProgress(value =>
+          {
+            PublishProgress(value, generation, token, cancellation);
+          });
+          var request = new WallpaperAutoRenderRequest(item, job.SourceFingerprint, options.GenerateVideo, options.VideoSeconds);
+          var result = await _process(request, progress, token).ConfigureAwait(false);
+          token.ThrowIfCancellationRequested();
+          if (generation != Generation) throw new OperationCanceledException(token);
+          ValidateResultShape(result, item.Kind, options.GenerateVideo);
+          if (!await ArtifactsValidAsync(result.Artifacts, token).ConfigureAwait(false))
+            throw new InvalidDataException("生成的本地成品未通过大小或内容校验。");
+          var after = await Task.Run(() => Inspect(item, token), token).ConfigureAwait(false);
+          if (Observe(job, after, _clock.UtcNow)) { SaveState(); continue; }
+          _cacheBytes = await Task.Run(() => MeasureCache(token), token).ConfigureAwait(false);
+          var previousKey = job.CompletedKey; var previousArtifacts = job.Artifacts;
+          lock (_sync)
+          {
+            token.ThrowIfCancellationRequested();
+            if (generation != _generation) throw new OperationCanceledException(token);
+            job.CompletedKey = requestKey; job.Artifacts = result.Artifacts.ToList();
+            job.Failures = 0; job.LastFailure = null; job.NextAttemptUtc = DateTimeOffset.MinValue;
+            try { SaveState(); }
+            catch { job.CompletedKey = previousKey; job.Artifacts = previousArtifacts; throw; }
+          }
+          _latestFailure = _jobs.Values.Where(value => value.LastFailure is not null)
+            .OrderByDescending(value => value.FailedAtUtc).FirstOrDefault()?.LastFailure;
+          Publish(WallpaperAutoRenderPhase.Idle, "本地成品已保存", item.Name, 100);
+          _announced.Add(job.Key + ":" + requestKey);
+          NotifyCompleted(item, result);
+          return true;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested || generation != Generation)
+        { job.NextAttemptUtc = DateTimeOffset.MinValue; if (_manifestFault is null) SaveState(); throw; }
+        catch (Exception error)
+        {
+          if (_manifestFault is not null) throw;
+          RecordFailure(job, error); SaveState();
+          Publish(WallpaperAutoRenderPhase.WaitingRetry, "生成失败，稍后自动重试", item.Name, next: job.NextAttemptUtc);
+          return true; // Other eligible projects may proceed before this retry.
+        }
+      }
+      var pending = _present.Keys.Select(key => _jobs[key]).Where(job => job.CompletedKey != RequestKey(job, options)).ToArray();
+      var retry = pending.Where(job => job.NextAttemptUtc > _clock.UtcNow).Select(job => (DateTimeOffset?)job.NextAttemptUtc).Min();
+      var waitingRetry = retry.HasValue && pending.All(job => job.NextAttemptUtc > _clock.UtcNow);
+      Publish(pending.Length == 0 ? WallpaperAutoRenderPhase.Idle : waitingRetry ? WallpaperAutoRenderPhase.WaitingRetry : WallpaperAutoRenderPhase.WaitingStable,
+        pending.Length == 0 ? "后台监测中" : waitingRetry ? "生成失败，等待下次自动重试" : "等待文件稳定或 Steam 完成下载", next: retry);
+      return false;
+    }
+    catch (OperationCanceledException) when (token.IsCancellationRequested || generation != Generation)
+    { PublishPassive(); return false; }
+    catch (Exception error)
+    { _latestFailure = Clean(error.Message); Publish(WallpaperAutoRenderPhase.Failed, _manifestFault ?? _latestFailure); return false; }
+    finally
+    {
+      lock (_sync) if (ReferenceEquals(_operation, cancellation)) _operation = null;
+      _cycle.Release();
+    }
+  }
+
+  private async Task ScanAsync(IReadOnlyList<WallpaperEngineItem> items, CancellationToken token)
+  {
+    if (items.Count > MaximumJobs) throw new InvalidDataException("已下载壁纸数量超过后台队列上限。");
+    var present = new Dictionary<string, WallpaperEngineItem>(StringComparer.Ordinal);
+    var changed = false;
+    foreach (var item in items)
+    {
+      token.ThrowIfCancellationRequested();
+      if (item.Kind is not (WallpaperKind.Scene or WallpaperKind.Video)) continue;
+      string key;
+      try { ValidateItem(item); key = HashText(LocalPath(item.MediaPath).ToUpperInvariant()); }
+      catch (Exception error) { _latestFailure = Clean(error.Message); continue; }
+      if (!present.TryAdd(key, item)) continue;
+      if (!_jobs.TryGetValue(key, out var job))
+      {
+        if (_jobs.Count >= MaximumJobs) throw new InvalidDataException("后台任务记录超过上限，未丢弃已有完成记录。");
+        _jobs[key] = job = new() { Key = key, SourcePath = LocalPath(item.MediaPath), Name = CleanName(item.Name), Kind = item.Kind };
+        changed = true;
+      }
+      if (job.Name != CleanName(item.Name)) { job.Name = CleanName(item.Name); changed = true; }
+      if (_clock.UtcNow < job.NextAttemptUtc && job.LastFailure is not null) continue;
+      try
+      {
+        var observation = await Task.Run(() => Inspect(item, token), token).ConfigureAwait(false);
+        changed |= Observe(job, observation, _clock.UtcNow);
+      }
+      catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+      catch (Exception error) { RecordFailure(job, error); changed = true; }
+    }
+    _present = present;
+    if (changed) SaveState();
+  }
+  private static bool Observe(Job job, Observation observation, DateTimeOffset now)
+  {
+    if (job.MetadataFingerprint != observation.Fingerprint || observation.Downloading)
+    {
+      var changed = job.MetadataFingerprint != observation.Fingerprint || !job.Downloading;
+      job.MetadataFingerprint = observation.Fingerprint; job.SourceFingerprint = "";
+      job.StableSinceUtc = now; job.Observations = 1; job.Downloading = observation.Downloading;
+      if (changed) { job.CompletedKey = ""; job.Failures = 0; job.LastFailure = null; job.NextAttemptUtc = DateTimeOffset.MinValue; }
+      return true;
+    }
+    if (job.Downloading) { job.Downloading = false; job.StableSinceUtc = now; job.Observations = 1; return true; }
+    if (job.Observations < 2) { job.Observations++; return true; }
+    return false;
+  }
+  private void RecordFailure(Job job, Exception error)
+  {
+    job.Failures = Math.Min(20, job.Failures + 1); job.FailedAtUtc = _clock.UtcNow;
+    job.LastFailure = _latestFailure = Clean(error.Message); job.NextAttemptUtc = _clock.UtcNow + Backoff(job.Failures);
+  }
+  private static TimeSpan Backoff(int failures) => TimeSpan.FromSeconds(Math.Min(1800, 30 * (1 << Math.Clamp(failures - 1, 0, 6))));
+  private static string RequestKey(Job job, WallpaperAutoRenderOptions options) => job.SourceFingerprint.Length == 0 ? "pending"
+    : HashText(job.SourceFingerprint + (job.Kind == WallpaperKind.Video ? ":original-video-v1" :
+      options.GenerateVideo ? $":scene-png-4k30-{options.VideoSeconds}-v1" : ":scene-png-v1"));
+  private long Generation { get { lock (_sync) return _generation; } }
+
+  private void PublishProgress(WallpaperAutoRenderProgress value, long generation, CancellationToken token, CancellationTokenSource operation)
+  {
+    WallpaperAutoRenderSnapshot snapshot;
+    lock (_sync)
+    {
+      if (token.IsCancellationRequested || generation != _generation || !ReferenceEquals(_operation, operation) ||
+          _snapshot.Phase != WallpaperAutoRenderPhase.Generating) return;
+      var percent = double.IsFinite(value.Percent) ? Math.Clamp(value.Percent, 0, 99) : 0;
+      snapshot = _snapshot with { Progress = Math.Max(_snapshot.Progress, percent), Stage = Clean(value.Stage) };
+      _snapshot = snapshot;
+    }
+    NotifyStatus(snapshot);
+  }
+
+  private void Publish(WallpaperAutoRenderPhase phase, string stage, string? name = null, double progress = 0, DateTimeOffset? next = null)
+  {
+    WallpaperAutoRenderSnapshot snapshot;
+    lock (_sync)
+    {
+      var pending = _present.Keys.Select(key => _jobs[key]).Where(job => job.CompletedKey != RequestKey(job, _options)).ToArray();
+      snapshot = new(phase, _jobs.Values.Count(job => job.CompletedKey.Length > 0 && job.CompletedKey == RequestKey(job, _options)),
+        Math.Max(0, pending.Length - (phase == WallpaperAutoRenderPhase.Generating ? 1 : 0)),
+        pending.Count(job => job.Observations < 2 || _clock.UtcNow - job.StableSinceUtc < StableInterval || job.Downloading),
+        name, progress, stage, _latestFailure, _cacheBytes, _options.Enabled, _paused, next);
+      _snapshot = snapshot;
+    }
+    NotifyStatus(snapshot);
+  }
+  private void PublishPassive(WallpaperAutoRenderPhase? phase = null, string? stage = null)
+  {
+    WallpaperAutoRenderSnapshot snapshot;
+    lock (_sync)
+    {
+      phase ??= _stopping || _disposed ? WallpaperAutoRenderPhase.Stopped : !_options.Enabled ? WallpaperAutoRenderPhase.Disabled :
+        _paused ? WallpaperAutoRenderPhase.Paused : WallpaperAutoRenderPhase.Idle;
+      stage ??= phase == WallpaperAutoRenderPhase.Stopped ? "后台生成已停止" : phase == WallpaperAutoRenderPhase.Disabled ? "后台监测已关闭" :
+        phase == WallpaperAutoRenderPhase.Paused ? "后台生成已暂停" : "后台监测中";
+      snapshot = _snapshot with { Phase = phase.Value, Stage = stage, Enabled = _options.Enabled, IsPaused = _paused };
+      _snapshot = snapshot;
+    }
+    NotifyStatus(snapshot);
+  }
+  private void NotifyStatus(WallpaperAutoRenderSnapshot snapshot)
+  {
+    if (StatusChanged is not { } observers) return;
+    foreach (EventHandler<WallpaperAutoRenderSnapshot> observer in observers.GetInvocationList())
+      try { observer(this, snapshot); } catch { /* UI observers cannot abort durable work. */ }
+  }
+  private void NotifyCompleted(WallpaperEngineItem item, WallpaperAutoRenderResult result)
+  {
+    if (ItemCompleted is not { } observers) return;
+    foreach (Action<WallpaperEngineItem, WallpaperAutoRenderResult> observer in observers.GetInvocationList())
+      try { observer(item, result); } catch { /* Completion is already committed. */ }
+  }
+  private void Wake() { try { _wake.Release(); } catch (SemaphoreFullException) { } catch (ObjectDisposedException) { } }
+  private static void Cancel(CancellationTokenSource? source) { try { source?.Cancel(); } catch (ObjectDisposedException) { } }
+  public async ValueTask DisposeAsync()
+  {
+    if (_disposed) return;
+    await StopAsync().ConfigureAwait(false);
+    lock (_sync) _disposed = true;
+    _lifetime.Cancel(); _lease?.Dispose(); _loopCancellation?.Dispose(); _lifetime.Dispose();
+    _cycle.Dispose(); _wake.Dispose();
+  }
+
+  private void LoadState()
+  {
+    if (_loaded) return;
+    _loaded = true;
+    try
+    {
+      SettingsStore.EnsureNoReparsePoints(_cacheRoot); Directory.CreateDirectory(_cacheRoot);
+      SettingsStore.EnsureNoReparsePoints(_cacheRoot);
+      var leasePath = Path.Combine(_cacheRoot, ".auto-render.lock"); SettingsStore.EnsureNoReparsePoints(leasePath);
+      _lease = new FileStream(leasePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+      if (!File.Exists(_statePath)) return;
+      var bytes = ReadBounded(_statePath, ManifestLimit); _stateHash = Convert.ToHexString(SHA256.HashData(bytes));
+      using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 12 });
+      UniqueFields(document.RootElement);
+      var state = document.RootElement.Deserialize<State>(JsonOptions) ?? throw new InvalidDataException("后台任务记录为空。");
+      if (state.Schema != 1 || state.Jobs is null || state.Jobs.Count > MaximumJobs) throw new InvalidDataException("后台任务记录版本或数量无效。");
+      foreach (var job in state.Jobs)
+      {
+        ValidateJob(job);
+        if (!_jobs.TryAdd(job.Key, job)) throw new InvalidDataException("后台任务记录包含重复项目。");
+      }
+      _latestFailure = _jobs.Values.Where(job => job.LastFailure is not null).OrderByDescending(job => job.FailedAtUtc).FirstOrDefault()?.LastFailure;
+    }
+    catch (Exception error)
+    { _jobs.Clear(); _manifestFault = _latestFailure = "后台任务记录无法安全读取，已停止自动生成：" + Clean(error.Message); }
+  }
+  private void SaveState()
+  {
+    if (_manifestFault is not null) throw new InvalidDataException(_manifestFault);
+    var temporary = Path.Combine(_cacheRoot, ".auto-render-" + Guid.NewGuid().ToString("N") + ".tmp");
+    try
+    {
+      var bytes = JsonSerializer.SerializeToUtf8Bytes(new State { Schema = 1, Jobs = _jobs.Values.OrderBy(job => job.Key).ToList() }, JsonOptions);
+      if (bytes.Length > ManifestLimit) throw new InvalidDataException("后台任务记录超过大小上限，未覆盖原记录。");
+      SettingsStore.EnsureNoReparsePoints(_statePath);
+      var actual = File.Exists(_statePath) ? Convert.ToHexString(SHA256.HashData(ReadBounded(_statePath, ManifestLimit))) : null;
+      if (actual != _stateHash) throw new IOException("后台任务记录已被其他程序修改，未覆盖原记录。");
+      using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+      { file.Write(bytes); file.Flush(true); }
+      SettingsStore.EnsureNoReparsePoints(_statePath); SettingsStore.EnsureNoReparsePoints(temporary);
+      File.Move(temporary, _statePath, overwrite: true);
+      _stateHash = Convert.ToHexString(SHA256.HashData(bytes));
+    }
+    catch (Exception error)
+    { _manifestFault = _latestFailure = "后台任务记录保存失败，已停止自动生成：" + Clean(error.Message); throw; }
+    finally
+    {
+      SettingsStore.EnsureNoReparsePoints(_cacheRoot);
+      if (File.Exists(temporary)) { SettingsStore.EnsureNoReparsePoints(temporary); File.Delete(temporary); }
+    }
+  }
+  private void ValidateJob(Job job)
+  {
+    if (job is null || !Digest(job.Key) || job.SourcePath is null || job.SourcePath.Length > 4096 ||
+        job.Key != HashText(LocalPath(job.SourcePath).ToUpperInvariant()) || job.Name is null || job.Name.Length > 256 || job.Name.Any(char.IsControl) ||
+        job.Kind is not (WallpaperKind.Scene or WallpaperKind.Video) || !MaybeDigest(job.MetadataFingerprint) || !MaybeDigest(job.SourceFingerprint) ||
+        !MaybeDigest(job.AttemptKey) || !MaybeDigest(job.CompletedKey) || job.Observations is < 0 or > 2 || job.Failures is < 0 or > 20 ||
+        job.Artifacts is null || job.Artifacts.Count > 4 || job.LastFailure?.Length > 1000 ||
+        job.StableSinceUtc > _clock.UtcNow.AddMinutes(5) || job.NextAttemptUtc > _clock.UtcNow.AddDays(2))
+      throw new InvalidDataException("后台任务记录字段无效。");
+    foreach (var artifact in job.Artifacts) ValidateArtifact(artifact);
+    if (job.CompletedKey.Length > 0 && (job.SourceFingerprint.Length == 0 || job.Artifacts.Count == 0))
+      throw new InvalidDataException("已完成任务缺少源指纹或成品记录。");
+  }
+  private sealed class State { public int Schema { get; set; } public List<Job> Jobs { get; set; } = new(); }
+  private sealed class Job
+  {
+    public string Key { get; set; } = "";
+    public string SourcePath { get; set; } = "";
+    public string Name { get; set; } = "";
+    public WallpaperKind Kind { get; set; }
+    public string MetadataFingerprint { get; set; } = "";
+    public string SourceFingerprint { get; set; } = "";
+    public DateTimeOffset StableSinceUtc { get; set; }
+    public int Observations { get; set; }
+    public bool Downloading { get; set; }
+    public string AttemptKey { get; set; } = "";
+    public string CompletedKey { get; set; } = "";
+    public List<WallpaperAutoRenderArtifact> Artifacts { get; set; } = new();
+    public int Failures { get; set; }
+    public DateTimeOffset NextAttemptUtc { get; set; }
+    public DateTimeOffset FailedAtUtc { get; set; }
+    public string? LastFailure { get; set; }
+  }
+  private sealed record Observation(string Fingerprint, bool Downloading);
+  private sealed record SteamObservation(string Revision, bool Downloading);
+  private sealed record VerifiedArtifact(long Length, long ModifiedUtcTicks, string Hash);
+  private sealed class SystemClock : IWallpaperAutoRenderClock
+  { public DateTimeOffset UtcNow => DateTimeOffset.UtcNow; public Task DelayAsync(TimeSpan delay, CancellationToken token) => Task.Delay(delay, token); }
+  private sealed class DirectProgress(Action<WallpaperAutoRenderProgress> report) : IProgress<WallpaperAutoRenderProgress>
+  { public void Report(WallpaperAutoRenderProgress value) => report(value); }
+
+  private static void ValidateItem(WallpaperEngineItem item)
+  {
+    if (item.Kind is not (WallpaperKind.Scene or WallpaperKind.Video))
+      throw new InvalidDataException("后台生成只接受已下载的场景或视频壁纸。");
+    if (item.WorkshopId is null || item.WorkshopId.Length is < 1 or > 20 || !item.WorkshopId.All(char.IsAsciiDigit))
+      throw new InvalidDataException("后台壁纸项目编号无效。");
+    var root = LocalPath(item.WorkshopRoot); var project = LocalPath(item.ProjectDirectory); var media = LocalPath(item.MediaPath);
+    if (!root.EndsWith(Path.DirectorySeparatorChar + Path.Combine("steamapps", "workshop", "content", "431960"), StringComparison.OrdinalIgnoreCase) ||
+        !project.Equals(Path.Combine(root, item.WorkshopId), StringComparison.OrdinalIgnoreCase) || !Inside(project, media) ||
+        Path.IsPathFullyQualified(item.RelativePath) || item.RelativePath.Split(new[] { '/', '\\' }).Any(part =>
+          part is "" or "." or ".." || part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) ||
+        !LocalPath(Path.Combine(project, item.RelativePath)).Equals(media, StringComparison.OrdinalIgnoreCase))
+      throw new InvalidDataException("后台壁纸来源路径不符合 Workshop 项目范围。");
+    if (item.Kind == WallpaperKind.Scene ? !Path.GetFileName(media).Equals("scene.pkg", StringComparison.OrdinalIgnoreCase) :
+        !new[] { ".mp4", ".webm" }.Contains(Path.GetExtension(media), StringComparer.OrdinalIgnoreCase))
+      throw new InvalidDataException("后台壁纸来源类型无效。");
+    SettingsStore.EnsureNoReparsePoints(media);
+  }
+  private static Observation Inspect(WallpaperEngineItem item, CancellationToken token)
+  {
+    ValidateItem(item);
+    var media = new FileInfo(item.MediaPath);
+    if (!media.Exists || media.Length <= 0) throw new IOException("壁纸源文件尚未下载完成。");
+    var limit = item.Kind == WallpaperKind.Scene ? 512L * 1024 * 1024 : 128L * 1024 * 1024;
+    if (media.Length > limit) throw new InvalidDataException(item.Kind == WallpaperKind.Video
+      ? "原视频超过当前播放器的 128 MiB 上限，未重编码或截断。" : "场景包超过 512 MiB，暂不自动处理。");
+    using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+    foreach (var file in TreeFiles(item.ProjectDirectory, 50000, token).OrderBy(file => file.FullName, StringComparer.OrdinalIgnoreCase))
+    {
+      var text = Path.GetRelativePath(item.ProjectDirectory, file.FullName).ToUpperInvariant() + "\0" + file.Length + "\0" + file.LastWriteTimeUtc.Ticks + "\n";
+      hash.AppendData(Encoding.UTF8.GetBytes(text));
+    }
+    var steam = ReadSteamState(item, token);
+    hash.AppendData(Encoding.UTF8.GetBytes("steam-project-revision\0" + steam.Revision));
+    return new(Convert.ToHexString(hash.GetHashAndReset()), steam.Downloading);
+  }
+  private static string SourceHash(WallpaperEngineItem item, string metadata, CancellationToken token)
+  {
+    var mediaHash = HashFile(item.MediaPath, item.Kind == WallpaperKind.Scene ? 512L * 1024 * 1024 : 128L * 1024 * 1024, token);
+    var project = Path.Combine(item.ProjectDirectory, "project.json");
+    var projectHash = File.Exists(project) ? HashFile(project, 4L * 1024 * 1024, token) : "no-project-json";
+    return HashText(metadata + ":" + mediaHash + ":" + projectHash);
+  }
+  internal static string ReadSourceFingerprint(WallpaperEngineItem item, CancellationToken token = default)
+  {
+    token.ThrowIfCancellationRequested();
+    var before = Inspect(item, token);
+    if (before.Downloading) throw new IOException("Steam 仍在下载此壁纸，暂不能生成本地成品。");
+    var fingerprint = SourceHash(item, before.Fingerprint, token);
+    var after = Inspect(item, token);
+    if (after.Downloading || after.Fingerprint != before.Fingerprint)
+      throw new IOException("读取期间壁纸来源发生变化，请等待下载稳定后重试。");
+    return fingerprint;
+  }
+  private long MeasureCache(CancellationToken token)
+  {
+    SettingsStore.EnsureNoReparsePoints(_cacheRoot);
+    if (!Directory.Exists(_cacheRoot)) return 0;
+    long bytes = 0;
+    foreach (var file in TreeFiles(_cacheRoot, 100000, token)) bytes = checked(bytes + file.Length);
+    return bytes;
+  }
+  private static IEnumerable<FileInfo> TreeFiles(string root, int maximum, CancellationToken token)
+  {
+    SettingsStore.EnsureNoReparsePoints(root);
+    var directories = new Stack<(string Path, int Depth)>(); directories.Push((root, 0)); var count = 0;
+    while (directories.Count > 0)
+    {
+      var current = directories.Pop();
+      if (current.Depth > 64) throw new InvalidDataException("壁纸目录层级过深。");
+      foreach (var entry in new DirectoryInfo(current.Path).EnumerateFileSystemInfos())
+      {
+        token.ThrowIfCancellationRequested();
+        if (++count > maximum) throw new InvalidDataException("壁纸目录包含过多文件。");
+        if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("壁纸目录不能包含链接或重定向路径。");
+        if ((entry.Attributes & FileAttributes.Directory) != 0) directories.Push((entry.FullName, current.Depth + 1));
+        else yield return new FileInfo(entry.FullName);
+      }
+    }
+  }
+  private void ValidateResultShape(WallpaperAutoRenderResult result, WallpaperKind kind, bool video)
+  {
+    if (result?.Artifacts is null || result.Artifacts.Count is < 1 or > 4 ||
+        result.Artifacts.Select(artifact => artifact.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != result.Artifacts.Count)
+      throw new InvalidDataException("生成结果缺少成品或包含重复路径。");
+    foreach (var artifact in result.Artifacts) ValidateArtifact(artifact);
+    var image = result.Artifacts.Any(artifact => new[] { ".png", ".jpg", ".jpeg", ".webp" }.Contains(Path.GetExtension(artifact.Path), StringComparer.OrdinalIgnoreCase));
+    var movie = result.Artifacts.Any(artifact => new[] { ".mp4", ".webm" }.Contains(Path.GetExtension(artifact.Path), StringComparer.OrdinalIgnoreCase));
+    if (kind == WallpaperKind.Scene ? !image || (video && !movie) : !movie)
+      throw new InvalidDataException("生成结果未包含要求的静态图片或视频成品。");
+  }
+  private void ValidateArtifact(WallpaperAutoRenderArtifact artifact)
+  {
+    if (artifact is null || artifact.Path is null || artifact.Path.Length > 4096 || !Inside(_cacheRoot, LocalPath(artifact.Path)) ||
+        artifact.Length is <= 0 or > 512L * 1024 * 1024 || !Digest(artifact.Sha256))
+      throw new InvalidDataException("成品记录路径、大小或校验值无效。");
+    SettingsStore.EnsureNoReparsePoints(artifact.Path);
+  }
+  private async Task<bool> ArtifactsValidAsync(IReadOnlyList<WallpaperAutoRenderArtifact> artifacts, CancellationToken token)
+  {
+    try
+    {
+      foreach (var artifact in artifacts)
+      {
+        ValidateArtifact(artifact); var file = new FileInfo(artifact.Path);
+        if (!file.Exists || file.Length != artifact.Length) return false;
+        if (_verified.TryGetValue(artifact.Path, out var old) && old.Length == file.Length &&
+            old.ModifiedUtcTicks == file.LastWriteTimeUtc.Ticks && old.Hash.Equals(artifact.Sha256, StringComparison.OrdinalIgnoreCase)) continue;
+        var modified = file.LastWriteTimeUtc.Ticks;
+        var digest = await Task.Run(() => HashFile(artifact.Path, 512L * 1024 * 1024, token), token).ConfigureAwait(false);
+        if (!digest.Equals(artifact.Sha256, StringComparison.OrdinalIgnoreCase)) return false;
+        file.Refresh(); if (!file.Exists || file.Length != artifact.Length || file.LastWriteTimeUtc.Ticks != modified) return false;
+        _verified[artifact.Path] = new(file.Length, file.LastWriteTimeUtc.Ticks, digest);
+      }
+      return artifacts.Count > 0;
+    }
+    catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException) { return false; }
+  }
+  private static string HashFile(string path, long limit, CancellationToken token)
+  {
+    SettingsStore.EnsureNoReparsePoints(path);
+    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+    if (stream.Length is <= 0 || stream.Length > limit) throw new InvalidDataException("壁纸文件大小超出读取限制。");
+    using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256); var buffer = new byte[65536]; int read;
+    while ((read = stream.Read(buffer)) > 0) { token.ThrowIfCancellationRequested(); hash.AppendData(buffer, 0, read); }
+    token.ThrowIfCancellationRequested(); return Convert.ToHexString(hash.GetHashAndReset());
+  }
+  private static byte[] ReadBounded(string path, int limit)
+  {
+    SettingsStore.EnsureNoReparsePoints(path);
+    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+    if (stream.Length is < 1 || stream.Length > limit) throw new InvalidDataException("后台状态文件为空或超过大小上限。");
+    var bytes = new byte[(int)stream.Length]; stream.ReadExactly(bytes); return bytes;
+  }
+  private static string LocalPath(string path)
+  {
+    if (string.IsNullOrWhiteSpace(path) || path.Length > 4096 || !Path.IsPathFullyQualified(path) || path.StartsWith("\\\\", StringComparison.Ordinal))
+      throw new InvalidDataException("后台缓存和壁纸来源必须使用完整本地路径。");
+    return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+  }
+  private static bool Inside(string parent, string child) => child.StartsWith(parent.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+  private static string HashText(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+  private static bool Digest(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
+  private static bool MaybeDigest(string? value) => value == "" || Digest(value);
+  private static string Clean(string? value) => new((value ?? "").Where(character => !char.IsControl(character)).Take(1000).ToArray());
+  private static string CleanName(string? value) => new((value ?? "").Where(character => !char.IsControl(character)).Take(256).ToArray());
+  private static void UniqueFields(JsonElement element)
+  {
+    if (element.ValueKind == JsonValueKind.Object)
+    {
+      var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+      foreach (var field in element.EnumerateObject())
+      { if (!names.Add(field.Name)) throw new InvalidDataException("后台任务记录包含重复字段。"); UniqueFields(field.Value); }
+    }
+    else if (element.ValueKind == JsonValueKind.Array) foreach (var value in element.EnumerateArray()) UniqueFields(value);
+  }
+
+  private static SteamObservation ReadSteamState(WallpaperEngineItem item, CancellationToken token)
+  {
+    var workshop = Directory.GetParent(item.WorkshopRoot)?.Parent?.FullName ?? throw new InvalidDataException("Steam Workshop 路径无效。");
+    var downloading = Path.Combine(workshop, "downloads", "431960", item.WorkshopId);
+    SettingsStore.EnsureNoReparsePoints(downloading);
+    var inProgress = Directory.Exists(downloading) && Directory.EnumerateFileSystemEntries(downloading).Any();
+    var acf = Path.Combine(workshop, "appworkshop_431960.acf");
+    if (!File.Exists(acf)) return new("unknown", inProgress); // Unknown Steam state still requires two stable observations.
+    token.ThrowIfCancellationRequested();
+    var text = new UTF8Encoding(false, true).GetString(ReadBounded(acf, 4 * 1024 * 1024));
+    var root = new ValveReader(text).Read();
+    if (!root.Children.TryGetValue("AppWorkshop", out var app)) throw new InvalidDataException("Steam 下载状态格式无效，等待下次检查。");
+    app.Children.TryGetValue("WorkshopItemsInstalled", out var installed);
+    app.Children.TryGetValue("WorkshopItemDetails", out var details);
+    var hasInstalled = installed?.Children.TryGetValue(item.WorkshopId, out _) == true;
+    var hasDetails = details?.Children.TryGetValue(item.WorkshopId, out _) == true;
+    var current = hasInstalled ? installed!.Children[item.WorkshopId] : null;
+    var detail = hasDetails ? details!.Children[item.WorkshopId] : null;
+    var actual = current?.Values.GetValueOrDefault("manifest") ?? "";
+    var expected = detail?.Values.GetValueOrDefault("latest_manifest");
+    if (string.IsNullOrEmpty(expected) || expected == "0") expected = detail?.Values.GetValueOrDefault("manifest") ?? "";
+    // Other projects and global Steam timestamps must not invalidate this one.
+    var revision = HashText((hasInstalled ? "installed" : "missing") + "\0" + actual + "\0" + expected);
+    var requiresUpdate = current is not null && current.Values.TryGetValue("NeedsUpdate", out var update) && update != "0";
+    return new(revision, inProgress || (hasDetails && !hasInstalled) || requiresUpdate ||
+      (actual.Length > 0 && expected.Length > 0 && actual != expected));
+  }
+  private sealed class ValveNode
+  {
+    public Dictionary<string, string> Values { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, ValveNode> Children { get; } = new(StringComparer.OrdinalIgnoreCase);
+  }
+  private sealed class ValveReader(string text)
+  {
+    private int _position, _tokens;
+    public ValveNode Read() { var value = Object(0, false); Space(); if (_position != text.Length) throw Invalid(); return value; }
+    private ValveNode Object(int depth, bool nested)
+    {
+      if (depth > 16) throw Invalid(); var result = new ValveNode();
+      while (true)
+      {
+        Space();
+        if (_position == text.Length) { if (nested) throw Invalid(); return result; }
+        if (text[_position] == '}') { if (!nested) throw Invalid(); _position++; return result; }
+        var key = Quoted(); Space();
+        if (result.Values.ContainsKey(key) || result.Children.ContainsKey(key)) throw Invalid();
+        if (_position < text.Length && text[_position] == '{') { _position++; result.Children.Add(key, Object(depth + 1, true)); }
+        else result.Values.Add(key, Quoted());
+      }
+    }
+    private string Quoted()
+    {
+      Space(); if (++_tokens > 100000 || _position >= text.Length || text[_position++] != '"') throw Invalid();
+      var value = new StringBuilder();
+      while (_position < text.Length)
+      {
+        var character = text[_position++]; if (character == '"') return value.ToString();
+        if (character == '\\') { if (_position >= text.Length) throw Invalid(); character = text[_position++]; if (character is not ('\\' or '"')) throw Invalid(); }
+        if (char.IsControl(character) || value.Length >= 4096) throw Invalid(); value.Append(character);
+      }
+      throw Invalid();
+    }
+    private void Space()
+    {
+      while (_position < text.Length)
+      {
+        if (char.IsWhiteSpace(text[_position]) || (_position == 0 && text[_position] == '\ufeff')) { _position++; continue; }
+        if (_position + 1 < text.Length && text[_position] == '/' && text[_position + 1] == '/')
+        { while (_position < text.Length && text[_position] != '\n') _position++; continue; }
+        break;
+      }
+    }
+    private static InvalidDataException Invalid() => new("Steam 下载状态文件无效，等待下次检查。");
+  }
+}

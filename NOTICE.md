@@ -10,4 +10,6 @@ The custom icon depicts the ChatGPT/OpenAI knot wearing a suit, generated at the
 
 Wallpaper Engine and Steam are third-party products. This repository does not distribute the user's Workshop media. Imported projects remain on the user's machine.
 
+Scene rendering uses the user's installed Wallpaper Engine through its [documented command-line interface](https://help.wallpaperengine.io/en/functionality/cli.html). Windows Graphics Capture reads only the dedicated temporary render window. The bounded PKGV canvas reader was independently implemented using the package layout documented by [notscuffed/RePKG](https://github.com/notscuffed/RePKG/tree/8005eb271f4cb5b9e375bafa912029a0d67b5eb8) (MIT); no third-party extractor or scene renderer is bundled or downloaded.
+
 Windows releases bundle Node.js and .NET runtime components. Their upstream licenses apply; the Node license is embedded with its runtime. Existing platform license and notice files are retained.

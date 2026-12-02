@@ -88,10 +88,10 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
 
     var path = Path.GetFullPath(mediaPath);
     if (!File.Exists(path)) throw new FileNotFoundException("壁纸文件不存在。", path);
-    var limit = kind == WallpaperKind.Video ? 128L * 1024 * 1024 : 16L * 1024 * 1024;
+    var limit = kind == WallpaperKind.Video ? 128L * 1024 * 1024 : RenderedSceneFiles.MaximumBytes;
     if (new FileInfo(path).Length is < 1 || new FileInfo(path).Length > limit)
       throw new InvalidOperationException(kind == WallpaperKind.Video
-        ? "整窗视频壁纸不能超过 128 MB。" : "整窗图片壁纸不能超过 16 MB。");
+        ? "整窗视频壁纸不能超过 128 MB。" : "整窗图片壁纸不能超过 64 MB。");
 
     var target = NativeWallpaperTarget.Find(officialExecutables);
     var rectangle = target.GetClientBounds(requireVisible: true);
@@ -553,8 +553,8 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
   internal static Bitmap LoadOriginalImage(string path)
   {
     using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-    if (stream.Length is < 1 or > 16L * 1024 * 1024)
-      throw new InvalidDataException("整窗图片必须为非空文件且不能超过 16 MB。");
+    if (stream.Length is < 1 or > RenderedSceneFiles.MaximumBytes)
+      throw new InvalidDataException("整窗图片必须为非空文件且不能超过 64 MB。");
     // OnDemand reads the decoder's real dimensions before copying any pixels.
     // The independent bitmap releases the source file after this call returns.
     var decoder = WpfImaging.BitmapDecoder.Create(stream, WpfImaging.BitmapCreateOptions.PreservePixelFormat,

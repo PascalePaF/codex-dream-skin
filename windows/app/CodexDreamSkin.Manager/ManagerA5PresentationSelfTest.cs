@@ -200,7 +200,7 @@ internal static class ManagerA5PresentationSelfTest
     Throws<InvalidDataException>(() => { using var ignored = NativeWallpaperHost.LoadOriginalImage(overDimension); });
 
     var oversized = Path.Combine(fixture, "too-large.png");
-    using (var file = File.Create(oversized)) file.SetLength(16L * 1024 * 1024 + 1);
+    using (var file = File.Create(oversized)) file.SetLength(RenderedSceneFiles.MaximumBytes + 1);
     Throws<InvalidDataException>(() => { using var ignored = NativeWallpaperHost.LoadOriginalImage(oversized); });
     var malformed = Path.Combine(fixture, "broken.png");
     File.WriteAllText(malformed, "not image data");

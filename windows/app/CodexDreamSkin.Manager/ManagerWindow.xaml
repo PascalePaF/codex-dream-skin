@@ -161,7 +161,14 @@
           <Button x:Name="ClearSearchButton" Content="×" Width="30" Padding="0" HorizontalAlignment="Right" Margin="0,3,4,3"
                   FontSize="18" Style="{StaticResource QuietButton}" ToolTip="清空搜索" AutomationProperties.Name="清空搜索" Click="OnClearSearch" Visibility="Collapsed" />
         </Grid>
-        <TextBlock Grid.Row="2" Text="{Binding LibraryCountText}" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="1,12,0,0" />
+        <Grid Grid.Row="2" Margin="1,8,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition /></Grid.ColumnDefinitions>
+          <TextBlock Text="{Binding LibraryCountText}" FontSize="12" Foreground="{DynamicResource MutedBrush}" />
+          <Button x:Name="GenerationSummaryButton" Grid.Column="1" Style="{StaticResource QuietButton}" Padding="6,4" Margin="8,0,0,0"
+                  HorizontalContentAlignment="Stretch" ToolTip="{Binding GenerationStatusText}" Click="OnGenerationSettings">
+            <TextBlock x:Name="GenerationSummaryLabel" Text="{Binding GenerationSummaryText}" FontSize="12" TextTrimming="CharacterEllipsis"
+                       TextAlignment="Right" Foreground="{DynamicResource MutedBrush}" />
+          </Button>
+        </Grid>
       </Grid>
       <ListBox x:Name="WallpaperItems" Grid.Row="1" ItemsSource="{Binding Wallpapers}" SelectedItem="{Binding SelectedWallpaper, Mode=TwoWay}"
                ScrollViewer.CanContentScroll="False" VirtualizingPanel.IsVirtualizing="False" ContextMenuOpening="OnWallpaperContextMenuOpening">
@@ -316,13 +323,46 @@
 
     <Border x:Name="SettingsPage" Grid.Row="1" Grid.Column="2" Grid.ColumnSpan="3" Background="{DynamicResource CanvasBrush}"
             Visibility="{Binding IsSettingsPage, Converter={StaticResource BoolVisibility}}">
-      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="38,30,38,40" MaxWidth="800" HorizontalAlignment="Stretch">
           <Grid Margin="0,0,0,30"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
             <TextBlock Text="设置" FontSize="25" FontWeight="SemiBold" />
             <Button x:Name="BackToLibraryButton" Grid.Column="1" Content="返回壁纸库" Style="{StaticResource QuietButton}" Click="OnBackToLibrary" />
           </Grid>
-          <TextBlock Text="壁纸库" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,12" />
+          <TextBlock Text="Wallpaper Engine 自动生成" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,12" />
+          <Border x:Name="AutoGenerationSection" Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="20">
+            <StackPanel>
+              <TextBlock Text="发现新下载后生成原尺寸 PNG，可同时录制 4K 视频。" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,18" />
+              <CheckBox x:Name="AutoGenerateEnabledCheckBox" Content="自动监测下载" IsChecked="{Binding AutoGenerateEnabled, Mode=TwoWay}" />
+              <Grid Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="150" /></Grid.ColumnDefinitions>
+                <CheckBox x:Name="AutoGenerateVideoCheckBox" Content="同时生成 4K 视频" IsChecked="{Binding AutoGenerateVideo, Mode=TwoWay}" />
+                <ComboBox x:Name="GenerationDurationSelector" Grid.Column="1" DisplayMemberPath="Label" SelectedValuePath="Value"
+                          SelectedValue="{Binding AutoGenerateVideoSeconds, Mode=TwoWay}" IsEnabled="{Binding AutoGenerateVideo}" AutomationProperties.Name="视频时长" />
+              </Grid>
+              <TextBlock Text="首次开启会处理已有下载；4K 录制会占用显卡与磁盘。" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,13,0,0" />
+              <Border Background="{DynamicResource RaisedBrush}" CornerRadius="7" Padding="14,12" Margin="0,18,0,0">
+                <StackPanel>
+                  <TextBlock x:Name="GenerationStatusLabel" Text="{Binding GenerationStatusText}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                  <TextBlock x:Name="GenerationCurrentItemLabel" Text="{Binding GenerationCurrentItem}" FontSize="12" TextWrapping="Wrap" Margin="0,7,0,0">
+                    <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}"><Style.Triggers>
+                      <DataTrigger Binding="{Binding GenerationCurrentItem}" Value=""><Setter Property="Visibility" Value="Collapsed" /></DataTrigger>
+                    </Style.Triggers></Style></TextBlock.Style>
+                  </TextBlock>
+                  <TextBlock x:Name="GenerationQueueLabel" Text="{Binding GenerationQueueText}" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,8,0,0" TextWrapping="Wrap" />
+                  <TextBlock x:Name="GenerationCacheLabel" Text="{Binding GenerationCacheText}" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,6,0,0" TextWrapping="Wrap" />
+                </StackPanel>
+              </Border>
+              <Border x:Name="GenerationErrorPanel" Background="{DynamicResource StatusErrorBrush}" CornerRadius="7" Padding="12,10" Margin="0,12,0,0"
+                      Visibility="{Binding GenerationHasError, Converter={StaticResource BoolVisibility}}">
+                <TextBlock x:Name="GenerationErrorLabel" Text="{Binding GenerationLastError}" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource StatusErrorTextBrush}" />
+              </Border>
+              <WrapPanel Margin="0,16,0,0">
+                <Button x:Name="GenerationPauseButton" Content="{Binding GenerationPauseLabel}" IsEnabled="{Binding GenerationCanPause}" Click="OnToggleGenerationPause" Margin="0,0,10,0" />
+                <Button x:Name="OpenGeneratedFolderButton" Content="打开生成文件夹" Click="OnOpenGeneratedFolder" />
+              </WrapPanel>
+            </StackPanel>
+          </Border>
+          <TextBlock Text="壁纸库" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
           <Border Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="20">
             <StackPanel>
               <TextBlock Text="{Binding LibraryPath}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,15" />

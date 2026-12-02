@@ -1,0 +1,331 @@
+using System.Diagnostics;
+using System.Windows.Threading;
+using Wpf = System.Windows;
+using Controls = System.Windows.Controls;
+using Media = System.Windows.Media;
+using Imaging = System.Windows.Media.Imaging;
+using Drawing = System.Drawing;
+
+namespace CodexDreamSkin.Manager;
+
+internal static class ManagerA9ImportSelfTest
+{
+  public static void Run(RuntimeProvisioner runtime)
+  {
+    _ = runtime;
+    var previousContext = SynchronizationContext.Current;
+    SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+    var directory = Path.Combine(Path.GetTempPath(), "codex-a9-import-fixture-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(directory); var report = new List<string>();
+    try
+    {
+      var items = Fixtures(directory);
+      CheckPreviewFiles(items, report);
+      CheckInteraction(items, report);
+      CheckCancellation(items, report);
+      CheckStalePage(items, report);
+      CheckImportTransaction(items, report);
+      RenderThemes(items, report);
+      report.Add("PASS no HWND, user input, actual import, official client access or source-file changes");
+    }
+    catch (Exception exception) { report.Add("FAIL " + exception); throw; }
+    finally
+    {
+      File.WriteAllLines(Path.Combine(Path.GetTempPath(), "codex-a9-import-self-test.log"), report);
+      SynchronizationContext.SetSynchronizationContext(previousContext);
+      var prefix = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+      Require(Path.GetFullPath(directory).StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+        Path.GetFileName(directory).StartsWith("codex-a9-import-fixture-", StringComparison.Ordinal), "Unexpected fixture cleanup path.");
+      SettingsStore.EnsureNoReparsePoints(directory);
+      Directory.Delete(directory, recursive: true);
+    }
+  }
+  private static WallpaperEngineItem[] Fixtures(string root)
+  {
+    var wide = Path.Combine(root, "wide"); var portrait = Path.Combine(root, "portrait"); var missing = Path.Combine(root, "missing");
+    Directory.CreateDirectory(wide); Directory.CreateDirectory(portrait); Directory.CreateDirectory(missing);
+    Paint(Path.Combine(wide, "preview.png"), 960, 320);
+    Paint(Path.Combine(portrait, "preview.png"), 320, 640);
+    Directory.CreateDirectory(Path.Combine(wide, "nested"));
+    File.WriteAllBytes(Path.Combine(wide, "nested", "scene.pkg"), new byte[] { 1, 2, 3 });
+    File.WriteAllBytes(Path.Combine(portrait, "video.mp4"), new byte[] { 1, 2, 3 });
+    File.WriteAllBytes(Path.Combine(missing, "scene.pkg"), new byte[] { 1, 2, 3 });
+    var items = new List<WallpaperEngineItem>();
+    for (var index = 0; index < 65; index++)
+    {
+      var path = index == 2 ? missing : index % 2 == 0 ? wide : portrait;
+      var relative = index == 2 ? "scene.pkg" : index % 2 == 0 ? @"nested\scene.pkg" : "video.mp4";
+      items.Add(new WallpaperEngineItem((10000 + index).ToString(), index == 0 ? "海风与天际线 · 横向完整构图" : index == 1 ? "森林里的光 · 纵向完整构图" :
+        index == 2 ? "预览缺失的场景" : $"私有壁纸 {index + 1:00}", root, path, relative, Path.Combine(path, relative),
+        index % 2 == 0 ? WallpaperKind.Scene : WallpaperKind.Video, 1024 * (index + 1)));
+    }
+    return items.ToArray();
+  }
+  private static void Paint(string path, int width, int height)
+  {
+    using var image = new Drawing.Bitmap(width, height);
+    using var graphics = Drawing.Graphics.FromImage(image);
+    graphics.Clear(Drawing.Color.FromArgb(38, 118, 168));
+    graphics.FillRectangle(Drawing.Brushes.Gold, 0, 0, width * 0.12f, height);
+    graphics.FillRectangle(Drawing.Brushes.Magenta, width * 0.88f, 0, width * 0.12f, height);
+    graphics.FillRectangle(Drawing.Brushes.Lime, width * 0.12f, 0, width * 0.76f, height * 0.12f);
+    graphics.FillRectangle(Drawing.Brushes.OrangeRed, width * 0.12f, height * 0.88f, width * 0.76f, height * 0.12f);
+    image.Save(path, Drawing.Imaging.ImageFormat.Png);
+  }
+  private static void CheckPreviewFiles(WallpaperEngineItem[] items, List<string> report)
+  {
+    var wide = Pump(WallpaperImportPreview.LoadAsync(items[0], CancellationToken.None));
+    var portrait = Pump(WallpaperImportPreview.LoadAsync(items[1], CancellationToken.None));
+    Require(wide is { IsFrozen: true } && Math.Abs(wide.PixelWidth / (double)wide.PixelHeight - 3) < 0.03 &&
+      portrait is { IsFrozen: true } && Math.Abs(portrait.PixelWidth / (double)portrait.PixelHeight - 0.5) < 0.01,
+      "Project preview did not preserve portrait/landscape proportions.");
+    Require(WallpaperImportPreview.FindProjectPreview(items[0]) == Path.Combine(items[0].ProjectDirectory, "preview.png"),
+      "Scene thumbnail resolution followed a nested media directory instead of project preview.");
+    Require(Pump(WallpaperImportPreview.LoadAsync(items[2], CancellationToken.None)) is null, "A scene without a preview was decoded as an image.");
+    foreach (var item in items.Take(2))
+      using (File.Open(Path.Combine(item.ProjectDirectory, "preview.png"), FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+    report.Add("PASS project-root scene preview / video project preview / complete aspect ratio / frozen bitmaps / closed source handles");
+  }
+  private static WallpaperImportWindow Window(WallpaperEngineItem[] items, ManagerTheme? theme = null,
+    Func<WallpaperEngineItem, CancellationToken, Task<Imaging.BitmapSource?>>? loader = null) =>
+    new(null, theme ?? new ManagerTheme(false), _ => Task.FromResult<IReadOnlyList<WallpaperEngineItem>>(items),
+      (selected, _, _) => Task.FromResult(new WallpaperImportResult(selected.Count, Array.Empty<WallpaperImportFailure>(), false)), loader);
+  private static void CheckInteraction(WallpaperEngineItem[] items, List<string> report)
+  {
+    var window = Window(items); Pump(window.InitializeAsync()); Pump(window.PreviewsReady);
+    try
+    {
+      Require(window.Cards.Count == 65 && window.VisibleCards.Count == WallpaperImportWindow.PageSize, "The import list lost projects or its page bound.");
+      Require(!Named<Controls.Button>(window, "ImportSelectedButton").IsEnabled && Named<Controls.Button>(window, "ImportAllButton").IsEnabled,
+        "Import controls do not reflect the real selection.");
+      window.Cards[0].IsSelected = true; window.Cards[1].IsSelected = true;
+      var selected = window.CaptureSelection(false);
+      Named<Controls.TextBox>(window, "ImportSearch").Text = "私有壁纸 65"; Pump(window.PreviewsReady);
+      Require(window.VisibleCards.Count == 1 && window.CaptureSelection(false).Count == 2 && window.CaptureSelection(true).Count == 65,
+        "Filtering lost selections or made import-all include only the filtered page.");
+      Named<Controls.TextBox>(window, "ImportSearch").Text = ""; window.ChangePage(1); Pump(window.PreviewsReady);
+      Require(window.VisibleCards.Count == 5 && window.CaptureSelection(false).Count == 2 &&
+        window.Cards.Where(card => !window.VisibleCards.Contains(card)).All(card => card.Thumbnail is null),
+        "Pagination lost selected references or retained off-page bitmap memory.");
+      window.Cards[64].IsSelected = true;
+      Require(selected.Count == 2 && selected[0] == items[0] && selected[1] == items[1], "Selection snapshots changed after further edits.");
+      Require(window.ActiveCard == window.Cards[64] && Named<Controls.Image>(window, "ImportLargePreview").Stretch == Media.Stretch.Uniform,
+        "The selected card did not drive a complete-ratio large preview.");
+      Named<Controls.Button>(window, "ClearImportSelection").RaiseEvent(new Wpf.RoutedEventArgs(Controls.Primitives.ButtonBase.ClickEvent));
+      Require(window.CaptureSelection(false).Count == 0, "Clear selection did not clear hidden pages.");
+      Named<Controls.Button>(window, "SelectImportPage").RaiseEvent(new Wpf.RoutedEventArgs(Controls.Primitives.ButtonBase.ClickEvent));
+      Require(window.CaptureSelection(false).Count == 5, "Select page selected unrelated pages.");
+      report.Add("PASS multi-select / stable selection across search and pages / all means every project / immutable snapshot / bounded page images");
+    }
+    finally { Pump(window.StopAsync()); }
+    Require(window.Cards.All(card => card.Thumbnail is null) && Named<Controls.Image>(window, "ImportLargePreview").Source is null, "Disposal retained preview images.");
+  }
+  private static void CheckCancellation(WallpaperEngineItem[] items, List<string> report)
+  {
+    var enumerationCancelled = false;
+    var loading = new WallpaperImportWindow(null, new(false), async token =>
+    {
+      try { await Task.Delay(Timeout.Infinite, token); }
+      finally { enumerationCancelled = token.IsCancellationRequested; }
+      return items;
+    }, (selected, _, _) => Task.FromResult(new WallpaperImportResult(selected.Count, Array.Empty<WallpaperImportFailure>(), false)));
+    var initialize = loading.InitializeAsync(); Require(!initialize.IsCompleted, "Slow enumeration blocked window initialization.");
+    var dispatched = false; Dispatcher.CurrentDispatcher.BeginInvoke(new Action(() => dispatched = true));
+    PumpUntil(() => dispatched);
+    Pump(loading.StopAsync()); Require(enumerationCancelled && initialize.IsCompleted && loading.Cards.Count == 0, "Closing did not cancel catalog enumeration.");
+    var active = 0; var started = 0; var maximum = 0;
+    var window = Window(items, loader: async (_, token) =>
+    {
+      Interlocked.Increment(ref started); var count = Interlocked.Increment(ref active); maximum = Math.Max(maximum, count);
+      try { await Task.Delay(Timeout.Infinite, token); return null; } finally { Interlocked.Decrement(ref active); }
+    });
+    Pump(window.InitializeAsync()); PumpUntil(() => started == 2);
+    Pump(window.StopAsync());
+    Require(maximum == 2 && active == 0 && started == 2 && window.PreviewsReady.IsCompleted, "Closing left queued decode work or exceeded bounded concurrency.");
+    report.Add("PASS responsive asynchronous enumeration / close cancels scan and queued thumbnails / at most two decoders / fully drained disposal");
+  }
+  private static void CheckStalePage(WallpaperEngineItem[] items, List<string> report)
+  {
+    var late = new TaskCompletionSource<Imaging.BitmapSource?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var bitmap = Pump(WallpaperImportPreview.LoadAsync(items[0], CancellationToken.None)); var calls = 0;
+    var window = Window(items, loader: (_, _) => ++calls <= 2 ? late.Task : Task.FromResult(bitmap));
+    try
+    {
+      Pump(window.InitializeAsync()); Require(calls == 2, "The initial two requests did not start.");
+      window.ChangePage(1); late.SetResult(bitmap); Pump(window.PreviewsReady);
+      Require(window.Cards.Take(WallpaperImportWindow.PageSize).All(card => card.Thumbnail is null) &&
+        window.VisibleCards.All(card => card.Thumbnail is not null), "A cancelled page's late thumbnails were assigned or the new page failed.");
+      report.Add("PASS late cancelled preview results cannot repaint an obsolete page");
+    }
+    finally { Pump(window.StopAsync()); }
+  }
+  private static void CheckImportTransaction(WallpaperEngineItem[] items, List<string> report)
+  {
+    var gate = new TaskCompletionSource<WallpaperImportResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+    IReadOnlyList<WallpaperEngineItem>? snapshot = null; IProgress<WallpaperImportProgress>? reporter = null; var calls = 0;
+    var window = new WallpaperImportWindow(null, new(false),
+      _ => Task.FromResult<IReadOnlyList<WallpaperEngineItem>>(items.Take(2).ToArray()),
+      (selected, progress, _) => { calls++; snapshot = selected; reporter = progress; return gate.Task; });
+    try
+    {
+      Pump(window.InitializeAsync()); Pump(window.PreviewsReady);
+      window.Cards[0].IsSelected = window.Cards[1].IsSelected = true;
+      var transaction = window.BeginImportAsync(all: false); Pump(window.BeginImportAsync(all: true));
+      Require(window.IsImporting && calls == 1 && snapshot?.Count == 2 &&
+        !Named<Controls.Button>(window, "ImportAllButton").IsEnabled && !Named<Controls.Button>(window, "ImportSelectedButton").IsEnabled &&
+        !Named<Controls.TextBox>(window, "ImportSearch").IsEnabled && Named<Controls.Button>(window, "CancelImportButton").IsEnabled,
+        "A running import allowed a second submission or disabled cancellation.");
+      window.Cards[0].IsSelected = false;
+      Require(snapshot![0] == items[0] && snapshot.Count == 2, "The import did not keep its clicked selection snapshot.");
+      reporter!.Report(new WallpaperImportProgress(1, 2, items[0].Name, "保存完成"));
+      PumpUntil(() => Named<Controls.ProgressBar>(window, "ImportLoadProgress").Value == 50);
+      Require(Named<Controls.TextBlock>(window, "ImportStatus").Text.Contains(items[0].Name), "The current import item is not displayed.");
+      const string failureMessage = "私有夹具：渲染失败，源文件已保留。\n请检查场景渲染器是否可用，完成后可以返回选择再次导入。\n已经完成的项目仍保留在壁纸库中。";
+      gate.SetResult(new WallpaperImportResult(1, new[] { new WallpaperImportFailure(items[1].Name, failureMessage) }, false));
+      Pump(transaction);
+      Require(!window.IsImporting && window.LastResult is { ImportedCount: 1, Cancelled: false } &&
+        Named<Controls.ItemsControl>(window, "ImportFailures").Items.Count == 1 &&
+        Named<Controls.TextBlock>(window, "ImportOutcomeSummary").Text.Contains("1 个项目失败"),
+        "A partial import did not show its failure and persisted success count.");
+      var terminal = Named<Controls.TextBlock>(window, "ImportStatus").Text;
+      reporter.Report(new WallpaperImportProgress(2, 2, "late", "过期完成")); Drain();
+      Require(Named<Controls.TextBlock>(window, "ImportStatus").Text == terminal, "Late progress overwrote the failed outcome.");
+      window.ConstrainToWorkArea(800, 480); window.Width = 620;
+      var root = window.RootView; window.Content = null; var size = new Wpf.Size(window.Width, window.Height);
+      root.Measure(size); root.Arrange(new Wpf.Rect(size)); root.UpdateLayout(); Drain();
+      var back = Named<Controls.Button>(window, "ReturnToImportSelection");
+      var bounds = back.TransformToAncestor(root).TransformBounds(new Wpf.Rect(back.RenderSize));
+      Require(bounds.Bottom <= size.Height && bounds.Width > 50 && Descendants<Controls.TextBlock>(root).Any(text => text.Text.Contains("源文件已保留")),
+        "The compact import outcome hides its failure or back action.");
+      Require(Named<Controls.StackPanel>(window, "ImportHeading").Visibility == Wpf.Visibility.Collapsed &&
+        Named<Controls.Grid>(window, "ImportSelectionTools").Visibility == Wpf.Visibility.Collapsed,
+        "The outcome reserves space for redundant headings or unavailable selection tools.");
+      var failureScroll = Named<Controls.ScrollViewer>(window, "ImportFailureScroll");
+      var failureViewport = Descendants<Controls.ScrollContentPresenter>(failureScroll).First();
+      var failureText = Descendants<Controls.TextBlock>(failureScroll).Single(text => text.Text == failureMessage);
+      var failureBounds = failureText.TransformToAncestor(failureViewport).TransformBounds(new Wpf.Rect(failureText.RenderSize));
+      Require(failureViewport.ActualHeight >= 100 && failureBounds.Top >= 0 && failureBounds.Bottom <= failureViewport.ActualHeight + 1,
+        $"The compact outcome clips its first multiline failure (viewport {failureViewport.ActualHeight:F1}, bottom {failureBounds.Bottom:F1}).");
+      SaveBitmap(root, size, "codex-a9-import-outcome-dark-620x456.png", 144);
+      window.ReturnToSelection(); Pump(window.PreviewsReady);
+      Require(Named<Controls.Grid>(window, "ImportOutcome").Visibility == Wpf.Visibility.Collapsed &&
+        Named<Controls.Button>(window, "ImportAllButton").IsEnabled && Named<Controls.TextBox>(window, "ImportSearch").IsEnabled &&
+        Named<Controls.Grid>(window, "ImportSelectionTools").Visibility == Wpf.Visibility.Visible &&
+        Named<Controls.StackPanel>(window, "ImportHeading").Visibility == Wpf.Visibility.Collapsed,
+        "Returning to compact selection did not restore its working toolbar or keep its compact heading.");
+      window.ConstrainToWorkArea(1104, 764); size = new Wpf.Size(window.Width, window.Height);
+      root.Measure(size); root.Arrange(new Wpf.Rect(size)); root.UpdateLayout(); Drain();
+      Require(Named<Controls.StackPanel>(window, "ImportHeading").Visibility == Wpf.Visibility.Visible,
+        "Growing the import window did not restore the full-size heading.");
+      report.Add("PASS import snapshot / duplicate-submit lock / true progress and current item / partial failure list / late progress ignored / full multiline compact outcome / restored selection toolbar");
+    }
+    finally { if (!gate.Task.IsCompleted) gate.SetResult(new WallpaperImportResult(0, Array.Empty<WallpaperImportFailure>(), true)); Pump(window.StopAsync()); }
+
+    foreach (var close in new[] { false, true })
+    {
+      var cancelled = false;
+      var pending = new WallpaperImportWindow(null, new(false),
+        _ => Task.FromResult<IReadOnlyList<WallpaperEngineItem>>(items.Take(2).ToArray()),
+        async (_, progress, token) =>
+        {
+          progress.Report(new WallpaperImportProgress(1, 2, items[1].Name, "正在渲染"));
+          try { await Task.Delay(Timeout.Infinite, token); }
+          catch (OperationCanceledException) when (token.IsCancellationRequested) { cancelled = true; }
+          return new WallpaperImportResult(1, Array.Empty<WallpaperImportFailure>(), true);
+        });
+      Pump(pending.InitializeAsync()); var operation = pending.BeginImportAsync(all: true);
+      PumpUntil(() => Named<Controls.ProgressBar>(pending, "ImportLoadProgress").Value == 50);
+      if (close) Pump(pending.StopAsync()); else { pending.CancelImport(); Pump(operation); }
+      Require(cancelled && operation.IsCompleted && pending.LastResult is { ImportedCount: 1, Cancelled: true } &&
+        Named<Controls.ProgressBar>(pending, "ImportLoadProgress").Value < 100,
+        "Cancel/close lost completed imports, kept work running or reported full success.");
+      Pump(pending.StopAsync());
+    }
+    report.Add("PASS cancelling and closing import drain the operation, preserve completed count and never show full success");
+  }
+  private static void RenderThemes(WallpaperEngineItem[] items, List<string> report)
+  {
+    foreach (var light in new[] { false, true })
+    foreach (var compact in new[] { false, true })
+    {
+      var window = Window(items.Take(5).ToArray(), new ManagerTheme(light));
+      try
+      {
+        Pump(window.InitializeAsync()); Pump(window.PreviewsReady);
+        window.Cards[0].IsSelected = true; window.Cards[1].IsSelected = true;
+        if (compact) { window.ConstrainToWorkArea(800, 480); window.Width = 620; }
+        var size = new Wpf.Size(window.Width, window.Height); var root = window.RootView; window.Content = null;
+        root.Measure(size); root.Arrange(new Wpf.Rect(size)); root.UpdateLayout(); Drain();
+        Require(new System.Windows.Interop.WindowInteropHelper(window).Handle == IntPtr.Zero && window.WindowStyle == Wpf.WindowStyle.None,
+          "Import rendering created a native window or retained stock framing.");
+        foreach (var name in new[] { "ImportAllButton", "CancelImportButton", "ImportSelectedButton", "SelectImportPage", "ClearImportSelection" })
+        {
+          var control = Named<Controls.Button>(window, name);
+          var bounds = control.TransformToAncestor(root).TransformBounds(new Wpf.Rect(control.RenderSize));
+          Require(bounds.Left >= 0 && bounds.Top >= 0 && bounds.Right <= size.Width + 1 && bounds.Bottom <= size.Height + 1 && bounds.Height >= 30,
+            "An import action escaped the compact window: " + name);
+        }
+        var images = Descendants<Controls.Image>(root).Where(image => image.Source is not null).ToArray();
+        Require(images.Length >= 5 && images.All(image => image.Stretch == Media.Stretch.Uniform), "A card or detail image crops its source.");
+        Require(Named<Controls.StackPanel>(window, "ImportHeading").Visibility == (compact ? Wpf.Visibility.Collapsed : Wpf.Visibility.Visible) &&
+          Named<Controls.Grid>(window, "ImportSelectionTools").Visibility == Wpf.Visibility.Visible,
+          "The import heading does not adapt to compact height or its selection toolbar is missing.");
+        var listScroll = Named<Controls.ScrollViewer>(window, "ImportListScroll");
+        var listViewport = Descendants<Controls.ScrollContentPresenter>(listScroll).First();
+        var firstCard = Named<Controls.ItemsControl>(window, "ImportCards").Items.Cast<Controls.Primitives.ToggleButton>().First();
+        var firstImage = Descendants<Controls.Image>(firstCard).Single(image => image.Source is not null);
+        var imageBounds = firstImage.TransformToAncestor(listViewport).TransformBounds(new Wpf.Rect(firstImage.RenderSize));
+        Require(imageBounds.Top >= 0 && imageBounds.Bottom <= listViewport.ActualHeight + 1 && imageBounds.Height >= 50,
+          $"The first card preview is clipped by its scroll viewport (viewport {listViewport.ActualHeight:F1}, image {imageBounds}).");
+        var detailImage = Named<Controls.Image>(window, "ImportLargePreview");
+        Require(detailImage.RenderSize.Height >= 70 && detailImage.Stretch == Media.Stretch.Uniform,
+          "The compact detail preview lost usable height or its complete aspect ratio.");
+        var dpi = compact ? 144d : 96d; var width = (int)Math.Ceiling(size.Width * dpi / 96); var height = (int)Math.Ceiling(size.Height * dpi / 96);
+        var bitmap = new Imaging.RenderTargetBitmap(width, height, dpi, dpi, Media.PixelFormats.Pbgra32); bitmap.Render(root);
+        var pixels = new byte[width * height * 4]; bitmap.CopyPixels(pixels, width * 4, 0);
+        var gold = 0; var magenta = 0; var green = 0; var orange = 0;
+        for (var index = 0; index < pixels.Length; index += 4)
+        {
+          var b = pixels[index]; var g = pixels[index + 1]; var r = pixels[index + 2];
+          if (r > 220 && g > 175 && b < 60) gold++;
+          if (r > 220 && b > 220 && g < 60) magenta++;
+          if (g > 220 && r < 60 && b < 60) green++;
+          if (r > 220 && g > 35 && g < 100 && b < 60) orange++;
+        }
+        Require(gold > 100 && magenta > 100 && green > 100 && orange > 100, "Rendered previews were blank or lost a colored edge.");
+        var encoder = new Imaging.PngBitmapEncoder(); encoder.Frames.Add(Imaging.BitmapFrame.Create(bitmap));
+        var path = Path.Combine(Path.GetTempPath(), $"codex-a9-import-{(light ? "light" : "dark")}-{(compact ? "620x456-150dpi" : "1080x740")}.png");
+        using var stream = File.Create(path); encoder.Save(stream);
+        report.Add($"PASS offscreen {(light ? "light" : "dark")} {(compact ? "compact 150 DPI" : "1080x740")} / visible footer and complete first-card bounds / usable uniform detail / four uncropped colored edges");
+      }
+      finally { Pump(window.StopAsync()); }
+    }
+  }
+  private static IEnumerable<T> Descendants<T>(Wpf.DependencyObject root) where T : Wpf.DependencyObject
+  {
+    if (root is T match) yield return match;
+    for (var index = 0; index < Media.VisualTreeHelper.GetChildrenCount(root); index++)
+      foreach (var child in Descendants<T>(Media.VisualTreeHelper.GetChild(root, index))) yield return child;
+  }
+  private static T Named<T>(WallpaperImportWindow window, string name) where T : Wpf.FrameworkElement =>
+    window.FindName(name) as T ?? throw new InvalidOperationException("Missing import control: " + name);
+  private static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
+  private static void SaveBitmap(Wpf.FrameworkElement root, Wpf.Size size, string filename, double dpi)
+  {
+    var bitmap = new Imaging.RenderTargetBitmap((int)Math.Ceiling(size.Width * dpi / 96), (int)Math.Ceiling(size.Height * dpi / 96), dpi, dpi, Media.PixelFormats.Pbgra32);
+    bitmap.Render(root); var encoder = new Imaging.PngBitmapEncoder(); encoder.Frames.Add(Imaging.BitmapFrame.Create(bitmap));
+    using var file = File.Create(Path.Combine(Path.GetTempPath(), filename)); encoder.Save(file);
+  }
+  private static void Pump(Task task) { PumpUntil(() => task.IsCompleted); task.GetAwaiter().GetResult(); }
+  private static T Pump<T>(Task<T> task) { Pump((Task)task); return task.GetAwaiter().GetResult(); }
+  private static void PumpUntil(Func<bool> condition)
+  {
+    var timeout = Stopwatch.StartNew();
+    while (!condition()) { if (timeout.Elapsed > TimeSpan.FromSeconds(15)) throw new TimeoutException("A9 import fixture timed out."); Drain(); Thread.Sleep(2); }
+  }
+  private static void Drain()
+  {
+    var frame = new DispatcherFrame();
+    Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => frame.Continue = false)); Dispatcher.PushFrame(frame);
+  }
+}

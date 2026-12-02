@@ -59,6 +59,8 @@ internal static class WallpaperEngineReferenceCatalog
 
   public static string GetPreviewPath(WallpaperItem item)
   {
+    if (item.Kind == WallpaperKind.Scene && RenderedSceneFiles.HasReference(item.WallpaperEngineReference))
+      return item.WallpaperEngineReference!.RenderedImagePath!;
     if (item.Kind != WallpaperKind.Scene)
     {
       return item.Path;
@@ -112,8 +114,10 @@ internal static class WallpaperEngineReferenceCatalog
       var workshopDirectory = Path.Combine(workshopRoot, import.WorkshopId);
       var mediaPath = Path.GetFullPath(Path.Combine(workshopDirectory, import.RelativePath));
       var isScene = Path.GetFileName(mediaPath).Equals("scene.pkg", StringComparison.OrdinalIgnoreCase);
+      var hasSource = File.Exists(mediaPath);
+      var hasRendered = isScene && RenderedSceneFiles.HasReference(import);
       if (!IsInside(workshopRoot, workshopDirectory) || !IsInside(workshopDirectory, mediaPath) ||
-          !File.Exists(mediaPath) || (File.GetAttributes(mediaPath) & FileAttributes.ReparsePoint) != 0 ||
+          (!hasSource && !hasRendered) || (hasSource && (File.GetAttributes(mediaPath) & FileAttributes.ReparsePoint) != 0) ||
           (!isScene &&
             (!WallpaperCatalog.IsSupported(mediaPath) ||
              WallpaperCatalog.GetKind(mediaPath) != WallpaperKind.Video)))
@@ -124,13 +128,14 @@ internal static class WallpaperEngineReferenceCatalog
         ? import.Name.Trim()
         : Path.GetFileNameWithoutExtension(mediaPath);
       var info = new FileInfo(mediaPath);
+      var metadata = hasSource ? info : new FileInfo(import.RenderedImagePath!);
       item = new WallpaperItem(
         info.FullName,
         name,
         info.Extension.ToUpperInvariant(),
         isScene ? WallpaperKind.Scene : WallpaperKind.Video,
-        info.Length,
-        info.LastWriteTime,
+        metadata.Length,
+        metadata.LastWriteTime,
         WallpaperSource.WallpaperEngine,
         import);
       return true;

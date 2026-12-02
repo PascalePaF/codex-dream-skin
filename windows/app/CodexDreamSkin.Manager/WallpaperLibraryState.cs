@@ -25,6 +25,11 @@ internal static class WallpaperLibraryState
     if (settings.LibrarySchemaVersion < 0 || settings.LibrarySchemaVersion > CurrentSchemaVersion)
       throw new InvalidDataException("壁纸分组设置来自不受支持的版本。");
     var changed = false;
+    if (settings.AutoGenerateVideoSeconds is not (5 or 10 or 15 or 30))
+    {
+      settings.AutoGenerateVideoSeconds = 10;
+      changed = true;
+    }
     if (settings.WallpaperCardWidth is not (180 or 226 or 300))
     {
       settings.WallpaperCardWidth = 226;
@@ -43,6 +48,16 @@ internal static class WallpaperLibraryState
     if (settings.BuiltInGroupNames is null) { settings.BuiltInGroupNames = new(StringComparer.Ordinal); changed = true; }
     if (settings.ExcludedWallpaperKeys is null) { settings.ExcludedWallpaperKeys = new(); changed = true; }
     if (settings.LocalWallpaperPaths is null) { settings.LocalWallpaperPaths = new(); changed = true; }
+    if (settings.LocalWallpaperNames is null) { settings.LocalWallpaperNames = new(StringComparer.OrdinalIgnoreCase); changed = true; }
+    CheckLimit(settings.LocalWallpaperNames.Count, MaximumItems);
+    var localNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    foreach (var pair in settings.LocalWallpaperNames)
+    {
+      if (!TryNormalizePath(pair.Key, out var path) || string.IsNullOrWhiteSpace(pair.Value) ||
+          pair.Value.Length > 160 || pair.Value.Any(char.IsControl) || !localNames.TryAdd(path, pair.Value))
+        throw new InvalidDataException("本地壁纸名称记录无效。");
+    }
+    settings.LocalWallpaperNames = localNames;
     CheckLimit(settings.WallpaperEngineImports.Count, MaximumItems);
     CheckLimit(settings.LibraryGroups.Count, MaximumGroups);
     CheckLimit(settings.ExcludedWallpaperKeys.Count, MaximumItems);
@@ -241,6 +256,7 @@ internal static class WallpaperLibraryState
       changed = true;
     }
     changed |= settings.LocalWallpaperPaths.RemoveAll(path => keys.Contains(path)) > 0;
+    foreach (var key in keys) changed |= settings.LocalWallpaperNames.Remove(key);
     changed |= settings.WallpaperEngineImports.RemoveAll(reference =>
       TryKeyForReference(reference, out var key) && keys.Contains(key)) > 0;
     foreach (var group in settings.LibraryGroups)
@@ -269,12 +285,27 @@ internal static class WallpaperLibraryState
       changed |= settings.ExcludedWallpaperKeys.RemoveAll(candidate => KeyComparer.Equals(candidate, key)) > 0;
       if (item.Source == WallpaperSource.WallpaperEngine)
       {
-        if (!importedKeys.Add(key)) continue;
         var reference = item.WallpaperEngineReference!;
+        if (!importedKeys.Add(key))
+        {
+          if (RenderedSceneFiles.HasReference(reference))
+          {
+            var existing = settings.WallpaperEngineImports.First(candidate =>
+              TryKeyForReference(candidate, out var candidateKey) && KeyComparer.Equals(candidateKey, key));
+            existing.RenderedImagePath = reference.RenderedImagePath;
+            existing.RenderedImageSha256 = reference.RenderedImageSha256;
+            existing.RenderedWidth = reference.RenderedWidth;
+            existing.RenderedHeight = reference.RenderedHeight;
+            changed = true;
+          }
+          continue;
+        }
         settings.WallpaperEngineImports.Add(new WallpaperEngineReference
         {
           WorkshopId = reference.WorkshopId, WorkshopRoot = reference.WorkshopRoot,
           RelativePath = reference.RelativePath, Name = reference.Name,
+          RenderedImagePath = reference.RenderedImagePath, RenderedImageSha256 = reference.RenderedImageSha256,
+          RenderedWidth = reference.RenderedWidth, RenderedHeight = reference.RenderedHeight,
           ExtensionData = reference.ExtensionData is null ? null : new(reference.ExtensionData),
         });
         changed = true;
@@ -297,7 +328,7 @@ internal static class WallpaperLibraryState
     foreach (var path in settings.LocalWallpaperPaths)
     {
       if (!WallpaperCatalog.IsSupported(path)) continue;
-      var name = Path.GetFileNameWithoutExtension(path);
+      var name = settings.LocalWallpaperNames.GetValueOrDefault(path, Path.GetFileNameWithoutExtension(path));
       if (!string.IsNullOrWhiteSpace(query) &&
           !name.Contains(query, StringComparison.CurrentCultureIgnoreCase) &&
           !path.Contains(query, StringComparison.CurrentCultureIgnoreCase)) continue;
@@ -367,7 +398,7 @@ internal static class WallpaperLibraryState
     { return false; }
   }
 
-  private static bool TryKeyForReference(WallpaperEngineReference? reference, out string key)
+  internal static bool TryKeyForReference(WallpaperEngineReference? reference, out string key)
   {
     key = string.Empty;
     if (reference is null || string.IsNullOrWhiteSpace(reference.WorkshopRoot) ||

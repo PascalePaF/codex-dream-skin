@@ -34,6 +34,10 @@ Run windows/tests/run-tests.ps1 in Windows PowerShell 5.1. Run the portable Node
 
 Native wallpaper and crash-recovery diagnostics require an interactive Windows desktop. They are separate from CI; do not run them against somebody's official client without authorization. User screenshots and runtime logs stay local.
 
+A9 manager self-tests keep automatic monitoring disabled and exercise the queue with private files, an injected clock and fake processing; they must not start Wallpaper Engine or capture the user's desktop. Dedicated scene diagnostics use only newly created, identity-verified temporary render windows. `--a9-capture-self-test <private-absolute-output>` exercises an owned GPU fixture; `--a9-render-scene <scene.pkg> <private-absolute-output> [cancel-after-ms]` renders one downloaded scene. Evidence and generated media are local-only and must never enter a source commit or release asset.
+
+`--a9-video-codec-self-test <private-absolute-output>` verifies system H.264 encode/decode using synthetic images; it never starts Wallpaper Engine. `--a9-render-video <scene.pkg> <private-absolute-output> <seconds> [cancel-after-ms]` verifies a real scene recording, including decoded dimensions, duration, motion, a silent track layout, output reuse and recording wall-clock timing. Low source playback rates repeat the most recent captured frame rather than speeding up the animation. The final product recording canvas is always landscape or portrait 4K.
+
 ## Release
 
 1. Review source, licenses, local-data exclusions and diff. Update VERSION, CUSTOM_CHANGELOG.md and both language release notes.

@@ -37,8 +37,12 @@ internal static class Program
     var recycleSmoke = args.Length == 2 && args[0] == "--recycle-project-smoke";
     var previewSmoke = args.Length == 2 && args[0] == "--official-preview-smoke";
     var borderSmoke = args.Length == 2 && args[0] == "--native-border-smoke";
+    var captureSmoke = args.Length == 2 && args[0] == "--a9-capture-self-test";
+    var renderSmoke = args.Length is 3 or 4 && args[0] == "--a9-render-scene";
+    var videoSmoke = args.Length is 4 or 5 && args[0] == "--a9-render-video";
+    var codecSmoke = args.Length == 2 && args[0] == "--a9-video-codec-self-test";
     using var mutex = new Mutex(true, MutexName, out var createdNew);
-    if (!createdNew && !selfTest && !nativeSmoke && !recycleSmoke && !previewSmoke && !borderSmoke)
+    if (!createdNew && !selfTest && !nativeSmoke && !recycleSmoke && !previewSmoke && !borderSmoke && !captureSmoke && !renderSmoke && !videoSmoke && !codecSmoke)
     {
       for (var attempt = 0; attempt < 20; attempt++)
       {
@@ -74,6 +78,35 @@ internal static class Program
       }
       if (previewSmoke) return ManagerA7PreviewSelfTest.RunNativeProbe(args[1]);
       if (borderSmoke) return ManagerA8BorderSelfTest.RunNative(args[1]);
+      if (captureSmoke) return ManagerA9CaptureSelfTest.RunNative(args[1]);
+      if (codecSmoke)
+      {
+        if (!Path.IsPathFullyQualified(args[1])) throw new ArgumentException("A private absolute output directory is required.");
+        SettingsStore.EnsureNoReparsePoints(args[1]); Directory.CreateDirectory(args[1]);
+        try { ManagerA9VideoSelfTest.Run(); File.WriteAllText(Path.Combine(args[1], "codec-result.json"), "{\"passed\":true}"); return 0; }
+        catch (Exception error) { File.WriteAllText(Path.Combine(args[1], "codec-error.log"), error.ToString()); return 1; }
+      }
+      if (videoSmoke)
+        return ManagerA9VideoSelfTest.RunRealAsync(args[1], args[2],
+          int.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture),
+          args.Length == 5 ? int.Parse(args[4], System.Globalization.CultureInfo.InvariantCulture) : 0).GetAwaiter().GetResult();
+      if (renderSmoke)
+      {
+        if (!Path.IsPathFullyQualified(args[2])) throw new ArgumentException("A private absolute output directory is required.");
+        var output = Path.GetFullPath(args[2]);
+        SettingsStore.EnsureNoReparsePoints(output); Directory.CreateDirectory(output);
+        try
+        {
+          var cancelAfter = args.Length == 4 ? int.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture) : 120000;
+          if (cancelAfter is < 1 or > 120000) throw new ArgumentOutOfRangeException("cancelAfterMilliseconds");
+          using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(cancelAfter));
+          var scene = new WallpaperSceneRenderer(output).RenderAsync(args[1], cancellation.Token).GetAwaiter().GetResult();
+          File.WriteAllText(Path.Combine(output, "render-result.json"), System.Text.Json.JsonSerializer.Serialize(scene));
+          return 0;
+        }
+        catch (Exception error)
+        { File.WriteAllText(Path.Combine(output, "render-error.log"), error.ToString()); return 1; }
+      }
       if (nativeSmoke)
         return NativeWallpaperSmoke.Run(runtime, args[1], args.Length == 3 ? args[2] : null,
           args[0] == "--native-wallpaper-guard-smoke");
@@ -86,7 +119,7 @@ internal static class Program
       var settings = new SettingsStore();
       var service = new DreamSkinService(runtime);
       var minimized = args.Contains("--minimized", StringComparer.OrdinalIgnoreCase);
-      using var model = new ManagerViewModel(service, settings);
+      using var model = new ManagerViewModel(service, settings, enableAutoRender: true);
       var window = new ManagerWindow(model, minimized);
       window.Closed += (_, _) => mainWindowClosed = true;
       using var control = ManagerShutdownIpc.Start(
@@ -106,7 +139,7 @@ internal static class Program
     {
       var logPath = AppendErrorLog(exception);
 
-      if (selfTest || nativeSmoke || recycleSmoke || previewSmoke || borderSmoke) return 1;
+      if (selfTest || nativeSmoke || recycleSmoke || previewSmoke || borderSmoke || captureSmoke || renderSmoke || videoSmoke || codecSmoke) return 1;
       // WPF can throw this framework null-reference after a window has already
       // closed during tablet teardown. Preserve it in the log and return a
       // failure exit code; do not resurrect a blocking dialog during shutdown.
@@ -338,6 +371,17 @@ internal static class SelfTest
       ManagerA8ChromeSelfTest.Run();
       ManagerA8BorderSelfTest.Run();
       ManagerA8UiSelfTest.Run(runtime);
+      ManagerA9LibrarySelfTest.Run(runtime);
+      ManagerA9ImportSelfTest.Run(runtime);
+      ManagerA9SceneSourceSelfTest.Run();
+      ManagerA9CaptureSelfTest.Run();
+      ManagerA9SceneIntegrationSelfTest.Run(runtime);
+      ManagerA9RendererSelfTest.Run();
+      ManagerA9VideoPreservationSelfTest.Run();
+      ManagerA9AutoRenderSelfTest.Run();
+      ManagerA9MonitorUiSelfTest.Run(runtime);
+      ManagerA9ReferenceSyncSelfTest.Run(runtime);
+      ManagerA9VideoSelfTest.Run();
       return RunnerReturnsAfterParentExit(runtime) ? 0 : 5;
     }
     catch (Exception exception)

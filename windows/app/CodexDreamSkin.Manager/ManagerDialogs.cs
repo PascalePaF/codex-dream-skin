@@ -140,52 +140,11 @@ internal static class ManagerDialogs
 
   internal static async Task ImportWallpaperEngineAsync(System.Windows.Window owner, ManagerViewModel model)
   {
-    var window = Create(owner, "Wallpaper Engine", 720, 580);
-    var root = new Grid { Margin = new Thickness(24) };
-    root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-    root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-    root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-    root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-    var search = new WpfTextBox { Margin = new Thickness(0, 0, 0, 14) };
-    root.Children.Add(search);
-    var list = new WpfListBox { SelectionMode = WpfSelectionMode.Extended, DisplayMemberPath = nameof(WallpaperEngineItem.Name) };
-    Grid.SetRow(list, 1); root.Children.Add(list);
-    var status = Status(); status.Text = "正在读取已下载的壁纸…";
-    Grid.SetRow(status, 2); root.Children.Add(status);
-    var actions = Actions();
-    var all = Button("导入全部"); all.IsEnabled = false;
-    all.Click += (_, _) => { list.SelectAll(); window.DialogResult = true; };
-    var cancel = Button("关闭"); cancel.IsCancel = true;
-    var import = Button("导入所选", primary: true); import.IsEnabled = false;
-    actions.Children.Add(all); actions.Children.Add(cancel); actions.Children.Add(import);
-    Grid.SetRow(actions, 3); root.Children.Add(actions);
-    SetContent(window, root);
-    IReadOnlyList<WallpaperEngineItem> items = Array.Empty<WallpaperEngineItem>();
-    var closed = false;
-    window.Closed += (_, _) => closed = true;
-    search.TextChanged += (_, _) =>
-    {
-      list.ItemsSource = items.Where(item => item.Name.Contains(search.Text.Trim(), StringComparison.CurrentCultureIgnoreCase)).ToArray();
-      all.IsEnabled = list.Items.Count > 0;
-    };
-    list.SelectionChanged += (_, _) => import.IsEnabled = list.SelectedItems.Count > 0;
-    import.Click += (_, _) => window.DialogResult = true;
-    window.Loaded += async (_, _) =>
-    {
-      try
-      {
-        items = await model.GetWallpaperEngineAsync();
-        if (closed) return;
-        list.ItemsSource = items;
-        all.IsEnabled = items.Count > 0;
-        status.Text = $"{items.Count} 个壁纸";
-      }
-      catch (Exception error) { if (!closed) ShowError(status, error); }
-    };
-    if (window.ShowDialog() == true)
-      await model.ImportWallpaperEngineAsync(list.SelectedItems.Cast<WallpaperEngineItem>().ToArray());
+    var theme = owner is ManagerWindow manager ? manager.Theme : new ManagerTheme(isLight: false);
+    await using var window = new WallpaperImportWindow(owner, theme, cancellation => model.GetWallpaperEngineAsync(cancellation),
+      (selected, progress, cancellation) => model.ImportWallpaperEngineAsync(selected, progress, cancellation));
+    window.ShowDialog();
   }
-
   internal static async Task SelectSavedThemeAsync(System.Windows.Window owner, ManagerViewModel model)
   {
     var window = Create(owner, "已保存主题", 650, 520);
