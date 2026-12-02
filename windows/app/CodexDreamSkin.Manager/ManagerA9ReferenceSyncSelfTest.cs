@@ -25,6 +25,7 @@ internal static class ManagerA9ReferenceSyncSelfTest
       CheckTemporarilyUnreadableCache(runtime, Path.Combine(root, "unreadable-cache"), report);
       CheckSilentRefreshRetry(runtime, Path.Combine(root, "refresh-retry"), report);
       CheckCoalescedCompletion(runtime, Path.Combine(root, "coalesced"), report);
+      CheckSquareCoverReplacement(runtime, Path.Combine(root, "square-cover"), report);
       report.Add("PASS no monitor, renderer, official client, desktop window, user media or real settings used");
     }
     catch (Exception error) { report.Add("FAIL " + error); throw; }
@@ -196,6 +197,29 @@ internal static class ManagerA9ReferenceSyncSelfTest
     finally { gate.TrySetResult(fixture.New); Pump(first); }
   }
 
+  private static void CheckSquareCoverReplacement(RuntimeProvisioner runtime, string root, List<string> report)
+  {
+    using var fixture = new Fixture(runtime, root, startWithCover: true);
+    var model = fixture.Model; var card = fixture.SceneCard;
+    Require(card.Thumbnail is Imaging.BitmapSource { PixelWidth: 128, PixelHeight: 128 } &&
+      card.Detail.Contains("完整预览待生成"), "The legacy square-cover fixture was not presented as a pending cover.");
+    var baseline = UiState.Read(fixture);
+    var unrelated = model.Wallpapers.Single(value => value != card);
+    var unrelatedImage = unrelated.Thumbnail;
+    Pump(model.QueueGeneratedSceneSyncAsync(fixture.EngineItem)); Pump(model.ThumbnailsReady);
+    Require(ReferenceEquals(card, fixture.SceneCard) && ReferenceEquals(unrelated.Thumbnail, unrelatedImage) &&
+      card.Thumbnail is Imaging.BitmapSource { PixelWidth: 512, PixelHeight: 288 } &&
+      card.Detail.Contains("512 × 288") && !card.Detail.Contains("待生成"),
+      "A complete widescreen image did not replace only its square cover while retaining original aspect and card identity.");
+    var pixels = new byte[512 * 288 * 4];
+    new Imaging.FormatConvertedBitmap((Imaging.BitmapSource)card.Thumbnail!, Media.PixelFormats.Bgra32, null, 0)
+      .CopyPixels(pixels, 512 * 4, 0);
+    Require(pixels[1] < 5 && pixels[(512 - 1) * 4 + 1] > 249,
+      "The replacement thumbnail cropped either horizontal edge of the original composition.");
+    baseline.AssertUnchanged(fixture); fixture.AssertMediaUnchanged();
+    report.Add("PASS square Workshop cover upgrades to the full 16:9 composition including both edges; only its thumbnail changes; other cards, draft, selection and Apply remain intact");
+  }
+
   private static void RequireRemoved(Fixture fixture)
   {
     var settings = fixture.ReadSettings();
@@ -236,7 +260,7 @@ internal static class ManagerA9ReferenceSyncSelfTest
     private readonly int thread = Environment.CurrentManagedThreadId;
     public WallpaperCard SceneCard => Model.Wallpapers.Single(card => card.Item.Path == EngineItem.MediaPath);
     public AppSettings ReadSettings() => new SettingsStore(Store.SettingsPath).Load();
-    public Fixture(RuntimeProvisioner runtime, string root)
+    public Fixture(RuntimeProvisioner runtime, string root, bool startWithCover = false)
     {
       Directory.CreateDirectory(root);
       var images = Path.Combine(root, "rendered"); Directory.CreateDirectory(images);
@@ -245,9 +269,11 @@ internal static class ManagerA9ReferenceSyncSelfTest
       var project = Path.Combine(workshop, "123456"); Directory.CreateDirectory(project);
       var source = Path.Combine(project, "scene.pkg"); sourceBytes = "Private source fixture, never render"u8.ToArray(); File.WriteAllBytes(source, sourceBytes);
       EngineItem = new WallpaperEngineItem("123456", "私有完整场景", workshop, project, "scene.pkg", source, WallpaperKind.Scene, sourceBytes.Length);
-      var reference = RenderedSceneFiles.Attach(new WallpaperEngineReference { WorkshopId = EngineItem.WorkshopId,
+      var reference = new WallpaperEngineReference { WorkshopId = EngineItem.WorkshopId,
         WorkshopRoot = workshop, RelativePath = "scene.pkg", Name = EngineItem.Name,
-        ExtensionData = new() { ["fixtureReference"] = JsonSerializer.SerializeToElement("preserve reference") } }, Old);
+        ExtensionData = new() { ["fixtureReference"] = JsonSerializer.SerializeToElement("preserve reference") } };
+      if (startWithCover) File.Copy(CreatePng(images, 128, 128, 24).Path, Path.Combine(project, "preview.png"));
+      else reference = RenderedSceneFiles.Attach(reference, Old);
       var library = Path.Combine(root, "library"); Directory.CreateDirectory(library);
       var local = Path.Combine(library, "正在编辑的壁纸.png"); File.Copy(Old.Path, local);
       var settings = new AppSettings { LibraryPath = library, LocalWallpaperPaths = new() { local }, WallpaperEngineImports = new() { reference },

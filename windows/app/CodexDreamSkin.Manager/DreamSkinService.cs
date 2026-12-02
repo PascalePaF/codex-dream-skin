@@ -110,7 +110,7 @@ internal sealed class DreamSkinService : IDisposable
     _nativeDataRoot = Path.GetFullPath(nativeDataRoot ?? Path.Combine(AppContext.BaseDirectory, "native-wallpaper-cache"));
     _sceneRenderer = new WallpaperSceneRenderer(Path.Combine(_nativeDataRoot, "scene-renders"));
     _readGeneratedImage = readGeneratedImage ?? ((path, token) => Task.Run(() =>
-      { token.ThrowIfCancellationRequested(); return _sceneRenderer.TryReadCached(path, requireCurrentSource: true); }, token));
+      { token.ThrowIfCancellationRequested(); return _sceneRenderer.TryReadCached(path, requireCurrentSource: true, token: token); }, token));
     _sceneThemes = new NativeSceneThemeStore(Path.Combine(_nativeDataRoot, "saved-scenes"));
     _wallpaperHost = wallpaperHost ?? new NativeWallpaperHost(_nativeDataRoot);
     _clientRunningProbe = clientRunningProbe ?? (() => IsAnyProcessRunning("ChatGPT") || IsAnyProcessRunning("Codex"));
@@ -300,7 +300,7 @@ internal sealed class DreamSkinService : IDisposable
       token.ThrowIfCancellationRequested();
       if (item.Kind != WallpaperKind.Scene) return item;
       var scene = RenderedSceneFiles.HasReference(item.WallpaperEngineReference)
-        ? RenderedSceneFiles.Read(item.WallpaperEngineReference!, token) : _sceneRenderer.TryReadCached(item.Path);
+        ? RenderedSceneFiles.Read(item.WallpaperEngineReference!, token) : _sceneRenderer.TryReadCached(item.Path, token: token);
       if (scene is null) return item;
       var reference = item.WallpaperEngineReference ?? new WallpaperEngineReference();
       return RenderedSceneFiles.AsWallpaper(scene, item.Name, RenderedSceneFiles.Attach(reference, scene));

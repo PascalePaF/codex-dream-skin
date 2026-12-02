@@ -142,7 +142,12 @@ internal static class ManagerDialogs
   {
     var theme = owner is ManagerWindow manager ? manager.Theme : new ManagerTheme(isLight: false);
     await using var window = new WallpaperImportWindow(owner, theme, cancellation => model.GetWallpaperEngineAsync(cancellation),
-      (selected, progress, cancellation) => model.ImportWallpaperEngineAsync(selected, progress, cancellation));
+      (selected, progress, cancellation) => model.ImportWallpaperEngineAsync(selected, progress, cancellation),
+      fullPreview: async (item, cancellation) =>
+      {
+        var scene = await model.GetWallpaperEngineFullPreviewAsync(item, cancellation);
+        return scene is null ? null : await WallpaperImportPreview.LoadRenderedSceneAsync(scene, cancellation);
+      });
     window.ShowDialog();
   }
   internal static async Task SelectSavedThemeAsync(System.Windows.Window owner, ManagerViewModel model)

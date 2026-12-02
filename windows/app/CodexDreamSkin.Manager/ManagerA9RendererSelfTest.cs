@@ -68,6 +68,19 @@ internal static class ManagerA9RendererSelfTest
     var expected = new WallpaperRenderedScene(image, 7, 3, hash);
     Require(renderer.TryReadCached(source) == expected && renderer.TryReadCached(source, requireCurrentSource: true) == expected,
       "Valid exact source/canvas cache did not load.");
+    using (var cancelledRead = new CancellationTokenSource())
+    {
+      cancelledRead.Cancel();
+      foreach (var verifySource in new[] { false, true })
+      {
+        try
+        {
+          renderer.TryReadCached(source, requireCurrentSource: verifySource, token: cancelledRead.Token);
+          throw new InvalidOperationException("Cancelled preview validation returned a cache hit or miss instead of propagating cancellation.");
+        }
+        catch (OperationCanceledException exception) when (exception.CancellationToken == cancelledRead.Token) { }
+      }
+    }
     void SetProject(string json)
     {
       File.WriteAllText(projectPath, json);

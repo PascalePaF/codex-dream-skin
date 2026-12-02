@@ -2,13 +2,68 @@ using System.Windows.Media.Imaging;
 
 namespace CodexDreamSkin.Manager;
 
-// Identification thumbnails only. This never changes the selected media path
-// and does not claim that a Scene project's preview is its rendered wallpaper.
+internal enum WallpaperImportPreviewKind { Unavailable, WorkshopCover, VideoThumbnail, FullScene, VideoFrame, OriginalImage }
+internal sealed record WallpaperImportPreviewResult(BitmapSource? Bitmap, WallpaperImportPreviewKind Kind)
+{
+  internal bool IsComplete => Bitmap is not null && Kind is WallpaperImportPreviewKind.FullScene or
+    WallpaperImportPreviewKind.VideoFrame or WallpaperImportPreviewKind.OriginalImage;
+}
+
+// Previewing never renders a scene or changes the selected media path. Only a
+// verified finished source can replace an explicitly identified Workshop cover.
 internal static class WallpaperImportPreview
 {
   private static readonly string[] PreviewExtensions = { ".jpg", ".jpeg", ".png", ".webp", ".gif" };
-  internal static Task<BitmapSource?> LoadAsync(WallpaperEngineItem item, CancellationToken cancellation) =>
-    Task.Run(() => Load(item, cancellation), cancellation);
+  internal static async Task<BitmapSource?> LoadAsync(WallpaperEngineItem item, CancellationToken cancellation) =>
+    (await LoadResultAsync(item, cancellation).ConfigureAwait(false)).Bitmap;
+
+  internal static async Task<WallpaperImportPreviewResult> LoadResultAsync(WallpaperEngineItem item, CancellationToken cancellation,
+    Func<WallpaperEngineItem, CancellationToken, Task<WallpaperImportPreviewResult?>>? fullPreview = null)
+  {
+    if (await TryFullAsync(item, cancellation, fullPreview).ConfigureAwait(false) is { } full) return full;
+    return await Task.Run(() => LoadFallback(item, cancellation), cancellation).ConfigureAwait(false);
+  }
+
+  internal static async Task<WallpaperImportPreviewResult?> TryFullAsync(WallpaperEngineItem item, CancellationToken cancellation,
+    Func<WallpaperEngineItem, CancellationToken, Task<WallpaperImportPreviewResult?>>? fullPreview)
+  {
+    cancellation.ThrowIfCancellationRequested();
+    if (fullPreview is null) return null;
+    try
+    {
+      var result = await fullPreview(item, cancellation).ConfigureAwait(false);
+      cancellation.ThrowIfCancellationRequested();
+      if (result is not { IsComplete: true, Bitmap.IsFrozen: true }) return null;
+      return (item.Kind, result.Kind) switch
+      {
+        (WallpaperKind.Scene, WallpaperImportPreviewKind.FullScene) => result,
+        (WallpaperKind.Video, WallpaperImportPreviewKind.VideoFrame) => result,
+        (WallpaperKind.Image, WallpaperImportPreviewKind.OriginalImage) => result,
+        _ => null,
+      };
+    }
+    catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or
+      ArgumentException or InvalidOperationException or System.Runtime.InteropServices.ExternalException or NotSupportedException)
+    { return null; }
+  }
+
+  internal static Task<WallpaperImportPreviewResult> LoadRenderedSceneAsync(WallpaperRenderedScene scene, CancellationToken cancellation) =>
+    Task.Run(() =>
+    {
+      SettingsStore.EnsureNoReparsePoints(scene.Path);
+      // Hold one read lease across validation and decode so the file cannot be
+      // replaced between its verified hash and the pixels displayed below.
+      using var input = new FileStream(scene.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
+      RenderedSceneFiles.Validate(scene, cancellation);
+      var bitmap = new BitmapImage(); bitmap.BeginInit(); bitmap.CacheOption = BitmapCacheOption.OnLoad;
+      // Set only one decode dimension: setting both would distort a non-square
+      // canvas. The source remains the original immutable PNG, even above 32 MiB.
+      if (scene.PixelWidth >= scene.PixelHeight) bitmap.DecodePixelWidth = Math.Min(512, scene.PixelWidth);
+      else bitmap.DecodePixelHeight = Math.Min(512, scene.PixelHeight);
+      bitmap.StreamSource = input; bitmap.EndInit(); bitmap.Freeze();
+      cancellation.ThrowIfCancellationRequested();
+      return new WallpaperImportPreviewResult(bitmap, WallpaperImportPreviewKind.FullScene);
+    }, cancellation);
 
   internal static string? FindProjectPreview(WallpaperEngineItem item)
   {
@@ -24,21 +79,25 @@ internal static class WallpaperImportPreview
     }
     return null;
   }
-  private static BitmapSource? Load(WallpaperEngineItem item, CancellationToken cancellation)
+  private static WallpaperImportPreviewResult LoadFallback(WallpaperEngineItem item, CancellationToken cancellation)
   {
     cancellation.ThrowIfCancellationRequested();
     try
     {
-      var preview = FindProjectPreview(item);
-      if (preview is not null && TryDecode(preview, cancellation) is { } image) return image;
+      // A video asks its original media before its Workshop cover. Explorer
+      // may still provide a cropped/padded cached thumbnail, so do not call
+      // that a complete original frame. A real frame provider can supersede it.
+      if (item.Kind != WallpaperKind.Scene && TryDecode(item.MediaPath, cancellation) is { } original)
+        return new(original, item.Kind == WallpaperKind.Video ? WallpaperImportPreviewKind.VideoThumbnail : WallpaperImportPreviewKind.OriginalImage);
       cancellation.ThrowIfCancellationRequested();
-      // Scenes may contain executables and arbitrary assets. Their preview is
-      // the only image this selector opens; videos fall back to ShellThumbnail.
-      return item.Kind == WallpaperKind.Scene ? null : TryDecode(item.MediaPath, cancellation);
+      var preview = FindProjectPreview(item);
+      if (preview is not null && TryDecode(preview, cancellation) is { } image)
+        return new(image, WallpaperImportPreviewKind.WorkshopCover);
+      return new(null, WallpaperImportPreviewKind.Unavailable);
     }
     catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
       ArgumentException or System.Runtime.InteropServices.ExternalException or NotSupportedException)
-    { return null; }
+    { return new(null, WallpaperImportPreviewKind.Unavailable); }
   }
   private static BitmapSource? TryDecode(string path, CancellationToken cancellation)
   {

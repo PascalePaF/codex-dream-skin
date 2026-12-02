@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Windows.Threading;
 using Wpf = System.Windows;
 using Controls = System.Windows.Controls;
@@ -21,6 +22,8 @@ internal static class ManagerA9ImportSelfTest
     {
       var items = Fixtures(directory);
       CheckPreviewFiles(items, report);
+      CheckFullPreview(directory, items, report);
+      CheckFullRefreshCancellation(items, report);
       CheckInteraction(items, report);
       CheckCancellation(items, report);
       CheckStalePage(items, report);
@@ -87,9 +90,169 @@ internal static class ManagerA9ImportSelfTest
     report.Add("PASS project-root scene preview / video project preview / complete aspect ratio / frozen bitmaps / closed source handles");
   }
   private static WallpaperImportWindow Window(WallpaperEngineItem[] items, ManagerTheme? theme = null,
-    Func<WallpaperEngineItem, CancellationToken, Task<Imaging.BitmapSource?>>? loader = null) =>
+    Func<WallpaperEngineItem, CancellationToken, Task<Imaging.BitmapSource?>>? loader = null,
+    Func<WallpaperEngineItem, CancellationToken, Task<WallpaperImportPreviewResult?>>? fullPreview = null) =>
     new(null, theme ?? new ManagerTheme(false), _ => Task.FromResult<IReadOnlyList<WallpaperEngineItem>>(items),
-      (selected, _, _) => Task.FromResult(new WallpaperImportResult(selected.Count, Array.Empty<WallpaperImportFailure>(), false)), loader);
+      (selected, _, _) => Task.FromResult(new WallpaperImportResult(selected.Count, Array.Empty<WallpaperImportFailure>(), false)), loader, fullPreview);
+  private static void CheckFullPreview(string directory, WallpaperEngineItem[] items, List<string> report)
+  {
+    var project = Path.Combine(directory, "square-cover"); Directory.CreateDirectory(project);
+    var coverPath = Path.Combine(project, "preview.png"); Paint(coverPath, 320, 320);
+    var mediaPath = Path.Combine(project, "scene.pkg"); File.WriteAllBytes(mediaPath, new byte[] { 1, 2, 3 });
+    var source = items[0] with { WorkshopId = "20000", Name = "场景夹具 · 已生成完整画面", ProjectDirectory = project,
+      RelativePath = "scene.pkg", MediaPath = mediaPath };
+    var pending = source with { WorkshopId = "20001", Name = "场景夹具 · 等待生成完整预览" };
+    // A real non-16:9 canvas catches both square-cover reuse and forced widescreen sizing.
+    var rendered = Path.Combine(directory, "rendered.png"); Paint(rendered, 1966, 1420);
+    var hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(rendered))).ToLowerInvariant();
+    var scene = new WallpaperRenderedScene(Path.Combine(directory, hash + ".png"), 1966, 1420, hash);
+    File.Move(rendered, scene.Path);
+    var full = Pump(WallpaperImportPreview.LoadRenderedSceneAsync(scene, CancellationToken.None));
+    Require(full is { Kind: WallpaperImportPreviewKind.FullScene, Bitmap.IsFrozen: true } && full.IsComplete &&
+      Math.Abs(full.Bitmap!.PixelWidth / (double)full.Bitmap.PixelHeight - 1966d / 1420) < 0.005,
+      "Verified full-scene decoding changed the source's original non-square aspect ratio.");
+    var fallback = Pump(WallpaperImportPreview.LoadResultAsync(source, CancellationToken.None));
+    Require(fallback.Kind == WallpaperImportPreviewKind.WorkshopCover && !fallback.IsComplete &&
+      fallback.Bitmap!.PixelWidth == fallback.Bitmap.PixelHeight, "A square Workshop cover was misidentified as a complete scene.");
+    var corruptMetadata = scene with { PixelWidth = scene.PixelWidth + 1 };
+    var rejected = Pump(WallpaperImportPreview.LoadResultAsync(source, CancellationToken.None,
+      async (_, token) => await WallpaperImportPreview.LoadRenderedSceneAsync(corruptMetadata, token)));
+    Require(rejected.Kind == WallpaperImportPreviewKind.WorkshopCover && !rejected.IsComplete,
+      "An invalid cached scene was labelled as complete instead of retaining its cover.");
+    var legacyCalls = 0;
+    var priority = Window(new[] { source, items[1] }, loader: (_, _) => { legacyCalls++; return Task.FromResult(fallback.Bitmap); },
+      fullPreview: (item, _) => Task.FromResult<WallpaperImportPreviewResult?>(item.Kind == WallpaperKind.Scene ? full :
+        new WallpaperImportPreviewResult(full.Bitmap, WallpaperImportPreviewKind.VideoFrame)));
+    try
+    {
+      Pump(priority.InitializeAsync()); Pump(priority.PreviewsReady);
+      Require(legacyCalls == 0 && priority.Cards[0].PreviewKind == WallpaperImportPreviewKind.FullScene &&
+        priority.Cards[1].PreviewKind == WallpaperImportPreviewKind.VideoFrame && priority.Cards.All(card => card.HasCompletePreview),
+        "A verified full provider did not take priority over the compatible legacy thumbnail provider.");
+    }
+    finally { Pump(priority.StopAsync()); }
+    var videoThumbnail = new WallpaperImportCard(items[1]);
+    videoThumbnail.SetPreview(new(full.Bitmap, WallpaperImportPreviewKind.VideoThumbnail));
+    Require(!videoThumbnail.HasCompletePreview && videoThumbnail.Detail == "视频缩略预览" && videoThumbnail.PreviewLabel == "视频缩略预览",
+      "A shell video thumbnail promised a complete frame or future frame generation.");
+
+    var available = false; var calls = new List<string>(); var theme = new ManagerTheme(false);
+    var window = Window(new[] { source, pending }, theme, fullPreview: async (item, token) =>
+    {
+      calls.Add(item.WorkshopId);
+      if (!available || item.WorkshopId != source.WorkshopId) return null;
+      return await WallpaperImportPreview.LoadRenderedSceneAsync(scene, token);
+    });
+    try
+    {
+      Pump(window.InitializeAsync()); Pump(window.PreviewsReady);
+      window.Cards[1].IsSelected = true; window.Cards[0].IsSelected = true;
+      Require(window.Cards.All(card => card.PreviewKind == WallpaperImportPreviewKind.WorkshopCover) &&
+        Named<Controls.TextBlock>(window, "ImportPreviewHint").Text == "工坊封面 / 完整预览待生成",
+        "The initial square cover was not explicitly identified as a pending complete preview.");
+      window.ConstrainToWorkArea(800, 480); window.Width = 620;
+      var size = new Wpf.Size(window.Width, window.Height); var root = window.RootView; window.Content = null;
+      root.Measure(size); root.Arrange(new Wpf.Rect(size)); root.UpdateLayout(); Drain();
+      SaveBitmap(root, size, "codex-a9-import-cover-pending-620x456-150dpi.png", 144);
+      var controls = Named<Controls.ItemsControl>(window, "ImportCards").Items.Cast<object>().ToArray();
+      var otherBitmap = window.Cards[1].Thumbnail; var selected = window.CaptureSelection(false).ToArray();
+      var active = window.ActiveCard; var scroll = Named<Controls.ScrollViewer>(window, "ImportListScroll").VerticalOffset;
+      var pageText = Named<Controls.TextBlock>(window, "ImportPageStatus").Text;
+      var statusText = Named<Controls.TextBlock>(window, "ImportStatus").Text;
+      available = true; calls.Clear(); Pump(window.RefreshCompletedPreviewsAsync());
+      root.UpdateLayout(); Drain();
+      Require(window.Cards[0].HasCompletePreview && window.Cards[0].PreviewKind == WallpaperImportPreviewKind.FullScene &&
+        Math.Abs(window.Cards[0].Thumbnail!.PixelWidth / (double)window.Cards[0].Thumbnail!.PixelHeight - 1966d / 1420) < 0.005 &&
+        ReferenceEquals(otherBitmap, window.Cards[1].Thumbnail) && window.Cards[1].PreviewKind == WallpaperImportPreviewKind.WorkshopCover,
+        "Late full-scene completion failed to update only its matching card.");
+      Require(controls.SequenceEqual(Named<Controls.ItemsControl>(window, "ImportCards").Items.Cast<object>()) &&
+        selected.SequenceEqual(window.CaptureSelection(false)) && ReferenceEquals(active, window.ActiveCard) &&
+        scroll == Named<Controls.ScrollViewer>(window, "ImportListScroll").VerticalOffset &&
+        pageText == Named<Controls.TextBlock>(window, "ImportPageStatus").Text &&
+        statusText == Named<Controls.TextBlock>(window, "ImportStatus").Text,
+        "Refreshing a completed scene rebuilt the page, moved its viewport, lost selection or overwrote import status.");
+      var large = Named<Controls.Image>(window, "ImportLargePreview");
+      Require(ReferenceEquals(large.Source, window.Cards[0].Thumbnail) && large.Stretch == Media.Stretch.Uniform &&
+        Named<Controls.TextBlock>(window, "ImportPreviewHint").Text == "完整场景预览" &&
+        Descendants<Controls.TextBlock>((Wpf.DependencyObject)controls[0]).Any(text => text.Text == "场景壁纸 · 完整预览") &&
+        Descendants<Controls.TextBlock>((Wpf.DependencyObject)controls[1]).Any(text => text.Text == "工坊封面 · 完整预览待生成"),
+        "The existing card label or active large preview did not update with the verified image.");
+      AssertFullPreviewPixels(large);
+      SaveBitmap(root, size, "codex-a9-import-full-preview-dark-620x456-150dpi.png", 144);
+      theme.Apply(true); root.UpdateLayout(); Drain(); AssertFullPreviewPixels(large);
+      SaveBitmap(root, size, "codex-a9-import-full-preview-light-620x456-150dpi.png", 144);
+      calls.Clear(); Pump(window.RefreshCompletedPreviewsAsync());
+      Require(calls.SequenceEqual(new[] { pending.WorkshopId }), "A completed full-scene image was repeatedly polled and hashed.");
+      Require(new System.Windows.Interop.WindowInteropHelper(window).Handle == IntPtr.Zero,
+        "The full-preview regression created a native window.");
+    }
+    finally { Pump(window.StopAsync()); }
+    Require(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(scene.Path))).Equals(hash, StringComparison.OrdinalIgnoreCase),
+      "Previewing modified the verified original PNG.");
+    foreach (var path in new[] { coverPath, scene.Path })
+      using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+    report.Add("PASS square cover clearly labelled / verified non-16:9 scene takes priority / invalid cache retains cover / honest video thumbnail / in-place full preview without selection, controls, scroll or status reset / completed previews not polled / four edge pixels in dark and light 150-DPI offscreen renders / handles closed");
+  }
+  private static void CheckFullRefreshCancellation(WallpaperEngineItem[] items, List<string> report)
+  {
+    var bitmap = Pump(WallpaperImportPreview.LoadAsync(items[0], CancellationToken.None));
+    var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var gated = false; var started = 0; var calls = new List<string>();
+    var window = Window(items, loader: (_, _) => Task.FromResult(bitmap), fullPreview: async (item, _) =>
+    {
+      if (!gated) return null;
+      calls.Add(item.WorkshopId);
+      if (int.Parse(item.WorkshopId) >= 10060) return null;
+      started++; await gate.Task; // Deliberately ignore cancellation to exercise the obsolete-page guard.
+      return new WallpaperImportPreviewResult(bitmap, item.Kind == WallpaperKind.Scene ? WallpaperImportPreviewKind.FullScene : WallpaperImportPreviewKind.VideoFrame);
+    });
+    try
+    {
+      Pump(window.InitializeAsync()); Pump(window.PreviewsReady);
+      window.Cards[0].IsSelected = true; gated = true;
+      var refresh = window.RefreshCompletedPreviewsAsync(); PumpUntil(() => started == 2);
+      window.ChangePage(1); gate.SetResult(); Pump(refresh); Pump(window.PreviewsReady);
+      Require(window.Cards.Take(WallpaperImportWindow.PageSize).All(card => card.Thumbnail is null) &&
+        window.VisibleCards.All(card => card.Thumbnail is not null && !card.HasCompletePreview) && window.Cards[0].IsSelected,
+        "A cancelled full-preview refresh repainted an obsolete page or lost its selection.");
+      calls.Clear(); Pump(window.RefreshCompletedPreviewsAsync());
+      Require(calls.Count == 5 && calls.All(id => window.VisibleCards.Any(card => card.Item.WorkshopId == id)),
+        "Full-preview refresh read projects outside the current page.");
+    }
+    finally { gate.TrySetResult(); Pump(window.StopAsync()); }
+    var active = 0; started = 0; gated = false;
+    var closing = Window(items, loader: (_, _) => Task.FromResult(bitmap), fullPreview: async (_, token) =>
+    {
+      if (!gated) return null;
+      started++; Interlocked.Increment(ref active);
+      try { await Task.Delay(Timeout.Infinite, token); return null; }
+      finally { Interlocked.Decrement(ref active); }
+    });
+    Pump(closing.InitializeAsync()); Pump(closing.PreviewsReady); gated = true;
+    var closingRefresh = closing.RefreshCompletedPreviewsAsync(); PumpUntil(() => started == 2);
+    Pump(closing.StopAsync());
+    Require(active == 0 && started == 2 && closingRefresh.IsCompleted && closing.PreviewsReady.IsCompleted &&
+      closing.Cards.All(card => card.Thumbnail is null), "Closing did not cancel and drain bounded full-preview work.");
+    report.Add("PASS refresh only current pending page / obsolete full results ignored / selection retained on page change / close cancels and drains two workers without native input");
+  }
+  private static void AssertFullPreviewPixels(Controls.Image image)
+  {
+    Require(image.RenderSize.Width >= 70 && image.RenderSize.Height >= 70, "The large full preview has no usable layout.");
+    var width = (int)Math.Ceiling(image.RenderSize.Width); var height = (int)Math.Ceiling(image.RenderSize.Height);
+    var bitmap = new Imaging.RenderTargetBitmap(width, height, 96, 96, Media.PixelFormats.Pbgra32); bitmap.Render(image);
+    var pixels = new byte[width * height * 4]; bitmap.CopyPixels(pixels, width * 4, 0);
+    var gold = 0; var magenta = 0; var green = 0; var orange = 0;
+    for (var index = 0; index < pixels.Length; index += 4)
+    {
+      var b = pixels[index]; var g = pixels[index + 1]; var r = pixels[index + 2];
+      if (r > 220 && g > 175 && b < 60) gold++;
+      if (r > 220 && b > 220 && g < 60) magenta++;
+      if (g > 220 && r < 60 && b < 60) green++;
+      if (r > 220 && g > 35 && g < 100 && b < 60) orange++;
+    }
+    Require(gold > 30 && magenta > 30 && green > 30 && orange > 30,
+      $"The full-preview image is blank or crops a source edge: {gold}/{magenta}/{green}/{orange}.");
+  }
   private static void CheckInteraction(WallpaperEngineItem[] items, List<string> report)
   {
     var window = Window(items); Pump(window.InitializeAsync()); Pump(window.PreviewsReady);

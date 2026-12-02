@@ -53,6 +53,7 @@ internal sealed class WallpaperCard : ObservableState
   public string Name => Item.Name;
   public string Detail => Item.WallpaperEngineReference is { RenderedWidth: > 0, RenderedHeight: > 0 } reference
     ? $"Wallpaper Engine · 场景静态图 · {reference.RenderedWidth} × {reference.RenderedHeight}"
+    : Item.Kind == WallpaperKind.Scene ? "Wallpaper Engine · 封面 · 完整预览待生成"
     : $"{Item.SourceLabel} · {Item.SizeLabel}";
   public ImageSource? Thumbnail { get => _thumbnail; internal set => Set(ref _thumbnail, value); }
   public bool IsSelected { get => _isSelected; set => Set(ref _isSelected, value); }
@@ -848,6 +849,12 @@ internal sealed class ManagerViewModel : ObservableState, IDisposable
   {
     using var linked = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, cancellationToken);
     return await _service.ListWallpaperEngineAsync(linked.Token);
+  }
+  public async Task<WallpaperRenderedScene?> GetWallpaperEngineFullPreviewAsync(WallpaperEngineItem item, CancellationToken cancellationToken)
+  {
+    if (item.Kind != WallpaperKind.Scene) return null;
+    using var linked = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, cancellationToken);
+    return await _service.ReadGeneratedImageAsync(item.MediaPath, linked.Token);
   }
   public async Task<WallpaperItem> ResolvePreviewSourceAsync(WallpaperItem item, CancellationToken cancellationToken)
   {

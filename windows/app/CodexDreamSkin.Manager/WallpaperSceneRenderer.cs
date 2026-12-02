@@ -36,8 +36,10 @@ internal sealed class WallpaperSceneRenderer
     SettingsStore.EnsureNoReparsePoints(_cacheRoot);
   }
 
-  public WallpaperRenderedScene? TryReadCached(string scenePkg, bool requireCurrentSource = false, string? expectedSourceFingerprint = null)
+  public WallpaperRenderedScene? TryReadCached(string scenePkg, bool requireCurrentSource = false,
+    string? expectedSourceFingerprint = null, CancellationToken token = default)
   {
+    token.ThrowIfCancellationRequested();
     try
     {
       ValidateFingerprint(expectedSourceFingerprint);
@@ -47,12 +49,12 @@ internal sealed class WallpaperSceneRenderer
       if (expectedSourceFingerprint is not null && !string.Equals(manifest.SourceFingerprint, expectedSourceFingerprint, StringComparison.OrdinalIgnoreCase)) return null;
       if (requireCurrentSource)
       {
-        using var source = SceneInput.Open(sourcePath, CancellationToken.None);
+        using var source = SceneInput.Open(sourcePath, token);
         if (!manifest.Matches(source, expectedSourceFingerprint)) return null;
       }
       var result = new WallpaperRenderedScene(Path.Combine(_cacheRoot, manifest.ImageSha256 + ".png"),
         manifest.Width, manifest.Height, manifest.ImageSha256);
-      RenderedSceneFiles.Validate(result);
+      RenderedSceneFiles.Validate(result, token);
       return result;
     }
     catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or
