@@ -32,6 +32,11 @@ jobs:
           [xml]$manager = Get-Content windows/app/CodexDreamSkin.Manager/CodexDreamSkin.Manager.csproj -Raw
           if ($manager.Project.PropertyGroup.Version -ne $engine) { throw 'Runtime version mismatch' }
           if ((Get-Content macos/VERSION -Raw).Trim() -ne $engine) { throw 'Retained platform runtime mismatch' }
+      - name: Build retained engine test payload
+        shell: pwsh
+        run: |
+          node tools/build-theme-manager.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Legacy engine test payload build failed' }
       - name: Portable Windows regressions
         shell: pwsh
         run: |
