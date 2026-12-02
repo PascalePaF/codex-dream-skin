@@ -6,7 +6,7 @@ Image and video wallpapers for a normally launched official Codex desktop window
 
 [简体中文](README.md) · [Downloads](https://github.com/PascalePaF/codex-dream-skin/releases) · [Changes](CUSTOM_CHANGELOG.md) · [Issues](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). Current product version: **V1.0.0.A9**. It is an independent project, not an official OpenAI product, and does not take over how Codex starts. See [NOTICE](NOTICE.md) for attribution and branding, and [LICENSE](LICENSE) for the MIT software license.
+This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). Current product version: **V1.0.0.A10**. It is an independent project, not an official OpenAI product, and does not take over how Codex starts. See [NOTICE](NOTICE.md) for attribution and branding, and [LICENSE](LICENSE) for the MIT software license.
 
 ## Features
 
@@ -18,7 +18,8 @@ This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-D
 - Drop media files into the library; Ctrl+F searches, Esc leaves editing or expanded preview.
 - Resizable three-pane layout, uncropped thumbnails and five fitting modes.
 - 0–60% wallpaper reveal, integer snapping, inline numbers, keyboard and focused mouse-wheel adjustments.
-- Advanced scaling, position, brightness, contrast, saturation, hue, gamma, speed, mute, and battery/fullscreen automatic pause.
+- Collapsible advanced groups for exposure, temperature, tint, highlights, shadows, whites, blacks, vibrance, brightness, contrast, saturation, hue and gamma, shared by image and video previews.
+- Minus/plus fine adjustment alongside sliders, direct input, keyboard and focused wheel control; scaling, position, playback speed, mute, and battery/fullscreen automatic pause remain available.
 - Expanded preview containing the real official window interface. Changes remain a draft until Apply; one progress bar stays green after completion.
 - Pause, remove and restore, with an independent guard restoring original transparency on unexpected manager exit.
 - Installation, updates and removal preserve media, groups and settings. Library removal only removes references; recycling a Wallpaper Engine source project is separate.

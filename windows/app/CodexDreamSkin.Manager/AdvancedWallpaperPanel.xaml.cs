@@ -11,8 +11,9 @@ public partial class AdvancedWallpaperPanel : System.Windows.Controls.UserContro
   public AdvancedWallpaperPanel()
   {
     InitializeComponent();
-    _editors = new[] { ZoomEditor, OffsetXEditor, OffsetYEditor, BrightnessEditor, ContrastEditor,
-      SaturationEditor, HueEditor, GammaEditor, SpeedEditor };
+    _editors = new[] { TemperatureEditor, TintEditor, ExposureEditor, BrightnessEditor, ContrastEditor,
+      HighlightsEditor, ShadowsEditor, WhitesEditor, BlacksEditor, GammaEditor, VibranceEditor,
+      SaturationEditor, HueEditor, ZoomEditor, OffsetXEditor, OffsetYEditor, SpeedEditor };
     foreach (var editor in _editors)
       editor.ValidationFailed += (_, message) => ValidationFailed?.Invoke(this, message);
   }

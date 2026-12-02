@@ -8,17 +8,27 @@ using DrawingColor = System.Drawing.Color;
 
 namespace CodexDreamSkin.Manager;
 
-// One linear color transform followed by gamma is shared by still images,
-// video shaders, the native wallpaper, and the live preview. Neutral settings
-// bypass the shader entirely so existing default rendering remains unchanged.
+// Shared by still images, videos, the native wallpaper and live previews.
+// Order: exposure/white-balance gains -> legacy hue/saturation/contrast and
+// brightness -> selective tones -> vibrance -> legacy gamma. The adjustments
+// operate on normalized display RGB; they do not implement Adobe algorithms.
+// Neutral settings bypass all effects, and zero selective adjustments retain
+// the original shader and CPU arithmetic for existing saved presentations.
 internal static class WallpaperImageEffects
 {
-  internal readonly record struct Parameters(Point3D Red, Point3D Green, Point3D Blue, double Bias, double InverseGamma);
-  private static readonly Lazy<byte[]> CompiledShader = new(CompileShaderCore);
-  private static readonly Lazy<PixelShader> SharedShader = new(CreateShader);
+  internal readonly record struct Parameters(Point3D Red, Point3D Green, Point3D Blue, double Bias,
+    double InverseGamma, Point4D Tones, double Vibrance);
+  private static readonly Lazy<byte[]> CompiledShader = new(() => CompileShaderCore(advanced: false));
+  private static readonly Lazy<byte[]> AdvancedCompiledShader = new(() => CompileShaderCore(advanced: true));
+  private static readonly Lazy<PixelShader> SharedShader = new(() => CreateShader(advanced: false));
+  private static readonly Lazy<PixelShader> SharedAdvancedShader = new(() => CreateShader(advanced: true));
 
   internal static bool IsNeutral(WallpaperPresentation value) => value.Brightness == 0 && value.Contrast == 0 &&
-    value.Saturation == 0 && value.Hue == 0 && value.Gamma == 1;
+    value.Saturation == 0 && value.Hue == 0 && value.Gamma == 1 && value.Exposure == 0 &&
+    value.Temperature == 0 && value.Tint == 0 && !HasSelectiveAdjustments(value);
+
+  private static bool HasSelectiveAdjustments(WallpaperPresentation value) => value.Highlights != 0 ||
+    value.Shadows != 0 || value.Whites != 0 || value.Blacks != 0 || value.Vibrance != 0;
 
   internal static Parameters Calculate(WallpaperPresentation value)
   {
@@ -43,9 +53,21 @@ internal static class WallpaperImageEffects
         for (var term = 0; term < 3; term++)
           matrix[row, column] += contrast * ((1 - saturation) * luminance[term] +
             (row == term ? saturation : 0)) * hue[term, column];
+    // One EV doubles the normalized RGB signal before clipping. Positive
+    // temperature warms red versus blue; positive tint shifts green toward
+    // magenta. Precomputation keeps all three out of the PS 2.0 instruction
+    // budget and leaves every legacy coefficient exact when they are zero.
+    var warm = value.Temperature / 100d;
+    var tint = value.Tint / 100d;
+    var gains = new[] { Math.Pow(2, value.Exposure + .5 * warm + .25 * tint),
+      Math.Pow(2, value.Exposure - .5 * tint), Math.Pow(2, value.Exposure - .5 * warm + .25 * tint) };
+    for (var row = 0; row < 3; row++)
+      for (var column = 0; column < 3; column++) matrix[row, column] *= gains[column];
     return new Parameters(new(matrix[0, 0], matrix[0, 1], matrix[0, 2]),
       new(matrix[1, 0], matrix[1, 1], matrix[1, 2]), new(matrix[2, 0], matrix[2, 1], matrix[2, 2]),
-      value.Brightness / 100d + (1 - contrast) / 2, 1 / value.Gamma);
+      value.Brightness / 100d + (1 - contrast) / 2, 1 / value.Gamma,
+      new(value.Highlights / 200d, value.Shadows / 200d, value.Whites / 400d, value.Blacks / 400d),
+      value.Vibrance / 100d);
   }
 
   internal static DrawingColor TransformPixel(DrawingColor source, WallpaperPresentation value)
@@ -54,25 +76,50 @@ internal static class WallpaperImageEffects
     double Channel(Point3D row) => Math.Pow(Math.Clamp(row.X * source.R / 255d +
       row.Y * source.G / 255d + row.Z * source.B / 255d + parameters.Bias, 0, 1), parameters.InverseGamma);
     int Byte(Point3D row) => (int)Math.Clamp(Math.Round(Channel(row) * 255), 0, 255);
-    return DrawingColor.FromArgb(source.A, Byte(parameters.Red), Byte(parameters.Green), Byte(parameters.Blue));
+    if (!HasSelectiveAdjustments(value))
+      return DrawingColor.FromArgb(source.A, Byte(parameters.Red), Byte(parameters.Green), Byte(parameters.Blue));
+    double Linear(Point3D row) => Math.Clamp(row.X * source.R / 255d +
+      row.Y * source.G / 255d + row.Z * source.B / 255d + parameters.Bias, 0, 1);
+    var red = Linear(parameters.Red); var green = Linear(parameters.Green); var blue = Linear(parameters.Blue);
+    var luminance = .2126 * red + .7152 * green + .0722 * blue;
+    var low = 1 - luminance;
+    var middle = 4 * luminance * low;
+    var highSquared = luminance * luminance; var lowSquared = low * low;
+    // Highlights/shadows vanish at both endpoints. Whites/blacks use fourth
+    // powers to concentrate their action near white/black respectively.
+    var delta = parameters.Tones.X * middle * luminance + parameters.Tones.Y * middle * low +
+      parameters.Tones.Z * highSquared * highSquared + parameters.Tones.W * lowSquared * lowSquared;
+    red = Math.Clamp(red + delta, 0, 1); green = Math.Clamp(green + delta, 0, 1); blue = Math.Clamp(blue + delta, 0, 1);
+    luminance = .2126 * red + .7152 * green + .0722 * blue;
+    var chroma = Math.Max(red, Math.Max(green, blue)) - Math.Min(red, Math.Min(green, blue));
+    // Even vivid colors retain a quarter of the adjustment, while muted
+    // colors get more. Gray stays gray, and negative vibrance also reduces
+    // strongly saturated colors rather than leaving them unchanged.
+    var amount = parameters.Vibrance * (1 - .75 * chroma);
+    int AdjustedByte(double channel) => (int)Math.Clamp(Math.Round(Math.Pow(
+      Math.Clamp(channel + (channel - luminance) * amount, 0, 1), parameters.InverseGamma) * 255), 0, 255);
+    return DrawingColor.FromArgb(source.A, AdjustedByte(red), AdjustedByte(green), AdjustedByte(blue));
   }
 
   internal static void ApplyTo(FrameworkElement canvas, WallpaperPresentation value)
   {
     value.Validate();
     if (IsNeutral(value)) { canvas.Effect = null; return; }
-    var effect = canvas.Effect as ColorAdjustmentEffect ?? new ColorAdjustmentEffect();
+    var advanced = HasSelectiveAdjustments(value);
+    var effect = canvas.Effect as ColorAdjustmentEffect;
+    if (effect is null || effect.Advanced != advanced) effect = new ColorAdjustmentEffect(advanced);
     effect.SetParameters(Calculate(value));
     canvas.Effect = effect;
   }
 
   internal static byte[] CompileShader() => CompiledShader.Value;
+  internal static byte[] CompileAdvancedShader() => AdvancedCompiledShader.Value;
 
-  private static byte[] CompileShaderCore()
+  private static byte[] CompileShaderCore(bool advanced)
   {
     // Only this embedded source reaches the compiler. No external HLSL,
     // include files, downloaded bytecode, or compiler binaries are accepted.
-    const string source = """
+    const string legacySource = """
       sampler2D inputImage : register(s0);
       float3 redRow : register(c0);
       float3 greenRow : register(c1);
@@ -88,7 +135,35 @@ internal static class WallpaperImageEffects
         return float4(adjusted * sample.a, sample.a);
       }
       """;
-    var bytes = Encoding.UTF8.GetBytes(source);
+    const string advancedSource = """
+      sampler2D inputImage : register(s0);
+      float3 redRow : register(c0);
+      float3 greenRow : register(c1);
+      float3 blueRow : register(c2);
+      float bias : register(c3);
+      float inverseGamma : register(c4);
+      float4 tones : register(c5);
+      float vibrance : register(c6);
+      float4 main(float2 uv : TEXCOORD) : COLOR
+      {
+        float4 sample = tex2D(inputImage, uv);
+        float3 rgb = sample.rgb / max(sample.a, 0.000001);
+        float3 adjusted = saturate(float3(dot(redRow, rgb), dot(greenRow, rgb), dot(blueRow, rgb)) + bias);
+        float luminance = dot(adjusted, float3(.2126, .7152, .0722));
+        float2 zones = float2(luminance, 1 - luminance);
+        float2 squared = zones * zones;
+        float middle = 4 * zones.x * zones.y;
+        float delta = dot(float4(middle * zones, squared * squared), tones);
+        adjusted = saturate(adjusted + delta);
+        luminance = dot(adjusted, float3(.2126, .7152, .0722));
+        float chroma = max(adjusted.r, max(adjusted.g, adjusted.b)) - min(adjusted.r, min(adjusted.g, adjusted.b));
+        float amount = vibrance * (1 - .75 * chroma);
+        adjusted = saturate(adjusted + (adjusted - luminance) * amount);
+        adjusted = pow(adjusted, inverseGamma);
+        return float4(adjusted * sample.a, sample.a);
+      }
+      """;
+    var bytes = Encoding.UTF8.GetBytes(advanced ? advancedSource : legacySource);
     IShaderBlob? code = null;
     IShaderBlob? errors = null;
     try
@@ -120,10 +195,10 @@ internal static class WallpaperImageEffects
     }
   }
 
-  private static PixelShader CreateShader()
+  private static PixelShader CreateShader(bool advanced)
   {
     var shader = new PixelShader { ShaderRenderMode = ShaderRenderMode.Auto };
-    using var stream = new MemoryStream(CompileShader(), writable: false);
+    using var stream = new MemoryStream(advanced ? CompileAdvancedShader() : CompileShader(), writable: false);
     shader.SetStreamSource(stream);
     shader.Freeze();
     return shader;
@@ -139,6 +214,7 @@ internal static class WallpaperImageEffects
 
   private sealed class ColorAdjustmentEffect : ShaderEffect
   {
+    public bool Advanced { get; }
     public static readonly DependencyProperty InputProperty = RegisterPixelShaderSamplerProperty(
       nameof(Input), typeof(ColorAdjustmentEffect), 0);
     public static readonly DependencyProperty RedProperty = DependencyProperty.Register(nameof(Red), typeof(Point3D),
@@ -151,6 +227,10 @@ internal static class WallpaperImageEffects
       typeof(ColorAdjustmentEffect), new UIPropertyMetadata(0d, PixelShaderConstantCallback(3)));
     public static readonly DependencyProperty InverseGammaProperty = DependencyProperty.Register(nameof(InverseGamma), typeof(double),
       typeof(ColorAdjustmentEffect), new UIPropertyMetadata(1d, PixelShaderConstantCallback(4)));
+    public static readonly DependencyProperty TonesProperty = DependencyProperty.Register(nameof(Tones), typeof(Point4D),
+      typeof(ColorAdjustmentEffect), new UIPropertyMetadata(new Point4D(), PixelShaderConstantCallback(5)));
+    public static readonly DependencyProperty VibranceProperty = DependencyProperty.Register(nameof(Vibrance), typeof(double),
+      typeof(ColorAdjustmentEffect), new UIPropertyMetadata(0d, PixelShaderConstantCallback(6)));
     public System.Windows.Media.Brush? Input
     { get => (System.Windows.Media.Brush?)GetValue(InputProperty); set => SetValue(InputProperty, value); }
     public Point3D Red { get => (Point3D)GetValue(RedProperty); set => SetValue(RedProperty, value); }
@@ -158,16 +238,20 @@ internal static class WallpaperImageEffects
     public Point3D Blue { get => (Point3D)GetValue(BlueProperty); set => SetValue(BlueProperty, value); }
     public double Bias { get => (double)GetValue(BiasProperty); set => SetValue(BiasProperty, value); }
     public double InverseGamma { get => (double)GetValue(InverseGammaProperty); set => SetValue(InverseGammaProperty, value); }
-    public ColorAdjustmentEffect()
+    public Point4D Tones { get => (Point4D)GetValue(TonesProperty); set => SetValue(TonesProperty, value); }
+    public double Vibrance { get => (double)GetValue(VibranceProperty); set => SetValue(VibranceProperty, value); }
+    public ColorAdjustmentEffect(bool advanced)
     {
-      PixelShader = SharedShader.Value;
-      foreach (var property in new[] { InputProperty, RedProperty, GreenProperty, BlueProperty, BiasProperty, InverseGammaProperty })
+      Advanced = advanced;
+      PixelShader = advanced ? SharedAdvancedShader.Value : SharedShader.Value;
+      foreach (var property in new[] { InputProperty, RedProperty, GreenProperty, BlueProperty, BiasProperty, InverseGammaProperty, TonesProperty, VibranceProperty })
         UpdateShaderValue(property);
     }
     public void SetParameters(Parameters parameters)
     {
       Red = parameters.Red; Green = parameters.Green; Blue = parameters.Blue;
       Bias = parameters.Bias; InverseGamma = parameters.InverseGamma;
+      Tones = parameters.Tones; Vibrance = parameters.Vibrance;
     }
   }
 

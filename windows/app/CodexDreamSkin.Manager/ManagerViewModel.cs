@@ -244,6 +244,46 @@ internal sealed class ManagerViewModel : ObservableState, IDisposable
     get => _draft.Brightness;
     set => SetDraft(_draft with { Brightness = value });
   }
+  public double Exposure
+  {
+    get => _draft.Exposure;
+    set => SetDraft(_draft with { Exposure = value });
+  }
+  public int Temperature
+  {
+    get => _draft.Temperature;
+    set => SetDraft(_draft with { Temperature = value });
+  }
+  public int Tint
+  {
+    get => _draft.Tint;
+    set => SetDraft(_draft with { Tint = value });
+  }
+  public int Highlights
+  {
+    get => _draft.Highlights;
+    set => SetDraft(_draft with { Highlights = value });
+  }
+  public int Shadows
+  {
+    get => _draft.Shadows;
+    set => SetDraft(_draft with { Shadows = value });
+  }
+  public int Whites
+  {
+    get => _draft.Whites;
+    set => SetDraft(_draft with { Whites = value });
+  }
+  public int Blacks
+  {
+    get => _draft.Blacks;
+    set => SetDraft(_draft with { Blacks = value });
+  }
+  public int Vibrance
+  {
+    get => _draft.Vibrance;
+    set => SetDraft(_draft with { Vibrance = value });
+  }
   public int Contrast
   {
     get => _draft.Contrast;
@@ -301,6 +341,8 @@ internal sealed class ManagerViewModel : ObservableState, IDisposable
   {
     foreach (var name in new[] { nameof(RevealPercent), nameof(FitMode), nameof(ZoomPercent),
       nameof(OffsetXPercent), nameof(OffsetYPercent), nameof(Brightness), nameof(Contrast),
+      nameof(Exposure), nameof(Temperature), nameof(Tint), nameof(Highlights), nameof(Shadows),
+      nameof(Whites), nameof(Blacks), nameof(Vibrance),
       nameof(Saturation), nameof(Hue), nameof(Gamma), nameof(PlaybackSpeed), nameof(IsMuted),
       nameof(PauseWhenFullscreen), nameof(PauseOnBattery) }) Changed(name);
   }

@@ -189,15 +189,21 @@ public sealed class DraftNumberSlider : System.Windows.Controls.UserControl
 {
   public static readonly DependencyProperty LabelProperty = DependencyProperty.Register(nameof(Label), typeof(string), typeof(DraftNumberSlider), new PropertyMetadata(""));
   public static readonly DependencyProperty ValueProperty = DependencyProperty.Register(nameof(Value), typeof(double), typeof(DraftNumberSlider),
-    new FrameworkPropertyMetadata(0d, FrameworkPropertyMetadataOptions.BindsTwoWayByDefault, ValueChanged));
-  public static readonly DependencyProperty MinimumProperty = DependencyProperty.Register(nameof(Minimum), typeof(double), typeof(DraftNumberSlider), new PropertyMetadata(0d));
-  public static readonly DependencyProperty MaximumProperty = DependencyProperty.Register(nameof(Maximum), typeof(double), typeof(DraftNumberSlider), new PropertyMetadata(100d));
-  public static readonly DependencyProperty StepProperty = DependencyProperty.Register(nameof(Step), typeof(double), typeof(DraftNumberSlider), new PropertyMetadata(1d));
-  public static readonly DependencyProperty DecimalPlacesProperty = DependencyProperty.Register(nameof(DecimalPlaces), typeof(int), typeof(DraftNumberSlider), new PropertyMetadata(0, ValueChanged));
+    new FrameworkPropertyMetadata(0d, FrameworkPropertyMetadataOptions.BindsTwoWayByDefault, ValueChanged), value => double.IsFinite((double)value));
+  public static readonly DependencyProperty MinimumProperty = DependencyProperty.Register(nameof(Minimum), typeof(double), typeof(DraftNumberSlider),
+    new PropertyMetadata(0d, ValueChanged), value => double.IsFinite((double)value));
+  public static readonly DependencyProperty MaximumProperty = DependencyProperty.Register(nameof(Maximum), typeof(double), typeof(DraftNumberSlider),
+    new PropertyMetadata(100d, ValueChanged), value => double.IsFinite((double)value));
+  public static readonly DependencyProperty StepProperty = DependencyProperty.Register(nameof(Step), typeof(double), typeof(DraftNumberSlider),
+    new PropertyMetadata(1d), value => double.IsFinite((double)value) && (double)value > 0);
+  public static readonly DependencyProperty DecimalPlacesProperty = DependencyProperty.Register(nameof(DecimalPlaces), typeof(int), typeof(DraftNumberSlider),
+    new PropertyMetadata(0, ValueChanged), value => (int)value is >= 0 and <= 4);
   public static readonly DependencyProperty SuffixProperty = DependencyProperty.Register(nameof(Suffix), typeof(string), typeof(DraftNumberSlider), new PropertyMetadata(""));
   private readonly InlineEditText _editor;
   internal WpfFocusSlider Slider { get; }
   internal InlineEditText Editor => _editor;
+  internal System.Windows.Controls.Button DecreaseButton { get; }
+  internal System.Windows.Controls.Button IncreaseButton { get; }
   public string Label { get => (string)GetValue(LabelProperty); set => SetValue(LabelProperty, value); }
   public double Value { get => (double)GetValue(ValueProperty); set => SetValue(ValueProperty, value); }
   public double Minimum { get => (double)GetValue(MinimumProperty); set => SetValue(MinimumProperty, value); }
@@ -215,43 +221,114 @@ public sealed class DraftNumberSlider : System.Windows.Controls.UserControl
     var header = new Grid();
     header.ColumnDefinitions.Add(new ColumnDefinition());
     header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(86) });
-    var label = new TextBlock(); label.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+    var label = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
+      Margin = new Thickness(0, 0, 8, 0) }; label.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
     label.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding(nameof(Label)) { Source = this });
     header.Children.Add(label);
-    _editor = new InlineEditText { Height = 28, IsDoubleClickRequired = false, HorizontalAlignment = System.Windows.HorizontalAlignment.Right, MinWidth = 64 };
+    _editor = new InlineEditText { Height = 28, IsDoubleClickRequired = false, HorizontalAlignment = System.Windows.HorizontalAlignment.Right, MinWidth = 76 };
     _editor.SetBinding(InlineEditText.SuffixProperty, new System.Windows.Data.Binding(nameof(Suffix)) { Source = this });
     _editor.TextCommitted += OnCommitted;
+    _editor.Editor.TextChanged += (_, _) => UpdateButtonState();
+    _editor.Editor.AddHandler(Keyboard.PreviewKeyDownEvent, new System.Windows.Input.KeyEventHandler((_, _) => UpdateButtonState()), true);
+    _editor.Editor.IsVisibleChanged += (_, _) => UpdateButtonState();
+    _editor.Editor.LostKeyboardFocus += (_, _) => UpdateButtonState();
     Grid.SetColumn(_editor, 1); header.Children.Add(_editor); root.Children.Add(header);
-    Slider = new WpfFocusSlider { Margin = new Thickness(0, 4, 0, 0) };
+    var adjustment = new Grid { Margin = new Thickness(0, 4, 0, 0) };
+    adjustment.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+    adjustment.ColumnDefinitions.Add(new ColumnDefinition());
+    adjustment.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+    DecreaseButton = StepButton("−", "DecreaseButton", "减小");
+    IncreaseButton = StepButton("+", "IncreaseButton", "增大");
+    DecreaseButton.Click += (_, _) => Adjust(-1);
+    IncreaseButton.Click += (_, _) => Adjust(1);
+    adjustment.Children.Add(DecreaseButton); Grid.SetColumn(IncreaseButton, 2); adjustment.Children.Add(IncreaseButton);
+    Slider = new WpfFocusSlider { Margin = new Thickness(9, 0, 9, 0), VerticalAlignment = VerticalAlignment.Center };
     Slider.SetResourceReference(FrameworkElement.StyleProperty, typeof(System.Windows.Controls.Slider));
     Slider.SetBinding(System.Windows.Controls.Slider.MinimumProperty, new System.Windows.Data.Binding(nameof(Minimum)) { Source = this });
     Slider.SetBinding(System.Windows.Controls.Slider.MaximumProperty, new System.Windows.Data.Binding(nameof(Maximum)) { Source = this });
     Slider.SetBinding(System.Windows.Controls.Slider.SmallChangeProperty, new System.Windows.Data.Binding(nameof(Step)) { Source = this });
+    Slider.SetBinding(System.Windows.Controls.Slider.LargeChangeProperty, new System.Windows.Data.Binding(nameof(Step)) { Source = this });
     Slider.SetBinding(System.Windows.Controls.Slider.TickFrequencyProperty, new System.Windows.Data.Binding(nameof(Step)) { Source = this });
     Slider.SetBinding(System.Windows.Controls.Slider.ValueProperty, new System.Windows.Data.Binding(nameof(Value)) { Source = this,
       Mode = BindingMode.TwoWay, UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged });
-    Grid.SetRow(Slider, 1); root.Children.Add(Slider);
+    Grid.SetColumn(Slider, 1); adjustment.Children.Add(Slider);
+    Grid.SetRow(adjustment, 1); root.Children.Add(adjustment);
+    PreviewMouseLeftButtonDown += (_, args) =>
+    { if (IsSliderSource(args.OriginalSource as DependencyObject) && !CommitEdit()) args.Handled = true; };
+    PreviewMouseWheel += (_, args) =>
+    { if (Slider.IsKeyboardFocusWithin && !CommitEdit()) args.Handled = true; };
+    CommandManager.AddPreviewExecutedHandler(Slider, (_, args) =>
+    {
+      if ((args.Command == System.Windows.Controls.Slider.IncreaseSmall || args.Command == System.Windows.Controls.Slider.DecreaseSmall ||
+          args.Command == System.Windows.Controls.Slider.IncreaseLarge || args.Command == System.Windows.Controls.Slider.DecreaseLarge ||
+          args.Command == System.Windows.Controls.Slider.MinimizeValue || args.Command == System.Windows.Controls.Slider.MaximizeValue) && !CommitEdit())
+        args.Handled = true;
+    });
     Content = root;
     UpdateText();
+    UpdateButtonState();
   }
-  public bool CommitEdit() => _editor.CommitEdit();
-  public void CancelEdit() => _editor.CancelEdit();
+  private System.Windows.Controls.Button StepButton(string content, string name, string description)
+  {
+    var button = new System.Windows.Controls.Button { Name = name, Content = content, Width = 28, Height = 28,
+      MinWidth = 0, MinHeight = 0, Padding = new Thickness(0), FontSize = 17, Focusable = false,
+      HorizontalContentAlignment = System.Windows.HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center };
+    button.SetResourceReference(FrameworkElement.StyleProperty, typeof(System.Windows.Controls.Button));
+    button.SetBinding(ToolTipProperty, new System.Windows.Data.Binding(nameof(Label)) { Source = this, StringFormat = description + "{0}" });
+    button.SetBinding(System.Windows.Automation.AutomationProperties.NameProperty,
+      new System.Windows.Data.Binding(nameof(Label)) { Source = this, StringFormat = description + "{0}" });
+    return button;
+  }
+  public bool CommitEdit() { var accepted = _editor.CommitEdit(); UpdateButtonState(); return accepted; }
+  public void CancelEdit() { _editor.CancelEdit(); UpdateButtonState(); }
+  private void Adjust(int direction)
+  {
+    if (!IsEnabled || !(direction < 0 ? DecreaseButton.IsEnabled : IncreaseButton.IsEnabled) || !CommitEdit()) return;
+    SetCurrentValue(ValueProperty, Canonical(Value + direction * Step));
+  }
   private void OnCommitted(object? sender, InlineTextCommittedEventArgs args)
   {
-    if (!double.TryParse(args.NewText, NumberStyles.Float, CultureInfo.CurrentCulture, out var proposed) ||
-        !double.IsFinite(proposed) || proposed < Minimum || proposed > Maximum ||
-        Math.Abs(proposed - Math.Round(proposed, Math.Clamp(DecimalPlaces, 0, 4))) > 0.000001)
+    if (!TryReadValue(args.NewText, out var proposed))
     {
       args.Cancel = true;
       ValidationFailed?.Invoke(this, $"{Label}请输入 {Minimum} 到 {Maximum} 之间的{(DecimalPlaces == 0 ? "整数" : "数值")}。");
       return;
     }
-    SetCurrentValue(ValueProperty, proposed);
+    SetCurrentValue(ValueProperty, Canonical(proposed));
   }
-  private static void ValueChanged(DependencyObject target, DependencyPropertyChangedEventArgs _) => ((DraftNumberSlider)target).UpdateText();
+  private bool TryReadValue(string text, out double proposed) =>
+    double.TryParse(text, NumberStyles.Float, CultureInfo.CurrentCulture, out proposed) &&
+    double.IsFinite(proposed) && proposed >= Minimum && proposed <= Maximum &&
+    Math.Abs(proposed - Math.Round(proposed, DecimalPlaces, MidpointRounding.AwayFromZero)) <= 0.000001;
+  private double Canonical(double value) => Math.Clamp(Math.Round(value, DecimalPlaces, MidpointRounding.AwayFromZero),
+    Math.Min(Minimum, Maximum), Math.Max(Minimum, Maximum));
+  private static void ValueChanged(DependencyObject target, DependencyPropertyChangedEventArgs _)
+  {
+    var control = (DraftNumberSlider)target;
+    var rounded = control.Canonical(control.Value);
+    if (rounded != control.Value) { control.SetCurrentValue(ValueProperty, rounded); return; }
+    control.UpdateText(); control.UpdateButtonState();
+  }
   private void UpdateText()
   {
     if (_editor is not null) _editor.Text = Value.ToString(DecimalPlaces <= 0 ? "0" : "0." + new string('#', Math.Clamp(DecimalPlaces, 1, 4)), CultureInfo.CurrentCulture);
+  }
+  private void UpdateButtonState()
+  {
+    if (DecreaseButton is null || IncreaseButton is null) return;
+    // A legal pending edit can move away from a bound before it is committed.
+    // Its step button must remain reachable even if the prior draft was at it.
+    var basis = _editor.IsEditing && TryReadValue(_editor.Editor.Text.Trim(), out var proposed) ? proposed : Value;
+    DecreaseButton.IsEnabled = basis > Minimum; IncreaseButton.IsEnabled = basis < Maximum;
+  }
+  private bool IsSliderSource(DependencyObject? source)
+  {
+    while (source is not null)
+    {
+      if (ReferenceEquals(source, Slider)) return true;
+      source = source is System.Windows.Media.Visual ? System.Windows.Media.VisualTreeHelper.GetParent(source) : LogicalTreeHelper.GetParent(source);
+    }
+    return false;
   }
 }
 

@@ -11,6 +11,14 @@ internal sealed record WallpaperPresentation(int RevealPercent, WallpaperFitMode
   public double ZoomPercent { get; init; } = 100;
   public double OffsetXPercent { get; init; }
   public double OffsetYPercent { get; init; }
+  public double Exposure { get; init; }
+  public int Temperature { get; init; }
+  public int Tint { get; init; }
+  public int Highlights { get; init; }
+  public int Shadows { get; init; }
+  public int Whites { get; init; }
+  public int Blacks { get; init; }
+  public int Vibrance { get; init; }
   public int Brightness { get; init; }
   public int Contrast { get; init; }
   public int Saturation { get; init; }
@@ -29,6 +37,14 @@ internal sealed record WallpaperPresentation(int RevealPercent, WallpaperFitMode
     Range(ZoomPercent, 25, 300, nameof(ZoomPercent));
     Range(OffsetXPercent, -100, 100, nameof(OffsetXPercent));
     Range(OffsetYPercent, -100, 100, nameof(OffsetYPercent));
+    Range(Exposure, -5, 5, nameof(Exposure));
+    Range(Temperature, -100, 100, nameof(Temperature));
+    Range(Tint, -100, 100, nameof(Tint));
+    Range(Highlights, -100, 100, nameof(Highlights));
+    Range(Shadows, -100, 100, nameof(Shadows));
+    Range(Whites, -100, 100, nameof(Whites));
+    Range(Blacks, -100, 100, nameof(Blacks));
+    Range(Vibrance, -100, 100, nameof(Vibrance));
     Range(Brightness, -100, 100, nameof(Brightness));
     Range(Contrast, -100, 100, nameof(Contrast));
     Range(Saturation, -100, 100, nameof(Saturation));

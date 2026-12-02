@@ -2,38 +2,123 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="clr-namespace:CodexDreamSkin.Manager">
-  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-    <StackPanel Margin="20,24,20,24">
-      <TextBlock Text="高级设置" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,24" />
-      <TextBlock Text="画面" FontWeight="SemiBold" Margin="0,0,0,12" />
-      <local:DraftNumberSlider x:Name="ZoomEditor" Label="缩放" Minimum="25" Maximum="300" Step="1" DecimalPlaces="1" Suffix="%"
-                              Value="{Binding ZoomPercent, Mode=TwoWay}" Margin="0,0,0,12" />
-      <local:DraftNumberSlider x:Name="OffsetXEditor" Label="水平位置" Minimum="-100" Maximum="100" Suffix="%" DecimalPlaces="1"
-                              Value="{Binding OffsetXPercent, Mode=TwoWay}" Margin="0,0,0,12" />
-      <local:DraftNumberSlider x:Name="OffsetYEditor" Label="垂直位置" Minimum="-100" Maximum="100" Suffix="%" DecimalPlaces="1"
-                              Value="{Binding OffsetYPercent, Mode=TwoWay}" Margin="0,0,0,12" />
-      <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,10,0,18" />
-      <TextBlock Text="色彩" FontWeight="SemiBold" Margin="0,0,0,12" />
-      <local:DraftNumberSlider x:Name="BrightnessEditor" Label="亮度" Minimum="-100" Maximum="100"
-                              Value="{Binding Brightness, Mode=TwoWay}" Margin="0,0,0,12" />
-      <local:DraftNumberSlider x:Name="ContrastEditor" Label="对比度" Minimum="-100" Maximum="100"
-                              Value="{Binding Contrast, Mode=TwoWay}" Margin="0,0,0,12" />
-      <local:DraftNumberSlider x:Name="SaturationEditor" Label="饱和度" Minimum="-100" Maximum="100"
-                              Value="{Binding Saturation, Mode=TwoWay}" Margin="0,0,0,12" />
-      <local:DraftNumberSlider x:Name="HueEditor" Label="色相" Minimum="-180" Maximum="180" Suffix="°"
-                              Value="{Binding Hue, Mode=TwoWay}" Margin="0,0,0,12" />
-      <local:DraftNumberSlider x:Name="GammaEditor" Label="伽马" Minimum="0.2" Maximum="3" Step="0.05" DecimalPlaces="2"
-                              Value="{Binding Gamma, Mode=TwoWay}" Margin="0,0,0,12" />
-      <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,10,0,18" />
-      <TextBlock Text="播放" FontWeight="SemiBold" Margin="0,0,0,12" />
-      <local:DraftNumberSlider x:Name="SpeedEditor" Label="播放速度" Minimum="0.25" Maximum="3" Step="0.05" DecimalPlaces="2" Suffix="×"
-                              Value="{Binding PlaybackSpeed, Mode=TwoWay}" Margin="0,0,0,16" />
-      <CheckBox Content="静音" IsChecked="{Binding IsMuted, Mode=TwoWay}" />
-      <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,22,0,18" />
-      <TextBlock Text="自动暂停" FontWeight="SemiBold" Margin="0,0,0,16" />
-      <CheckBox Content="其他应用全屏时暂停" IsChecked="{Binding PauseWhenFullscreen, Mode=TwoWay}" Margin="0,0,0,16" />
-      <CheckBox Content="使用电池时暂停" IsChecked="{Binding PauseOnBattery, Mode=TwoWay}" />
-      <Button x:Name="ResetAdvancedButton" Content="复位高级参数" Click="OnReset" Margin="0,28,0,0" />
+  <UserControl.Resources>
+    <Style x:Key="AdvancedSectionHeader" TargetType="ToggleButton">
+      <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Padding" Value="8,11" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToggleButton">
+            <Border x:Name="HeaderChrome" Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}">
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="20" /></Grid.ColumnDefinitions>
+                <ContentPresenter VerticalAlignment="Center" />
+                <Path x:Name="Chevron" Grid.Column="1" Data="M 1 1 L 5 5 L 9 1" Width="10" Height="6" Stretch="Fill"
+                      Stroke="{DynamicResource MutedBrush}" StrokeThickness="1.5" VerticalAlignment="Center"
+                      HorizontalAlignment="Right" RenderTransformOrigin="0.5,0.5" />
+              </Grid>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Chevron" Property="RenderTransform"><Setter.Value><RotateTransform Angle="180" /></Setter.Value></Setter>
+              </Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="HeaderChrome" Property="Background" Value="{DynamicResource HoverBrush}" /></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="HeaderChrome" Property="Background" Value="{DynamicResource HoverBrush}" /></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="AdvancedSection" TargetType="Expander">
+      <Setter Property="IsExpanded" Value="True" />
+      <Setter Property="Margin" Value="0,0,0,8" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Expander">
+            <StackPanel>
+              <ToggleButton x:Name="HeaderToggle" Style="{StaticResource AdvancedSectionHeader}"
+                            IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                <TextBlock Text="{TemplateBinding Header}" FontWeight="SemiBold" />
+              </ToggleButton>
+              <ContentPresenter x:Name="SectionContent" ContentSource="Content" Margin="8,10,8,6" Visibility="Collapsed" />
+              <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1" Margin="0,6,0,0" />
+            </StackPanel>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsExpanded" Value="True"><Setter TargetName="SectionContent" Property="Visibility" Value="Visible" /></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="local:DraftNumberSlider">
+      <Setter Property="Margin" Value="0,0,0,12" />
+    </Style>
+  </UserControl.Resources>
+  <ScrollViewer x:Name="AdvancedScrollViewer" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                CanContentScroll="False" Padding="0">
+    <StackPanel x:Name="AdvancedSections" Margin="12,20,12,20">
+      <TextBlock Text="高级设置" FontSize="18" FontWeight="SemiBold" Margin="8,0,8,16" />
+      <Expander x:Name="WhiteBalanceSection" Header="白平衡" Style="{StaticResource AdvancedSection}">
+        <StackPanel>
+          <local:DraftNumberSlider x:Name="TemperatureEditor" Label="色温" Minimum="-100" Maximum="100" Step="1" DecimalPlaces="0"
+                                  Value="{Binding Temperature, Mode=TwoWay}" />
+          <local:DraftNumberSlider x:Name="TintEditor" Label="色调" Minimum="-100" Maximum="100" Step="1" DecimalPlaces="0"
+                                  Value="{Binding Tint, Mode=TwoWay}" />
+        </StackPanel>
+      </Expander>
+      <Expander x:Name="LightSection" Header="明暗" Style="{StaticResource AdvancedSection}">
+        <StackPanel>
+          <local:DraftNumberSlider x:Name="ExposureEditor" Label="曝光" Minimum="-5" Maximum="5" Step="0.1" DecimalPlaces="1" Suffix=" EV"
+                                  Value="{Binding Exposure, Mode=TwoWay}" />
+          <local:DraftNumberSlider x:Name="BrightnessEditor" Label="亮度" Minimum="-100" Maximum="100" Step="1" DecimalPlaces="0"
+                                  Value="{Binding Brightness, Mode=TwoWay}" />
+          <local:DraftNumberSlider x:Name="ContrastEditor" Label="对比度" Minimum="-100" Maximum="100" Step="1" DecimalPlaces="0"
+                                  Value="{Binding Contrast, Mode=TwoWay}" />
+          <local:DraftNumberSlider x:Name="HighlightsEditor" Label="高光" Minimum="-100" Maximum="100" Step="1" DecimalPlaces="0"
+                                  Value="{Binding Highlights, Mode=TwoWay}" />
+          <local:DraftNumberSlider x:Name="ShadowsEditor" Label="阴影" Minimum="-100" Maximum="100" Step="1" DecimalPlaces="0"
+                                  Value="{Binding Shadows, Mode=TwoWay}" />
+          <local:DraftNumberSlider x:Name="WhitesEditor" Label="白色色阶" Minimum="-100" Maximum="100" Step="1" DecimalPlaces="0"
+                                  Value="{Binding Whites, Mode=TwoWay}" />
+          <local:DraftNumberSlider x:Name="BlacksEditor" Label="黑色色阶" Minimum="-100" Maximum="100" Step="1" DecimalPlaces="0"
+                                  Value="{Binding Blacks, Mode=TwoWay}" />
+          <local:DraftNumberSlider x:Name="GammaEditor" Label="伽马" Minimum="0.2" Maximum="3" Step="0.01" DecimalPlaces="2"
+                                  Value="{Binding Gamma, Mode=TwoWay}" />
+        </StackPanel>
+      </Expander>
+      <Expander x:Name="ColorSection" Header="色彩" Style="{StaticResource AdvancedSection}">
+        <StackPanel>
+          <local:DraftNumberSlider x:Name="VibranceEditor" Label="自然饱和度" Minimum="-100" Maximum="100" Step="1" DecimalPlaces="0"
+                                  Value="{Binding Vibrance, Mode=TwoWay}" />
+          <local:DraftNumberSlider x:Name="SaturationEditor" Label="饱和度" Minimum="-100" Maximum="100" Step="1" DecimalPlaces="0"
+                                  Value="{Binding Saturation, Mode=TwoWay}" />
+          <local:DraftNumberSlider x:Name="HueEditor" Label="色相" Minimum="-180" Maximum="180" Step="1" DecimalPlaces="0" Suffix="°"
+                                  Value="{Binding Hue, Mode=TwoWay}" />
+        </StackPanel>
+      </Expander>
+      <Expander x:Name="PositionSection" Header="画面位置" Style="{StaticResource AdvancedSection}">
+        <StackPanel>
+          <local:DraftNumberSlider x:Name="ZoomEditor" Label="缩放" Minimum="25" Maximum="300" Step="1" DecimalPlaces="1" Suffix="%"
+                                  Value="{Binding ZoomPercent, Mode=TwoWay}" />
+          <local:DraftNumberSlider x:Name="OffsetXEditor" Label="水平位置" Minimum="-100" Maximum="100" Step="1" DecimalPlaces="1" Suffix="%"
+                                  Value="{Binding OffsetXPercent, Mode=TwoWay}" />
+          <local:DraftNumberSlider x:Name="OffsetYEditor" Label="垂直位置" Minimum="-100" Maximum="100" Step="1" DecimalPlaces="1" Suffix="%"
+                                  Value="{Binding OffsetYPercent, Mode=TwoWay}" />
+        </StackPanel>
+      </Expander>
+      <Expander x:Name="PlaybackSection" Header="播放与自动暂停" Style="{StaticResource AdvancedSection}">
+        <StackPanel>
+          <local:DraftNumberSlider x:Name="SpeedEditor" Label="播放速度" Minimum="0.25" Maximum="3" Step="0.01" DecimalPlaces="2" Suffix="×"
+                                  Value="{Binding PlaybackSpeed, Mode=TwoWay}" />
+          <CheckBox Content="静音" IsChecked="{Binding IsMuted, Mode=TwoWay}" Margin="0,4,0,16" />
+          <CheckBox Content="其他应用全屏时暂停" IsChecked="{Binding PauseWhenFullscreen, Mode=TwoWay}" Margin="0,0,0,16" />
+          <CheckBox Content="使用电池时暂停" IsChecked="{Binding PauseOnBattery, Mode=TwoWay}" Margin="0,0,0,8" />
+        </StackPanel>
+      </Expander>
+      <Button x:Name="ResetAdvancedButton" Content="复位高级参数" Click="OnReset" Margin="8,16,8,0" />
     </StackPanel>
   </ScrollViewer>
 </UserControl>
