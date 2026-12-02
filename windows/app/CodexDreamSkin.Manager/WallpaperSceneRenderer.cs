@@ -583,19 +583,26 @@ internal sealed class WallpaperSceneRenderer
     }
     throw new TimeoutException("未找到本次创建的独立场景窗口，未捕获其他窗口。");
   }
-  private static void VerifyOwnedWindow(WallpaperCaptureTarget target, EngineProcess process, string executable, string name)
+  private static void VerifyOwnedWindowIdentity(WallpaperCaptureTarget target, EngineProcess process, string executable, string name)
   {
     process.Verify(executable);
-    if (!Native.IsWindow(target.WindowHandle) || Native.ProcessId(target.WindowHandle) != process.ProcessId ||
+    if (target.ProcessId != process.ProcessId || !Native.IsWindow(target.WindowHandle) || Native.ProcessId(target.WindowHandle) != process.ProcessId ||
         Native.Title(target.WindowHandle) != name || target.StartedUtcTicks != process.StartedUtcTicks)
       throw new InvalidOperationException("临时场景窗口身份已经改变，已停止捕获。");
+  }
+  private static void VerifyOwnedWindow(WallpaperCaptureTarget target, EngineProcess process, string executable, string name)
+  {
+    VerifyOwnedWindowIdentity(target, process, executable, name);
     if (Native.GetForegroundWindow() == target.WindowHandle)
       throw new InvalidOperationException("临时场景窗口意外获取了焦点，已停止生成并关闭此临时窗口。");
   }
   private static void PrepareOwnedWindow(WallpaperCaptureTarget target, EngineProcess process, string executable,
     string name, int width, int height, Point position)
   {
-    VerifyOwnedWindow(target, process, executable, name);
+    // The engine may activate its newly created pop-out before we can apply
+    // NOACTIVATE. Normalize only the verified new window before enforcing the
+    // capture-time foreground guard; never activate any other application.
+    VerifyOwnedWindowIdentity(target, process, executable, name);
     Native.PrepareOwnedWindow(target.WindowHandle, width, height, position);
     VerifyOwnedWindow(target, process, executable, name);
   }
@@ -780,6 +787,12 @@ internal sealed class WallpaperSceneRenderer
       var previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
       try
       {
+        // Hide before changing extended styles, then show with NOACTIVATE.
+        // This also lets the system deactivate an initially active pop-out
+        // without explicitly choosing or activating another window.
+        ShowWindow(window, 0); // SW_HIDE also deactivates a previously active window.
+        if (IsWindowVisible(window))
+          throw new InvalidOperationException("无法隐藏本次临时场景窗口并完成初始化。");
         // WGC rejects tool windows and hidden-owner surrogate windows. Only
         // this invocation's identified pop-out receives these temporary bits.
         var style = GetWindowLongPtr(window, -20).ToInt64();
@@ -791,7 +804,7 @@ internal sealed class WallpaperSceneRenderer
         if (!AdjustWindowRectExForDpi(ref rect, unchecked((uint)GetWindowLongPtr(window, -16).ToInt64()), false,
               unchecked((uint)style), GetDpiForWindow(window))) throw new Win32Exception(Marshal.GetLastPInvokeError());
         if (!SetWindowPos(window, IntPtr.Zero, position.X, position.Y, rect.Right - rect.Left, rect.Bottom - rect.Top,
-              0x0004 | 0x0010 | 0x0020 | 0x0200)) throw new Win32Exception(Marshal.GetLastPInvokeError(), "无法保持场景原始画布尺寸。");
+              0x0004 | 0x0010 | 0x0020 | 0x0040 | 0x0200)) throw new Win32Exception(Marshal.GetLastPInvokeError(), "无法保持场景原始画布尺寸。");
         if (!GetClientRect(window, out var client) || client.Right - client.Left != width || client.Bottom - client.Top != height)
           throw new InvalidDataException("Wallpaper Engine 未保持请求的原画布尺寸，未缩小图片。");
       }
@@ -811,6 +824,8 @@ internal sealed class WallpaperSceneRenderer
     [DllImport("user32.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] private static extern int GetWindowText(IntPtr window, StringBuilder text, int maximum);
     [DllImport("user32.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] internal static extern bool IsWindow(IntPtr window);
+    [DllImport("user32.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] private static extern bool ShowWindow(IntPtr window, int command);
     [DllImport("user32.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] internal static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] private static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);

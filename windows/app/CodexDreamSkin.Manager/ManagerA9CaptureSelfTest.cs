@@ -67,10 +67,13 @@ internal static class ManagerA9CaptureSelfTest
         await Task.Delay(200, deadline.Token);
         using var process = Process.GetCurrentProcess();
         var target = new WallpaperCaptureTarget(window.Handle, process.Id, process.StartTime.ToUniversalTime().Ticks);
+        PrepareFixture(target, window, process);
+        window.Present(black: false);
+        await Task.Delay(150, deadline.Token);
         var capture = await WallpaperWindowCapture.CaptureAsync(target, GpuFixtureWindow.PixelWidth, GpuFixtureWindow.PixelHeight, deadline.Token);
         AssertPattern(capture);
         capture.SavePng(Path.Combine(output, "gpu-window.png"));
-        report.Add($"PASS D3D11 flip-swapchain BGRA capture at exact {capture.Width}x{capture.Height}, stride {capture.Stride}, all four colors and complete borders");
+        report.Add($"PASS D3D11 flip-swapchain BGRA capture at exact {capture.Width}x{capture.Height}, stride {capture.Stride}, all four colors and complete borders after identity-checked hidden-window preparation and non-activating show");
 
         using (var cover = new NonActivatingWindow
         {
@@ -115,6 +118,44 @@ internal static class ManagerA9CaptureSelfTest
     Forms.Application.Run(window);
     File.WriteAllLines(Path.Combine(output, "capture-native-self-test.log"), report);
     return result;
+  }
+
+  private static void PrepareFixture(WallpaperCaptureTarget target, GpuFixtureWindow window, Process process)
+  {
+    // Invoke the production preparation path with this private process only.
+    // No engine installation is discovered, launched or controlled by this test.
+    const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+    var processType = typeof(WallpaperSceneRenderer).GetNestedType("EngineProcess", System.Reflection.BindingFlags.NonPublic)
+      ?? throw new InvalidOperationException("Renderer process identity type is unavailable.");
+    var identity = Activator.CreateInstance(processType, process.Id, process.StartTime.ToUniversalTime().Ticks)
+      ?? throw new InvalidOperationException("Fixture process identity could not be created.");
+    var prepare = typeof(WallpaperSceneRenderer).GetMethod("PrepareOwnedWindow", flags)
+      ?? throw new InvalidOperationException("Renderer preparation path is unavailable.");
+    var executable = process.MainModule!.FileName;
+    void Invoke(WallpaperCaptureTarget candidate, string path, string title)
+    {
+      try { prepare.Invoke(null, [candidate, identity, path, title, GpuFixtureWindow.PixelWidth, GpuFixtureWindow.PixelHeight, window.Location]); }
+      catch (System.Reflection.TargetInvocationException error) when (error.InnerException is not null)
+      { System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerException).Throw(); }
+    }
+    var before = window.Bounds;
+    var style = GetWindowLongPtr(window.Handle, -20);
+    foreach (var candidate in new[]
+    {
+      target with { ProcessId = target.ProcessId + 1 }, target with { StartedUtcTicks = target.StartedUtcTicks + 1 },
+      target with { WindowHandle = IntPtr.Zero },
+    }) Expect<InvalidOperationException>(() => Invoke(candidate, executable, window.Text));
+    Expect<InvalidOperationException>(() => Invoke(target, executable + ".invalid", window.Text));
+    Expect<InvalidOperationException>(() => Invoke(target, executable, window.Text + " invalid"));
+    Require(IsWindowVisible(window.Handle) && window.Bounds == before && GetWindowLongPtr(window.Handle, -20) == style,
+      "Rejected preparation changed the fixture's visibility, geometry or styles.");
+    window.Hide();
+    Require(!IsWindowVisible(window.Handle), "Fixture did not enter the hidden preparation state.");
+    Invoke(target, executable, window.Text);
+    var appliedStyle = GetWindowLongPtr(window.Handle, -20).ToInt64();
+    Require(IsWindowVisible(window.Handle) && (appliedStyle & 0x08040000) == 0x08040000 && (appliedStyle & 0x80) == 0 &&
+      window.Bounds == before && GetForegroundWindow() != window.Handle,
+      "Prepared fixture was not shown with exact geometry and non-activating WGC-compatible styles.");
   }
 
   private static BitmapSource ReadPng(string path)
@@ -248,6 +289,8 @@ internal static class ManagerA9CaptureSelfTest
     uint flags, IntPtr featureLevels, uint featureLevelCount, uint sdkVersion, ref SwapChainDescription description,
     out IntPtr swapChain, out IntPtr device, out uint featureLevel, out IntPtr context);
   [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr window, int index);
+  [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
   [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter,
     int x, int y, int width, int height, uint flags);
 }
