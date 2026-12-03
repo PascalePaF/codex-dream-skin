@@ -20,6 +20,7 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
   private readonly Func<CancellationToken, Task<IReadOnlyList<WallpaperEngineItem>>> _discover;
   private readonly Func<WallpaperAutoRenderRequest, IProgress<WallpaperAutoRenderProgress>, CancellationToken, Task<WallpaperAutoRenderResult>> _process;
   private readonly IWallpaperAutoRenderClock _clock;
+  private readonly IWallpaperPerformanceProbe _performanceProbe;
   private readonly object _sync = new();
   private readonly SemaphoreSlim _cycle = new(1, 1);
   private readonly SemaphoreSlim _wake = new(0, 1);
@@ -42,17 +43,21 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
   private DateTimeOffset _discoveryRetry = DateTimeOffset.MinValue;
   private int _discoveryFailures;
   private long _cacheBytes;
+  private int _maintenanceRequests;
+  private string? _performancePauseReason;
 
   public WallpaperAutoRenderMonitor(string cacheRoot,
     Func<CancellationToken, Task<IReadOnlyList<WallpaperEngineItem>>> discover,
     Func<WallpaperAutoRenderRequest, IProgress<WallpaperAutoRenderProgress>, CancellationToken, Task<WallpaperAutoRenderResult>> process,
-    WallpaperAutoRenderOptions? options = null, IWallpaperAutoRenderClock? clock = null)
+    WallpaperAutoRenderOptions? options = null, IWallpaperAutoRenderClock? clock = null,
+    IWallpaperPerformanceProbe? performanceProbe = null)
   {
     _cacheRoot = LocalPath(cacheRoot); _statePath = Path.Combine(_cacheRoot, "auto-render-state.json");
     SettingsStore.EnsureNoReparsePoints(_cacheRoot);
     _discover = discover ?? throw new ArgumentNullException(nameof(discover));
     _process = process ?? throw new ArgumentNullException(nameof(process));
     _options = options ?? new(); _options.Validate(); _clock = clock ?? new SystemClock();
+    _performanceProbe = performanceProbe ?? new WindowsWallpaperPerformanceProbe();
     _snapshot = new(_options.Enabled ? WallpaperAutoRenderPhase.Idle : WallpaperAutoRenderPhase.Disabled,
       0, 0, 0, null, 0, _options.Enabled ? "等待扫描" : "后台监测已关闭", null, 0, _options.Enabled, false, null);
   }
@@ -81,7 +86,7 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
     {
       ObjectDisposedException.ThrowIf(_disposed, this);
       if (_options == options) return;
-      _options = options; _generation++; pending = _operation;
+      _options = options; _performancePauseReason = null; _generation++; pending = _operation;
     }
     Cancel(pending);
     PublishPassive(pending is null ? null : WallpaperAutoRenderPhase.Pausing,
@@ -119,6 +124,79 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
   }
   public Task PollOnceAsync(CancellationToken cancellationToken = default) => CycleAsync(forceScan: true, cancellationToken);
 
+  // A maintenance lease is separate from the user's pause switch. It cancels
+  // in-flight work, awaits its finally cleanup and owns the serial queue until
+  // disposed; changing the manual pause switch while waiting remains respected.
+  internal async Task<MaintenanceLease> PauseForMaintenanceAsync(CancellationToken token = default)
+  {
+    CancellationTokenSource? operation;
+    lock (_sync)
+    {
+      ObjectDisposedException.ThrowIf(_disposed, this);
+      _maintenanceRequests++; _generation++; operation = _operation;
+    }
+    Cancel(operation); PublishPassive(); Wake();
+    try
+    {
+      await _cycle.WaitAsync(token).ConfigureAwait(false);
+      try
+      {
+        await Task.Run(LoadState, token).ConfigureAwait(false);
+        if (_manifestFault is not null) throw new InvalidDataException(_manifestFault);
+        return new MaintenanceLease(this);
+      }
+      catch { _cycle.Release(); throw; }
+    }
+    catch
+    {
+      lock (_sync) _maintenanceRequests--;
+      PublishPassive(); Wake(); throw;
+    }
+  }
+
+  internal async Task<int> ResumeCleanedAsync(CancellationToken token = default)
+  {
+    await using var lease = await PauseForMaintenanceAsync(token).ConfigureAwait(false);
+    var jobs = _jobs.Values.Where(job => job.SuppressedKey.Length > 0).ToArray();
+    var previous = jobs.Select(job => job.SuppressedKey).ToArray();
+    try { foreach (var job in jobs) job.SuppressedKey = ""; if (jobs.Length > 0) SaveState(); }
+    catch { for (var i = 0; i < jobs.Length; i++) jobs[i].SuppressedKey = previous[i]; throw; }
+    Publish(WallpaperAutoRenderPhase.MaintainingCache, "已恢复已清理项目的生成资格");
+    return jobs.Length;
+  }
+
+  internal sealed class MaintenanceLease : IAsyncDisposable
+  {
+    private WallpaperAutoRenderMonitor? _owner;
+    internal MaintenanceLease(WallpaperAutoRenderMonitor owner) => _owner = owner;
+    internal void SuppressBeforeDeletion(IReadOnlyCollection<string> paths, IReadOnlyCollection<string> sourcePaths)
+    {
+      var owner = _owner ?? throw new ObjectDisposedException(nameof(MaintenanceLease));
+      var files = new HashSet<string>(paths.Select(LocalPath), StringComparer.OrdinalIgnoreCase);
+      var sources = new HashSet<string>(sourcePaths.Select(LocalPath), StringComparer.OrdinalIgnoreCase);
+      var affected = owner._jobs.Values.Where(job => job.SourceFingerprint.Length > 0 &&
+        (job.Artifacts.Any(artifact => files.Contains(LocalPath(artifact.Path))) || sources.Contains(LocalPath(job.SourcePath)))).ToArray();
+      var prior = affected.Select(job => job.SuppressedKey).ToArray();
+      try
+      {
+        foreach (var job in affected) job.SuppressedKey = RequestKey(job, owner._options);
+        // Commit before deleting anything. A crash may leave an intact cache
+        // temporarily suppressed; it must never trigger immediate regeneration.
+        if (affected.Length > 0) owner.SaveState();
+        owner.Publish(WallpaperAutoRenderPhase.MaintainingCache, "正在清理闲置缓存，相关项目已暂缓生成");
+      }
+      catch { for (var i = 0; i < affected.Length; i++) affected[i].SuppressedKey = prior[i]; throw; }
+    }
+    public ValueTask DisposeAsync()
+    {
+      var owner = Interlocked.Exchange(ref _owner, null);
+      if (owner is null) return ValueTask.CompletedTask;
+      lock (owner._sync) owner._maintenanceRequests--;
+      owner._cycle.Release(); owner.PublishPassive(); owner.Wake();
+      return ValueTask.CompletedTask;
+    }
+  }
+
   private async Task RunAsync(CancellationToken token)
   {
     try
@@ -147,9 +225,10 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
     lock (_sync) { options = _options; generation = _generation; _operation = cancellation; }
     try
     {
-      if (_disposed || _stopping || _paused || !options.Enabled) { PublishPassive(); return false; }
+      if (_disposed || _stopping || _paused || _maintenanceRequests > 0 || !options.Enabled) { PublishPassive(); return false; }
       await Task.Run(LoadState, token).ConfigureAwait(false);
       if (_manifestFault is not null) { Publish(WallpaperAutoRenderPhase.Failed, _manifestFault); return false; }
+      _performancePauseReason = null;
       var now = _clock.UtcNow;
       if (now < _discoveryRetry) { Publish(WallpaperAutoRenderPhase.WaitingRetry, "等待下次扫描重试", next: _discoveryRetry); return false; }
       if (forceScan || now - _lastScan >= ScanInterval)
@@ -197,6 +276,7 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
             _verifiedSources[job.Key] = current.Fingerprint;
           }
           var requestKey = RequestKey(job, options);
+          if (job.SuppressedKey == requestKey) continue;
           if (job.CompletedKey == requestKey)
           {
             if (await ArtifactsValidAsync(job.Artifacts, token).ConfigureAwait(false))
@@ -219,6 +299,9 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
             Publish(WallpaperAutoRenderPhase.Failed, _latestFailure); return false;
           }
           if (job.AttemptKey != requestKey) { job.Failures = 0; job.NextAttemptUtc = DateTimeOffset.MinValue; }
+          _performancePauseReason = ReadPerformanceReason(options);
+          if (_performancePauseReason is not null)
+          { Publish(WallpaperAutoRenderPhase.WaitingConditions, _performancePauseReason); return false; }
           job.AttemptKey = requestKey;
           job.NextAttemptUtc = now + TimeSpan.FromSeconds(30); SaveState();
           Publish(WallpaperAutoRenderPhase.Generating, "正在准备本地成品…", item.Name);
@@ -227,7 +310,7 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
             PublishProgress(value, generation, token, cancellation);
           });
           var request = new WallpaperAutoRenderRequest(item, job.SourceFingerprint, options.GenerateVideo, options.VideoSeconds);
-          var result = await _process(request, progress, token).ConfigureAwait(false);
+          var result = await ProcessWithPerformanceChecksAsync(request, progress, options, cancellation).ConfigureAwait(false);
           token.ThrowIfCancellationRequested();
           if (generation != Generation) throw new OperationCanceledException(token);
           ValidateResultShape(result, item.Kind, options.GenerateVideo);
@@ -263,11 +346,11 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
           return true; // Other eligible projects may proceed before this retry.
         }
       }
-      var pending = _present.Keys.Select(key => _jobs[key]).Where(job => job.CompletedKey != RequestKey(job, options)).ToArray();
+      var pending = _present.Keys.Select(key => _jobs[key]).Where(job => IsPending(job, options)).ToArray();
       var retry = pending.Where(job => job.NextAttemptUtc > _clock.UtcNow).Select(job => (DateTimeOffset?)job.NextAttemptUtc).Min();
       var waitingRetry = retry.HasValue && pending.All(job => job.NextAttemptUtc > _clock.UtcNow);
       Publish(pending.Length == 0 ? WallpaperAutoRenderPhase.Idle : waitingRetry ? WallpaperAutoRenderPhase.WaitingRetry : WallpaperAutoRenderPhase.WaitingStable,
-        pending.Length == 0 ? "后台监测中" : waitingRetry ? "生成失败，等待下次自动重试" : "等待文件稳定或 Steam 完成下载", next: retry);
+        pending.Length == 0 ? (_jobs.Values.Any(job => IsSuppressed(job, options)) ? "已清理项目暂缓生成，可手动恢复" : "后台监测中") : waitingRetry ? "生成失败，等待下次自动重试" : "等待文件稳定或 Steam 完成下载", next: retry);
       return false;
     }
     catch (OperationCanceledException) when (token.IsCancellationRequested || generation != Generation)
@@ -278,6 +361,42 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
     {
       lock (_sync) if (ReferenceEquals(_operation, cancellation)) _operation = null;
       _cycle.Release();
+    }
+  }
+
+  private string? ReadPerformanceReason(WallpaperAutoRenderOptions options)
+  {
+    if (!WallpaperPerformancePolicy.IsEnabled(options)) return null;
+    WallpaperPerformanceState state;
+    try { state = _performanceProbe.Capture(); }
+    catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
+    { state = new(null, null, null); }
+    return WallpaperPerformancePolicy.Evaluate(options, state);
+  }
+
+  private async Task<WallpaperAutoRenderResult> ProcessWithPerformanceChecksAsync(WallpaperAutoRenderRequest request,
+    IProgress<WallpaperAutoRenderProgress> progress, WallpaperAutoRenderOptions options, CancellationTokenSource operation)
+  {
+    if (!WallpaperPerformancePolicy.IsEnabled(options)) return await _process(request, progress, operation.Token).ConfigureAwait(false);
+    using var watching = CancellationTokenSource.CreateLinkedTokenSource(operation.Token);
+    var watch = WatchAsync();
+    try { return await _process(request, progress, operation.Token).ConfigureAwait(false); }
+    finally
+    {
+      watching.Cancel();
+      try { await watch.ConfigureAwait(false); } catch (OperationCanceledException) when (watching.IsCancellationRequested) { }
+    }
+    async Task WatchAsync()
+    {
+      while (true)
+      {
+        await _clock.DelayAsync(TimeSpan.FromSeconds(1), watching.Token).ConfigureAwait(false);
+        var reason = ReadPerformanceReason(options);
+        if (reason is null) continue;
+        _performancePauseReason = reason;
+        Publish(WallpaperAutoRenderPhase.Pausing, reason + "，正在停止当前生成…");
+        operation.Cancel(); return;
+      }
     }
   }
 
@@ -336,6 +455,8 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
   private static string RequestKey(Job job, WallpaperAutoRenderOptions options) => job.SourceFingerprint.Length == 0 ? "pending"
     : HashText(job.SourceFingerprint + (job.Kind == WallpaperKind.Video ? ":original-video-v1" :
       options.GenerateVideo ? $":scene-png-4k30-{options.VideoSeconds}-v1" : ":scene-png-v1"));
+  private static bool IsSuppressed(Job job, WallpaperAutoRenderOptions options) => job.SuppressedKey.Length > 0 && job.SuppressedKey == RequestKey(job, options);
+  private static bool IsPending(Job job, WallpaperAutoRenderOptions options) => !IsSuppressed(job, options) && job.CompletedKey != RequestKey(job, options);
   private long Generation { get { lock (_sync) return _generation; } }
 
   private void PublishProgress(WallpaperAutoRenderProgress value, long generation, CancellationToken token, CancellationTokenSource operation)
@@ -357,11 +478,12 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
     WallpaperAutoRenderSnapshot snapshot;
     lock (_sync)
     {
-      var pending = _present.Keys.Select(key => _jobs[key]).Where(job => job.CompletedKey != RequestKey(job, _options)).ToArray();
-      snapshot = new(phase, _jobs.Values.Count(job => job.CompletedKey.Length > 0 && job.CompletedKey == RequestKey(job, _options)),
+      var pending = _present.Keys.Select(key => _jobs[key]).Where(job => IsPending(job, _options)).ToArray();
+      snapshot = new(phase, _jobs.Values.Count(job => !IsSuppressed(job, _options) && job.CompletedKey.Length > 0 && job.CompletedKey == RequestKey(job, _options)),
         Math.Max(0, pending.Length - (phase == WallpaperAutoRenderPhase.Generating ? 1 : 0)),
         pending.Count(job => job.Observations < 2 || _clock.UtcNow - job.StableSinceUtc < StableInterval || job.Downloading),
-        name, progress, stage, _latestFailure, _cacheBytes, _options.Enabled, _paused, next);
+        name, progress, stage, _latestFailure, _cacheBytes, _options.Enabled, _paused, next)
+      { PerformancePauseReason = _performancePauseReason, SuppressedCount = _jobs.Values.Count(job => IsSuppressed(job, _options)) };
       _snapshot = snapshot;
     }
     NotifyStatus(snapshot);
@@ -372,10 +494,13 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
     lock (_sync)
     {
       phase ??= _stopping || _disposed ? WallpaperAutoRenderPhase.Stopped : !_options.Enabled ? WallpaperAutoRenderPhase.Disabled :
-        _paused ? WallpaperAutoRenderPhase.Paused : WallpaperAutoRenderPhase.Idle;
+        _paused ? WallpaperAutoRenderPhase.Paused : _maintenanceRequests > 0 ? WallpaperAutoRenderPhase.MaintainingCache :
+        _performancePauseReason is not null ? WallpaperAutoRenderPhase.WaitingConditions : WallpaperAutoRenderPhase.Idle;
       stage ??= phase == WallpaperAutoRenderPhase.Stopped ? "后台生成已停止" : phase == WallpaperAutoRenderPhase.Disabled ? "后台监测已关闭" :
-        phase == WallpaperAutoRenderPhase.Paused ? "后台生成已暂停" : "后台监测中";
-      snapshot = _snapshot with { Phase = phase.Value, Stage = stage, Enabled = _options.Enabled, IsPaused = _paused };
+        phase == WallpaperAutoRenderPhase.Paused ? "后台生成已暂停" : phase == WallpaperAutoRenderPhase.MaintainingCache ? "正在维护缓存" :
+        phase == WallpaperAutoRenderPhase.WaitingConditions ? _performancePauseReason : "后台监测中";
+      snapshot = _snapshot with { Phase = phase.Value, Stage = stage!, Enabled = _options.Enabled, IsPaused = _paused,
+        PerformancePauseReason = _performancePauseReason };
       _snapshot = snapshot;
     }
     NotifyStatus(snapshot);
@@ -459,7 +584,7 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
     if (job is null || !Digest(job.Key) || job.SourcePath is null || job.SourcePath.Length > 4096 ||
         job.Key != HashText(LocalPath(job.SourcePath).ToUpperInvariant()) || job.Name is null || job.Name.Length > 256 || job.Name.Any(char.IsControl) ||
         job.Kind is not (WallpaperKind.Scene or WallpaperKind.Video) || !MaybeDigest(job.MetadataFingerprint) || !MaybeDigest(job.SourceFingerprint) ||
-        !MaybeDigest(job.AttemptKey) || !MaybeDigest(job.CompletedKey) || job.Observations is < 0 or > 2 || job.Failures is < 0 or > 20 ||
+        !MaybeDigest(job.AttemptKey) || !MaybeDigest(job.CompletedKey) || !MaybeDigest(job.SuppressedKey) || job.Observations is < 0 or > 2 || job.Failures is < 0 or > 20 ||
         job.Artifacts is null || job.Artifacts.Count > 4 || job.LastFailure?.Length > 1000 ||
         job.StableSinceUtc > _clock.UtcNow.AddMinutes(5) || job.NextAttemptUtc > _clock.UtcNow.AddDays(2))
       throw new InvalidDataException("后台任务记录字段无效。");
@@ -481,6 +606,7 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
     public bool Downloading { get; set; }
     public string AttemptKey { get; set; } = "";
     public string CompletedKey { get; set; } = "";
+    public string SuppressedKey { get; set; } = "";
     public List<WallpaperAutoRenderArtifact> Artifacts { get; set; } = new();
     public int Failures { get; set; }
     public DateTimeOffset NextAttemptUtc { get; set; }

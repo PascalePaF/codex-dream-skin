@@ -19,6 +19,7 @@ internal static class Program
   {
     if (NativeWallpaperHost.TryRunGuard(args, out var guardExitCode)) return guardExitCode;
     if (ManagerA8BorderSelfTest.TryRunWorker(args, out var borderWorkerExitCode)) return borderWorkerExitCode;
+    if (ManagerA12PresentationSelfTest.TryRunNativeWorker(args, out var opacityWorkerExitCode)) return opacityWorkerExitCode;
     // An upgrade helper only requests a normal exit from this same installed
     // manager. It must never enter the single-instance UI/runtime startup path.
     if (args.Length > 0 && args[0] == "--request-exit")
@@ -37,12 +38,13 @@ internal static class Program
     var recycleSmoke = args.Length == 2 && args[0] == "--recycle-project-smoke";
     var previewSmoke = args.Length == 2 && args[0] == "--official-preview-smoke";
     var borderSmoke = args.Length == 2 && args[0] == "--native-border-smoke";
+    var opacitySmoke = args.Length == 2 && args[0] == "--a12-native-opacity-self-test";
     var captureSmoke = args.Length == 2 && args[0] == "--a9-capture-self-test";
     var renderSmoke = args.Length is 3 or 4 && args[0] == "--a9-render-scene";
     var videoSmoke = args.Length is 4 or 5 && args[0] == "--a9-render-video";
     var codecSmoke = args.Length == 2 && args[0] == "--a9-video-codec-self-test";
     using var mutex = new Mutex(true, MutexName, out var createdNew);
-    if (!createdNew && !selfTest && !nativeSmoke && !recycleSmoke && !previewSmoke && !borderSmoke && !captureSmoke && !renderSmoke && !videoSmoke && !codecSmoke)
+    if (!createdNew && !selfTest && !nativeSmoke && !recycleSmoke && !previewSmoke && !borderSmoke && !captureSmoke && !renderSmoke && !videoSmoke && !codecSmoke && !opacitySmoke)
     {
       for (var attempt = 0; attempt < 20; attempt++)
       {
@@ -78,6 +80,7 @@ internal static class Program
       }
       if (previewSmoke) return ManagerA7PreviewSelfTest.RunNativeProbe(args[1]);
       if (borderSmoke) return ManagerA8BorderSelfTest.RunNative(args[1]);
+      if (opacitySmoke) return ManagerA12PresentationSelfTest.RunNative(args[1]);
       if (captureSmoke) return ManagerA9CaptureSelfTest.RunNative(args[1]);
       if (codecSmoke)
       {
@@ -119,8 +122,9 @@ internal static class Program
       var settings = new SettingsStore();
       var service = new DreamSkinService(runtime);
       var minimized = args.Contains("--minimized", StringComparer.OrdinalIgnoreCase);
-      using var model = new ManagerViewModel(service, settings, enableAutoRender: true);
+      using var model = new ManagerViewModel(service, settings, enableAutoRender: true, enableImportQueue: true);
       var window = new ManagerWindow(model, minimized);
+      window.StartAutomaticUpdates();
       window.Closed += (_, _) => mainWindowClosed = true;
       using var control = ManagerShutdownIpc.Start(
         () => window.Dispatcher.BeginInvoke(new Action(window.RequestExit)), error => AppendErrorLog(error));
@@ -139,7 +143,7 @@ internal static class Program
     {
       var logPath = AppendErrorLog(exception);
 
-      if (selfTest || nativeSmoke || recycleSmoke || previewSmoke || borderSmoke || captureSmoke || renderSmoke || videoSmoke || codecSmoke) return 1;
+      if (selfTest || nativeSmoke || recycleSmoke || previewSmoke || borderSmoke || captureSmoke || renderSmoke || videoSmoke || codecSmoke || opacitySmoke) return 1;
       // WPF can throw this framework null-reference after a window has already
       // closed during tablet teardown. Preserve it in the log and return a
       // failure exit code; do not resurrect a blocking dialog during shutdown.
@@ -373,6 +377,13 @@ internal static class SelfTest
       ManagerA11StateSelfTest.Run(runtime);
       ManagerA11ControlsSelfTest.Run(runtime);
       ManagerA11ThemeSelfTest.Run();
+      ManagerA12PresentationSelfTest.Run();
+      ManagerA12LibrarySelfTest.Run(runtime);
+      ManagerA12UpdateSelfTest.Run(runtime);
+      ManagerA12ImportSelfTest.Run(runtime);
+      ManagerA12BackendSelfTest.Run();
+      ManagerA12CacheServiceSelfTest.Run(runtime);
+      ManagerA12LifecycleSelfTest.Run(runtime);
       ManagerA8ChromeSelfTest.Run();
       ManagerA8BorderSelfTest.Run();
       ManagerA8UiSelfTest.Run(runtime);

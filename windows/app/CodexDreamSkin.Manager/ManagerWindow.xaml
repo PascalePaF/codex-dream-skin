@@ -138,14 +138,14 @@
                   Background="{DynamicResource CanvasBrush}" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
                   ShowsPreview="False" DragCompleted="OnPaneDragCompleted" />
 
-    <Grid x:Name="LibraryPage" Grid.Row="1" Grid.Column="2" Margin="20,24,14,18" AllowDrop="True"
+    <Grid x:Name="LibraryPage" Grid.Row="1" Grid.Column="2" Margin="20,24,14,18" AllowDrop="True" IsEnabled="{Binding CanEditLibrary}"
           DragEnter="OnLibraryDragOver" DragOver="OnLibraryDragOver" DragLeave="OnLibraryDragLeave" Drop="OnLibraryDrop">
       <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
       <Grid x:Name="LibraryToolbar" Margin="0,0,0,20">
-        <Grid.RowDefinitions><RowDefinition Height="42" /><RowDefinition Height="45" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="42" /><RowDefinition Height="45" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
         <Grid>
           <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
-          <Button x:Name="ImportButton" Content="添加本地壁纸" Style="{StaticResource LocalImportButton}" Margin="0,0,5,0" Click="OnAddLocalFiles" />
+          <Button x:Name="ImportButton" Content="添加本地壁纸" Style="{StaticResource LocalImportButton}" Margin="0,0,5,0" Click="OnAddLocalFiles" IsEnabled="{Binding CanEditLibrary}" />
           <Button x:Name="WallpaperEngineButton" Grid.Column="1" Content="Wallpaper Engine" Style="{StaticResource WorkshopImportButton}" Margin="5,0,0,0" Click="OnImportWallpaperEngine" />
         </Grid>
         <Grid Grid.Row="1" Margin="0,10,0,0">
@@ -163,7 +163,22 @@
           <Button x:Name="ClearSearchButton" Content="×" Width="30" Padding="0" HorizontalAlignment="Right" Margin="0,3,4,3"
                   FontSize="18" Style="{StaticResource QuietButton}" ToolTip="清空搜索" AutomationProperties.Name="清空搜索" Click="OnClearSearch" Visibility="Collapsed" />
         </Grid>
-        <Grid Grid.Row="2" Margin="1,8,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition /></Grid.ColumnDefinitions>
+        <WrapPanel Grid.Row="2" Margin="0,10,0,0">
+          <ComboBox x:Name="KindFilterSelector" Width="112" Margin="0,0,8,6" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedValue="{Binding KindFilter}" AutomationProperties.Name="壁纸类型" />
+          <ComboBox x:Name="OriginFilterSelector" Width="130" Margin="0,0,8,6" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedValue="{Binding OriginFilter}" AutomationProperties.Name="壁纸来源" />
+          <ComboBox x:Name="LibrarySortSelector" Width="114" Margin="0,0,8,6" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedValue="{Binding SortOrder}" AutomationProperties.Name="壁纸排序" />
+          <CheckBox Content="仅收藏" IsChecked="{Binding FavoritesOnly}" VerticalAlignment="Center" Margin="0,0,12,6" />
+          <CheckBox x:Name="BatchModeCheckBox" Content="批量" IsChecked="{Binding IsBatchMode}" VerticalAlignment="Center" Margin="0,0,0,6" />
+        </WrapPanel>
+        <WrapPanel x:Name="LibraryBatchToolbar" Grid.Row="3" Margin="0,4,0,4" Visibility="{Binding IsBatchMode, Converter={StaticResource BoolVisibility}}">
+          <TextBlock Text="{Binding BatchSelectionLabel}" VerticalAlignment="Center" Margin="0,0,12,6" />
+          <Button Content="全选当前结果" Click="OnBatchSelectAll" Margin="0,0,6,6" Padding="8,5" />
+          <Button Content="取消所选" Click="OnBatchClear" Margin="0,0,6,6" Padding="8,5" />
+          <Button x:Name="BatchAddGroupButton" Content="加入分组" Click="OnBatchAddGroup" IsEnabled="{Binding HasBatchSelection}" Margin="0,0,6,6" Padding="8,5" />
+          <Button Content="移出当前分组" Click="OnBatchRemoveGroup" IsEnabled="{Binding BatchCanRemoveFromGroup}" Margin="0,0,6,6" Padding="8,5" />
+          <Button Content="移除所选" Click="OnBatchRemoveLibrary" IsEnabled="{Binding HasBatchSelection}" Style="{StaticResource DangerButton}" Margin="0,0,0,6" Padding="8,5" />
+        </WrapPanel>
+        <Grid Grid.Row="4" Margin="1,8,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition /></Grid.ColumnDefinitions>
           <TextBlock Text="{Binding LibraryCountText}" FontSize="12" Foreground="{DynamicResource MutedBrush}" />
           <Button x:Name="GenerationSummaryButton" Grid.Column="1" Style="{StaticResource QuietButton}" Padding="6,4" Margin="8,0,0,0"
                   HorizontalContentAlignment="Stretch" ToolTip="{Binding GenerationStatusText}" Click="OnGenerationSettings">
@@ -173,7 +188,7 @@
         </Grid>
       </Grid>
       <ListBox x:Name="WallpaperItems" Grid.Row="1" ItemsSource="{Binding Wallpapers}" SelectedItem="{Binding SelectedWallpaper, Mode=TwoWay}"
-               ScrollViewer.CanContentScroll="False" VirtualizingPanel.IsVirtualizing="False" ContextMenuOpening="OnWallpaperContextMenuOpening">
+               ScrollViewer.CanContentScroll="False" VirtualizingPanel.IsVirtualizing="False" ContextMenuOpening="OnWallpaperContextMenuOpening" PreviewMouseLeftButtonDown="OnWallpaperBatchPointer">
         <ListBox.ContextMenu><ContextMenu><MenuItem Header="选择并预览" /></ContextMenu></ListBox.ContextMenu>
         <ListBox.ItemsPanel><ItemsPanelTemplate>
           <local:ResponsiveWallpaperPanel DesiredItemWidth="{Binding DataContext.CardWidth, RelativeSource={RelativeSource AncestorType=ListBox}}" Gap="14" />
@@ -184,11 +199,15 @@
         </Style></ListBox.ItemContainerStyle>
         <ListBox.ItemTemplate><DataTemplate>
           <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="8" ClipToBounds="True">
-            <StackPanel>
+            <Grid><StackPanel>
               <local:WallpaperAspectFrame><Border Background="{DynamicResource PreviewCanvasBrush}"><Image Source="{Binding Thumbnail}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" /></Border></local:WallpaperAspectFrame>
               <TextBlock Text="{Binding Name}" FontWeight="SemiBold" Margin="12,11,12,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}" />
               <TextBlock Text="{Binding Detail}" ToolTip="{Binding Detail}" Foreground="{DynamicResource MutedBrush}" FontSize="11" Margin="12,6,12,12" TextTrimming="CharacterEllipsis" />
             </StackPanel>
+            <CheckBox x:Name="WallpaperBatchCheckBox" IsChecked="{Binding IsMarked, Mode=OneWay}" Click="OnWallpaperMarked"
+                      Visibility="{Binding DataContext.IsBatchMode, RelativeSource={RelativeSource AncestorType=ListBox}, Converter={StaticResource BoolVisibility}}"
+                      HorizontalAlignment="Left" VerticalAlignment="Top" Margin="9" Padding="4" Background="{DynamicResource SurfaceBrush}" />
+            </Grid>
           </Border>
         </DataTemplate></ListBox.ItemTemplate>
       </ListBox>
@@ -269,12 +288,21 @@
                                  IsDoubleClickRequired="False" HorizontalAlignment="Right" MinWidth="48" Height="28" FontSize="16"
                                  TextCommitted="OnRevealCommitted" />
           </Grid>
-          <local:WpfFocusSlider x:Name="RevealSlider" Minimum="0" Maximum="60" SmallChange="1" LargeChange="5" TickPlacement="BottomRight" TickFrequency="1"
+          <local:WpfFocusSlider x:Name="RevealSlider" Minimum="0" Maximum="100" SmallChange="1" LargeChange="5" TickPlacement="BottomRight" TickFrequency="1"
                                 Style="{StaticResource {x:Type Slider}}"
                                 Value="{Binding RevealPercent, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+          <TextBlock Text="{Binding RevealWarning}" TextWrapping="Wrap" FontSize="12" Margin="0,10,0,0" Foreground="{DynamicResource ErrorBrush}">
+            <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}"><Style.Triggers>
+              <DataTrigger Binding="{Binding RevealWarning}" Value=""><Setter Property="Visibility" Value="Collapsed" /></DataTrigger>
+            </Style.Triggers></Style></TextBlock.Style>
+          </TextBlock>
           <TextBlock Text="壁纸适配" Foreground="{DynamicResource MutedBrush}" Margin="0,22,0,10" />
           <ComboBox x:Name="FitSelector" DisplayMemberPath="Label" SelectedValuePath="Value"
                     SelectedValue="{Binding FitMode, Mode=TwoWay}" />
+          <TextBlock Text="显示优化" Foreground="{DynamicResource MutedBrush}" Margin="0,22,0,10" />
+          <ComboBox x:Name="DisplayModeSelector" DisplayMemberPath="Label" SelectedValuePath="Value"
+                    SelectedValue="{Binding DisplayMode, Mode=TwoWay}" />
+          <TextBlock Text="{Binding DisplayExplanation}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" FontSize="12" Margin="0,12,0,8" />
         </StackPanel>
       </ScrollViewer>
     </Border>
@@ -295,7 +323,7 @@
           </StackPanel>
         </Grid>
         <Grid Grid.Row="2" Margin="0,16,0,0">
-          <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+          <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
           <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
           <StackPanel Grid.ColumnSpan="3" Margin="0,0,0,10">
             <Grid><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="65" /></Grid.ColumnDefinitions>
@@ -303,8 +331,13 @@
               <local:InlineEditText x:Name="ExpandedRevealEditor" Grid.Column="1" Text="{Binding RevealPercent, Mode=OneWay}" Suffix="%" Height="26"
                                    IsDoubleClickRequired="False" HorizontalAlignment="Right" TextCommitted="OnRevealCommitted" />
             </Grid>
-            <local:WpfFocusSlider x:Name="ExpandedRevealSlider" Minimum="0" Maximum="60" SmallChange="1" LargeChange="5" TickPlacement="BottomRight" TickFrequency="1"
+            <local:WpfFocusSlider x:Name="ExpandedRevealSlider" Minimum="0" Maximum="100" SmallChange="1" LargeChange="5" TickPlacement="BottomRight" TickFrequency="1"
                                  Style="{StaticResource {x:Type Slider}}" Value="{Binding RevealPercent, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+            <TextBlock Text="{Binding RevealWarning}" TextWrapping="Wrap" FontSize="12" Margin="0,8,0,0" Foreground="{DynamicResource ErrorBrush}">
+              <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}"><Style.Triggers>
+                <DataTrigger Binding="{Binding RevealWarning}" Value=""><Setter Property="Visibility" Value="Collapsed" /></DataTrigger>
+              </Style.Triggers></Style></TextBlock.Style>
+            </TextBlock>
           </StackPanel>
           <ComboBox x:Name="ExpandedFitSelector" Grid.Row="1" Grid.Column="0" DisplayMemberPath="Label" SelectedValuePath="Value" VerticalAlignment="Center"
                     MinWidth="130" MaxWidth="220" HorizontalAlignment="Left"
@@ -312,6 +345,11 @@
           <Button x:Name="ExpandedPauseButton" Grid.Row="1" Grid.Column="1" Content="暂停 / 恢复" Click="OnTogglePause" IsEnabled="{Binding CanPause}" Margin="12,0,0,0" VerticalAlignment="Center" />
           <Button x:Name="ExpandedApplyButton" Grid.Row="1" Grid.Column="2" Content="应用" Style="{StaticResource PrimaryButton}" Click="OnApply" IsEnabled="{Binding CanApply}"
                   MinWidth="88" Margin="10,0,0,0" VerticalAlignment="Center" />
+          <StackPanel Grid.Row="2" Grid.ColumnSpan="3" Margin="0,12,0,0">
+            <ComboBox x:Name="ExpandedDisplayModeSelector" DisplayMemberPath="Label" SelectedValuePath="Value" MaxWidth="250" HorizontalAlignment="Left"
+                      SelectedValue="{Binding DisplayMode, Mode=TwoWay}" />
+            <TextBlock Text="{Binding DisplayExplanation}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" FontSize="12" Margin="0,8,0,0" />
+          </StackPanel>
         </Grid>
         <ContentControl x:Name="ExpandedProgressHost" Grid.Row="3" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
       </Grid>
@@ -366,11 +404,55 @@
               </WrapPanel>
             </StackPanel>
           </Border>
+          <TextBlock Text="性能控制" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
+          <Border x:Name="PerformanceSection" Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="20">
+            <StackPanel>
+              <TextBlock Text="控制后台自动生成的时机；单张壁纸的播放暂停仍在高级选项中设置。" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,0,0,18" />
+              <CheckBox Content="仅接通电源时自动生成" IsChecked="{Binding GenerateOnlyOnAcPower, Mode=TwoWay}" />
+              <CheckBox Content="有全屏程序时暂停自动生成" IsChecked="{Binding PauseGenerationWhenFullscreen, Mode=TwoWay}" Margin="0,16,0,0" />
+              <CheckBox Content="仅在电脑空闲时自动生成" IsChecked="{Binding GenerateOnlyWhenIdle, Mode=TwoWay}" Margin="0,16,0,0" />
+              <local:DraftNumberSlider x:Name="GenerationIdleEditor" Label="空闲等待" Minimum="15" Maximum="3600" Step="15" DecimalPlaces="0" Suffix=" 秒"
+                  Value="{Binding GenerationIdleSeconds, Mode=TwoWay}" IsEnabled="{Binding GenerateOnlyWhenIdle}" Margin="0,20,0,0" MaxWidth="360" HorizontalAlignment="Left" Width="320" ValidationFailed="OnAdvancedValidationFailed" />
+            </StackPanel>
+          </Border>
+          <TextBlock Text="缓存管理" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
+          <Border x:Name="CacheSection" Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="20">
+            <StackPanel>
+              <TextBlock Text="{Binding CacheSummary}" TextWrapping="Wrap" />
+              <TextBlock Text="{Binding CacheDirectory}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,10,0,0" />
+              <local:DraftNumberSlider x:Name="CacheLimitEditor" Label="自动生成缓存上限" Minimum="1" Maximum="1024" Step="1" DecimalPlaces="0" Suffix=" GiB"
+                  Value="{Binding CacheLimitGiB, Mode=TwoWay}" Margin="0,20,0,0" MaxWidth="360" HorizontalAlignment="Left" Width="320" ValidationFailed="OnAdvancedValidationFailed" />
+              <TextBlock Text="保留壁纸库和当前使用的文件。清理的闲置项目将暂缓自动生成，可随时恢复；源壁纸不受影响。" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,12,0,0" />
+              <WrapPanel Margin="0,18,0,0">
+                <Button Content="刷新占用" Click="OnRefreshCache" IsEnabled="{Binding CanManageCache}" Margin="0,0,10,8" />
+                <Button Content="清理闲置缓存" Click="OnCleanCache" IsEnabled="{Binding CanManageCache}" Margin="0,0,10,8" />
+                <Button Content="打开缓存目录" Click="OnOpenGeneratedFolder" Margin="0,0,10,8" />
+                <Button Content="重新生成已清理项目" Click="OnResumeCleaned" IsEnabled="{Binding CanManageCache}" Margin="0,0,0,8" />
+              </WrapPanel>
+              <TextBlock Text="{Binding CacheResult}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,8,0,0" />
+            </StackPanel>
+          </Border>
+          <TextBlock Text="软件更新" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
+          <Border x:Name="UpdateSection" Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="20">
+            <StackPanel>
+              <TextBlock Text="{Binding Version}" FontWeight="SemiBold" />
+              <CheckBox Content="自动检查 GitHub 正式版本" IsChecked="{Binding AutoCheckUpdates, Mode=TwoWay}" Margin="0,18,0,0" />
+              <CheckBox Content="自动下载，空闲时安装并重启本软件" IsChecked="{Binding AutoDownloadUpdates, Mode=TwoWay}" Margin="0,16,0,0" />
+              <TextBlock Text="更新前会保存参数并校验安装包，只重启壁纸软件。导入和操作进行中会等待。" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,14,0,0" />
+              <TextBlock x:Name="UpdateStatusLabel" Text="{Binding UpdateStatusText}" TextWrapping="Wrap" Margin="0,18,0,0" />
+              <ProgressBar Height="5" Minimum="0" Maximum="100" Value="{Binding UpdateProgress, Mode=OneWay}" Margin="0,12,0,0" />
+              <WrapPanel Margin="0,18,0,0">
+                <Button Content="检查更新" Click="OnCheckUpdates" Margin="0,0,10,8" />
+                <Button Content="下载并安装" Click="OnInstallUpdate" IsEnabled="{Binding UpdateCanInstall}" Margin="0,0,10,8" />
+                <Button Content="一小时后再更新" Click="OnDeferUpdate" Margin="0,0,0,8" />
+              </WrapPanel>
+            </StackPanel>
+          </Border>
           <TextBlock Text="壁纸库" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
           <Border Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="20">
             <StackPanel>
               <TextBlock Text="{Binding LibraryPath}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,15" />
-              <WrapPanel><Button Content="更换目录" Click="OnChooseLibrary" Margin="0,0,10,0" /><Button Content="打开目录" Click="OnOpenLibrary" /></WrapPanel>
+              <WrapPanel><Button Content="更换目录" Click="OnChooseLibrary" IsEnabled="{Binding CanEditLibrary}" Margin="0,0,10,0" /><Button Content="打开目录" Click="OnOpenLibrary" /></WrapPanel>
               <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,20,0,0" Padding="0,18,0,0">
                 <Grid><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="170" /></Grid.ColumnDefinitions>
                   <TextBlock Text="缩略图大小" /><ComboBox x:Name="CardSizeSelector" Grid.Column="1" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedValue="{Binding CardWidth, Mode=TwoWay}" />

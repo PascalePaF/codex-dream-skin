@@ -50,19 +50,19 @@ internal static class ManagerA7UiSelfTest
   private static void Sliders(Fixture fixture, List<string> report)
   {
     var slider = Named<WpfFocusSlider>(fixture.View, "RevealSlider");
-    Require(slider.Minimum == 0 && slider.Maximum == 60 && slider.TickFrequency == 1 && slider.IsMoveToPointEnabled && slider.IsSnapToTickEnabled,
+    Require(slider.Minimum == 0 && slider.Maximum == 100 && slider.TickFrequency == 1 && slider.IsMoveToPointEnabled && slider.IsSnapToTickEnabled,
       "Reveal slider lost its integer tick/click contract.");
     slider.ApplyTemplate();
     var track = (Controls.Primitives.Track)slider.Template.FindName("PART_Track", slider);
     var usable = track.ActualWidth - track.Thumb.ActualWidth;
     Require(usable > 20, "The fixture did not arrange the real slider track.");
-    foreach (var node in new[] { 0, 1, 7, 23, 30, 45, 59, 60 })
+    foreach (var node in new[] { 0, 1, 7, 23, 30, 45, 59, 60, 99, 100 })
     {
-      var point = new Wpf.Point(track.Thumb.ActualWidth / 2 + usable * node / 60, track.ActualHeight / 2);
+      var point = new Wpf.Point(track.Thumb.ActualWidth / 2 + usable * node / 100, track.ActualHeight / 2);
       Require(slider.ValueForTrackPoint(point) == node, $"Track point did not select integer node {node}.");
     }
     Require(slider.ValueForTrackPoint(new Wpf.Point(-100, 0)) == 0 &&
-      slider.ValueForTrackPoint(new Wpf.Point(track.ActualWidth + 100, 0)) == 60, "Track edge values were not clamped.");
+      slider.ValueForTrackPoint(new Wpf.Point(track.ActualWidth + 100, 0)) == 100, "Track edge values were not clamped.");
     fixture.Model.RevealPercent = 29; Drain();
     Controls.Slider.IncreaseSmall.Execute(null, slider);
     Require(fixture.Model.RevealPercent == 30, "Keyboard small increase was not an integer tick.");
@@ -73,12 +73,12 @@ internal static class ManagerA7UiSelfTest
       { RoutedEvent = System.Windows.Input.Mouse.MouseWheelEvent });
     Require(slider.Value == before, "An unfocused slider consumed the scroll wheel.");
     var editor = Named<InlineEditText>(fixture.View, "RevealEditor");
-    editor.BeginEdit(); editor.Editor.Text = "60";
-    Require(editor.CommitEdit() && fixture.Model.RevealPercent == 60, "The reveal editor rejected the supported upper bound.");
-    editor.BeginEdit(); editor.Editor.Text = "60.1";
-    Require(!editor.CommitEdit() && fixture.Model.RevealPercent == 60, "A fractional reveal value was silently accepted.");
+    editor.BeginEdit(); editor.Editor.Text = "100";
+    Require(editor.CommitEdit() && fixture.Model.RevealPercent == 100, "The reveal editor rejected the supported upper bound.");
+    editor.BeginEdit(); editor.Editor.Text = "100.1";
+    Require(!editor.CommitEdit() && fixture.Model.RevealPercent == 100, "A fractional reveal value was silently accepted.");
     editor.CancelEdit(); fixture.Model.ClearMessage();
-    report.Add("PASS real track-to-integer-node mapping, 0/60 bounds, keyboard commands, unfocused wheel and numeric validation");
+    report.Add("PASS real track-to-integer-node mapping, 0/100 bounds, keyboard commands, unfocused wheel and numeric validation");
   }
 
   private static void AdvancedDraft(Fixture fixture, List<string> report)

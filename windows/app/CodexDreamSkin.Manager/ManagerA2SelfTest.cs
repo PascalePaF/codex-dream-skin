@@ -408,7 +408,7 @@ internal static class ManagerA2SelfTest
 
     calls.Clear();
     var revealUpdates = host.RevealUpdates;
-    foreach (var percent in new[] { 0, 45, 60, 27 })
+    foreach (var percent in new[] { 0, 45, 60, 100, 27 })
     {
       await service.SetRevealAsync(percent);
       Require(host.RevealPercent == percent && service.GetStatus().RevealPercent == percent,
@@ -417,12 +417,12 @@ internal static class ManagerA2SelfTest
       Require(json.RootElement.GetProperty("schemaVersion").GetInt32() == 1 &&
         json.RootElement.GetProperty("revealPercent").GetInt32() == percent, "Reveal preference was not persisted.");
     }
-    Require(host.RevealUpdates == revealUpdates + 4 && calls.Count == 0,
+    Require(host.RevealUpdates == revealUpdates + 5 && calls.Count == 0,
       "Opacity changes ran a client command or failed to update the host.");
     var preferencesPath = Path.Combine(nativeRoot, "preferences.json");
     var preferences = File.ReadAllBytes(preferencesPath);
     revealUpdates = host.RevealUpdates;
-    foreach (var percent in new[] { -1, 61 })
+    foreach (var percent in new[] { -1, 101 })
       await ThrowsAsync<ArgumentOutOfRangeException>(() => service.SetRevealAsync(percent));
     Require(host.RevealUpdates == revealUpdates && File.ReadAllBytes(preferencesPath).SequenceEqual(preferences),
       "An out-of-range reveal value changed the host or preferences.");
@@ -452,7 +452,7 @@ internal static class ManagerA2SelfTest
 
     foreach (var invalidPreference in new[]
     {
-      "{\"schemaVersion\":1,\"revealPercent\":61}",
+      "{\"schemaVersion\":1,\"revealPercent\":101}",
       "{\"schemaVersion\":1,\"revealPercent\":-1}",
       "{\"schemaVersion\":2,\"revealPercent\":10}",
       "{\"schemaVersion\":1,\"revealPercent\":\"invalid\"}",
@@ -616,7 +616,7 @@ internal static class ManagerA2SelfTest
 
     public void SetReveal(int percent)
     {
-      if (percent is < 0 or > 60) throw new ArgumentOutOfRangeException(nameof(percent));
+      if (percent is < 0 or > 100) throw new ArgumentOutOfRangeException(nameof(percent));
       RevealUpdates++;
       if (FailReveal) throw new IOException("fixture native reveal failure");
       RevealPercent = percent;

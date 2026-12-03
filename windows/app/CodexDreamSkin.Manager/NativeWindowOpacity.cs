@@ -183,7 +183,8 @@ internal sealed class NativeOpacityLease : IDisposable
   public void SetAlpha(byte alpha)
   {
     ObjectDisposedException.ThrowIf(_disposed, this);
-    if (alpha < NativeWallpaperHost.AlphaForReveal(60)) throw new ArgumentOutOfRangeException(nameof(alpha));
+    // The complete byte range is intentional. 100% reveal is real alpha 0,
+    // including Windows' documented mouse hit-test transparency at zero.
     if (!_snapshot.Target.IsAlive()) throw new InvalidOperationException("客户端窗口已经关闭。");
     if (_applied && !IsManaged)
       throw new InvalidOperationException("客户端透明设置已被其他操作改变，请重新选择壁纸。");
@@ -328,8 +329,7 @@ internal sealed class NativeOpacityLease : IDisposable
           snapshot.Target.ProcessId <= 0 || snapshot.Target.WindowHandle == 0 ||
           (snapshot.DiagnosticWindow ? !NativeDwmBorder.IsDiagnosticTarget(snapshot.Target) :
             !NativeWallpaperTarget.IsOfficialPath(snapshot.Target.Executable)) ||
-          snapshot.OriginalFlags is < 1 or > 3 || snapshot.OriginalKey > 0x00ffffff ||
-          snapshot.ExpectedAlpha < NativeWallpaperHost.AlphaForReveal(60)) return true;
+          snapshot.OriginalFlags is < 1 or > 3 || snapshot.OriginalKey > 0x00ffffff) return true;
       using var parent = Process.GetProcessById(snapshot.ParentProcessId);
       if (parent.HasExited || parent.StartTime.ToUniversalTime().Ticks != snapshot.ParentStartedUtcTicks ||
           !string.Equals(parent.MainModule?.FileName, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase) ||
@@ -379,7 +379,7 @@ internal sealed class NativeOpacityLease : IDisposable
             continue;
           }
           if (!command.StartsWith("ALPHA ", StringComparison.Ordinal) ||
-              !byte.TryParse(command.AsSpan(6), out var next) || next < NativeWallpaperHost.AlphaForReveal(60))
+              !byte.TryParse(command.AsSpan(6), out var next))
             break;
           previous = current;
           current = next;

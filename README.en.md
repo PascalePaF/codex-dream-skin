@@ -6,18 +6,23 @@ Image and video wallpapers for a normally launched official Codex desktop window
 
 [简体中文](README.md) · [Downloads](https://github.com/PascalePaF/codex-dream-skin/releases) · [Changes](CUSTOM_CHANGELOG.md) · [Issues](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). Current product version: **V1.0.0.A11**. It is an independent project, not an official OpenAI product, and does not take over how Codex starts. See [NOTICE](NOTICE.md) for attribution and branding, and [LICENSE](LICENSE) for the MIT software license.
+This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). Current product version: **V1.0.0.A12**. It is an independent project, not an official OpenAI product, and does not take over how Codex starts. See [NOTICE](NOTICE.md) for attribution and branding, and [LICENSE](LICENSE) for the MIT software license.
 
 ## Features
 
 - Minimal custom title bar, light/dark themes, consistent dialogs, installer and uninstaller, and a suit-inspired taskbar/tray icon.
 - Local images, videos and downloaded Wallpaper Engine projects, with groups, reordering, rename and search.
+- Filter by type, source and favorites; sort, mark ranges with Ctrl/Shift, assign groups and remove library references in batches.
 - Removing a library item preserves the other cards, decoded thumbnails, scroll position and unaffected preview.
+- Imports run in an appendable background queue. Minimize or close the import window while working; unfinished tasks survive normal exit.
 - Wallpaper Engine imports have uncropped previews, multiple selection and search. Scene projects are rendered at their original canvas size and saved as local PNGs, with progress, cancellation and individual failure reports.
 - Background monitoring prepares original-size images and 4K MP4s after downloaded files stabilize. Persistent output records prevent duplicate work; pause, image-only processing and 5/10/15/30-second clips are available.
 - Drop media files into the library; Ctrl+F searches, Esc leaves editing or expanded preview.
 - Resizable three-pane layout, uncropped thumbnails and five fitting modes.
-- 0–60% wallpaper reveal, integer snapping, inline numbers, keyboard and focused mouse-wheel adjustments.
+- 0–100% wallpaper reveal, integer snapping, inline numbers, keyboard and focused mouse-wheel adjustments.
+- Per-wallpaper display modes compensate dark/light official backgrounds or reduce visual interference for reading.
+- Cache inspection and unused-output cleanup, configurable generation budgets and AC/idle/fullscreen scheduling controls.
+- GitHub stable updates with verified downloads, idle installation and manager restart; manual checks and one-hour deferral.
 - Collapsible advanced groups for exposure, temperature, tint, highlights, shadows, whites, blacks, vibrance, brightness, contrast, saturation, hue and gamma, shared by image and video previews.
 - Minus/plus fine adjustment alongside sliders, direct input, keyboard and focused wheel control; scaling, position, playback speed, mute, and battery/fullscreen automatic pause remain available.
 - Independent settings for each wallpaper, with defaults for unconfigured items; fixed advanced undo/redo controls and Ctrl+Z / Ctrl+Y. One continuous drag counts as one step. Settings offers 1–100 history steps, with 20 by default.
@@ -34,7 +39,7 @@ Windows 10/11 x64 is required. The installer includes the runtime. Releases are 
 
 ## Limits and data
 
-This mode adjusts opacity for the **whole official window, including text and buttons**, rather than only the chat background. It binds one visible main window; disable always-on-top before applying. Expanded preview is read-only and requires a visible, non-minimized official window.
+This mode adjusts opacity for the **whole official window, including text and buttons**, rather than only the chat background. At 100% the official interface disappears and clicks pass through; Restore in the manager recovers it. Display modes mitigate darkening, washout and visual interference, but cannot retain all wallpaper colors and fully opaque text simultaneously. It binds one visible main window; disable always-on-top before applying. Expanded preview is read-only and requires a visible, non-minimized official window.
 
 Scene imports produce a **static PNG of the composed scene**, retaining its original canvas dimensions. While running, the manager monitors downloaded projects, including existing downloads on its first scan, and processes stable files one at a time into PNGs and **10-second, 30 fps 4K MP4s**. Settings can disable monitoring or videos, change clip duration and pause the queue. Completed work survives restarts; changes to sources or video parameters trigger regeneration. Original video files are preserved byte for byte.
 
@@ -42,7 +47,7 @@ Initial generation requires a locally installed official Wallpaper Engine and co
 
 Scene capture requires Windows 10 1903 or newer. PNGs are limited to 64 MiB, 16384 pixels per side and 50 million pixels overall. Unsupported sizes fail explicitly instead of being silently downscaled. Portable theme ZIPs retain their existing 10 MiB background-image limit.
 
-The manager does not modify official installation files, inject CSS or read/upload conversations. Settings and compatibility runtime live under %LOCALAPPDATA%\CodexDreamSkin. Source media stays in place; generated images/videos, queue records, saved scene themes and playback cache live in native-wallpaper-cache beside the program, on D with the default installation location. Background generation pauses at its 10 GiB cache budget without deleting existing output. 4K recording uses GPU and disk resources. Uninstall and ordinary library removal preserve these files. Windows-owned file pickers keep their native appearance.
+The manager does not modify official installation files, inject CSS or read/upload conversations. Settings and compatibility runtime live under %LOCALAPPDATA%\CodexDreamSkin. Source media stays in place; generated images/videos, queue records, saved scene themes and playback cache live in native-wallpaper-cache beside the program, on D with the default installation location. Automatic generation pauses at its configurable cache budget (10 GiB by default). Explicit unused-cache cleanup protects imported and active files; cleaned projects can remain deferred or be regenerated. Update downloads live under Updates in the installation directory. 4K recording uses GPU and disk resources. Uninstall and ordinary library removal preserve these files. Windows-owned file pickers keep their native appearance.
 
 ## Development
 

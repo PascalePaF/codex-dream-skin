@@ -17,6 +17,10 @@ internal sealed class DreamSkinService : IDisposable
   private readonly object _preparationLock = new();
   private readonly CancellationTokenSource _preparationLifetime = new();
   private readonly HashSet<Task> _preparations = new();
+  private readonly SemaphoreSlim _cacheGate = new(1, 1);
+  private readonly object _mediaProtectionLock = new();
+  private readonly HashSet<string> _loadingMediaPaths = new(StringComparer.OrdinalIgnoreCase);
+  private string[] _committedMediaPaths = Array.Empty<string>();
   private bool _preparationStopped;
   private bool _disposed;
   private readonly Dictionary<long, WallpaperRenderedScene> _renderedHistory = new();
@@ -55,8 +59,8 @@ internal sealed class DreamSkinService : IDisposable
     else if (request.Item.Kind == WallpaperKind.Video)
     {
       progress.Report(new(10, "正在保留完整原始视频…"));
-      artifacts.Add(await WallpaperOriginalVideoStore.PreserveAsync(request.Item,
-        Path.Combine(_nativeDataRoot, "source-videos"), token));
+      artifacts.Add(await TrackPreparation(cancellation => WallpaperOriginalVideoStore.PreserveAsync(request.Item,
+        Path.Combine(_nativeDataRoot, "source-videos"), cancellation), token));
     }
     else throw new InvalidDataException("此项目暂不支持自动生成。");
     progress.Report(new(100, "本地成品已保存"));
@@ -64,11 +68,11 @@ internal sealed class DreamSkinService : IDisposable
   }
 
   internal Task<WallpaperRenderedScene?> ReadGeneratedImageAsync(string scenePath, CancellationToken token) =>
-    _readGeneratedImage(scenePath, token);
+    TrackPreparation(cancellation => _readGeneratedImage(scenePath, cancellation), token);
 
   internal Task<string?> ReadGeneratedVideoPathAsync(string scenePath, int seconds, CancellationToken token) =>
-    Task.Run(() => { token.ThrowIfCancellationRequested(); return _sceneRenderer.TryReadCachedVideo(scenePath, seconds,
-      requireCurrentSource: File.Exists(scenePath))?.Path; }, token);
+    TrackPreparation(cancellation => Task.Run(() => { cancellation.ThrowIfCancellationRequested(); return _sceneRenderer.TryReadCachedVideo(scenePath, seconds,
+      requireCurrentSource: File.Exists(scenePath))?.Path; }, cancellation), token);
 
   private Task<WallpaperRenderedScene> RenderSceneAsync(string path, CancellationToken token,
     IProgress<string>? progress = null, string? fingerprint = null) =>
@@ -81,11 +85,66 @@ internal sealed class DreamSkinService : IDisposable
       if (_preparationStopped) return Task.FromCanceled<T>(new CancellationToken(true));
       var linked = CancellationTokenSource.CreateLinkedTokenSource(token, _preparationLifetime.Token);
       Task<T> operation;
-      try { operation = start(linked.Token); }
+      try { operation = RunWithCacheGateAsync(start, linked.Token); }
       catch { linked.Dispose(); throw; }
       _preparations.Add(operation);
       return ObservePreparationAsync(operation, linked);
     }
+  }
+  private async Task<T> RunWithCacheGateAsync<T>(Func<CancellationToken, Task<T>> start, CancellationToken token)
+  {
+    await _cacheGate.WaitAsync(token).ConfigureAwait(false);
+    try { token.ThrowIfCancellationRequested(); return await start(token).ConfigureAwait(false); }
+    finally { _cacheGate.Release(); }
+  }
+
+  internal Task<WallpaperCacheSnapshot> InspectCacheAsync(IReadOnlyCollection<string> protectedPaths,
+    CancellationToken token = default)
+  {
+    ArgumentNullException.ThrowIfNull(protectedPaths);
+    var externalProtection = protectedPaths.ToArray();
+    return TrackPreparation(cancellation => Task.Run(() =>
+      new WallpaperCacheMaintenance(_nativeDataRoot).Inspect(AddSavedProtection(CacheProtection(externalProtection), cancellation), cancellation).Snapshot, cancellation), token);
+  }
+
+  internal async Task<WallpaperCacheCleanupResult> CleanCacheAsync(IReadOnlyCollection<string> protectedPaths,
+    WallpaperAutoRenderMonitor? monitor, CancellationToken token = default)
+  {
+    // First drain the monitor, then enter the service gate. The reverse order
+    // could deadlock against a monitor job waiting for this same gate.
+    await using var maintenance = monitor is null ? null : await monitor.PauseForMaintenanceAsync(token);
+    ArgumentNullException.ThrowIfNull(protectedPaths);
+    var externalProtection = protectedPaths.ToArray();
+    return await TrackPreparation(cancellation => Task.Run(() =>
+    {
+      var cache = new WallpaperCacheMaintenance(_nativeDataRoot);
+      var plan = cache.Inspect(AddSavedProtection(CacheProtection(externalProtection), cancellation), cancellation);
+      cancellation.ThrowIfCancellationRequested();
+      maintenance?.SuppressBeforeDeletion(plan.Entries.Where(entry => entry.Reclaimable).Select(entry => entry.Path).ToArray(), plan.SourcePaths);
+      return cache.Delete(plan, cancellation);
+    }, cancellation), token);
+  }
+
+  private string[] AddSavedProtection(string[] paths, CancellationToken token)
+  {
+    var saved = new List<string>(paths);
+    foreach (var theme in _sceneThemes.List())
+    {
+      token.ThrowIfCancellationRequested();
+      saved.Add(_sceneThemes.Read(theme.Id, token).Scene.Path);
+    }
+    return saved.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+  }
+
+  private string[] CacheProtection(IReadOnlyCollection<string> paths)
+  {
+    ArgumentNullException.ThrowIfNull(paths);
+    // Read only after acquiring the cache gate. Native loading holds a pin,
+    // rather than the gate, so unrelated cache reads can continue. Registering
+    // a new pin also takes the gate and cannot race a cleanup plan.
+    lock (_mediaProtectionLock)
+      return paths.Concat(_committedMediaPaths).Concat(_loadingMediaPaths)
+        .Where(path => !string.IsNullOrWhiteSpace(path)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
   }
   private async Task<T> ObservePreparationAsync<T>(Task<T> operation, CancellationTokenSource linked)
   {
@@ -233,29 +292,45 @@ internal sealed class DreamSkinService : IDisposable
     var pause = await RunManagerCommandAsync(new[] { "-Action", "Pause" }, cancellationToken);
     pause.ThrowIfFailed("停用旧壁纸层");
     ReportApplyProgress(65, "正在加载画面…");
-    await _wallpaperHost.ApplyAsync(mediaPath, theme.Kind, clients, cancellationToken, presentation);
-    ReportApplyProgress(94, "正在完成应用…");
-    _appliedTheme = theme;
-    _appliedMediaPath = mediaPath;
-    _appliedHistory[_wallpaperHost.ActiveGeneration] = (theme, mediaPath);
-    _storeGeneration = _wallpaperHost.ActiveGeneration;
-    if (rendered is not null) _renderedHistory[_wallpaperHost.ActiveGeneration] = rendered;
-    foreach (var generation in _appliedHistory.Keys.Where(key => key != _wallpaperHost.ActiveGeneration &&
-      key != _wallpaperHost.FallbackGeneration).ToArray()) _appliedHistory.Remove(generation);
-    foreach (var generation in _renderedHistory.Keys.Where(key => !_appliedHistory.ContainsKey(key)).ToArray())
-      _renderedHistory.Remove(generation);
-    _preferenceError = null;
-    if (presentation is not null)
+    await _cacheGate.WaitAsync(cancellationToken);
+    try
     {
-      _savedPresentation = presentation;
-      try { SavePresentation(presentation); }
-      catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+      cancellationToken.ThrowIfCancellationRequested();
+      lock (_mediaProtectionLock) _loadingMediaPaths.Add(mediaPath);
+    }
+    finally { _cacheGate.Release(); }
+    try
+    {
+      await _wallpaperHost.ApplyAsync(mediaPath, theme.Kind, clients, cancellationToken, presentation);
+      ReportApplyProgress(94, "正在完成应用…");
+      _appliedTheme = theme;
+      _appliedMediaPath = mediaPath;
+      _appliedHistory[_wallpaperHost.ActiveGeneration] = (theme, mediaPath);
+      _storeGeneration = _wallpaperHost.ActiveGeneration;
+      if (rendered is not null) _renderedHistory[_wallpaperHost.ActiveGeneration] = rendered;
+      foreach (var generation in _appliedHistory.Keys.Where(key => key != _wallpaperHost.ActiveGeneration &&
+        key != _wallpaperHost.FallbackGeneration).ToArray()) _appliedHistory.Remove(generation);
+      foreach (var generation in _renderedHistory.Keys.Where(key => !_appliedHistory.ContainsKey(key)).ToArray())
+        _renderedHistory.Remove(generation);
+      // Publish committed protection before dropping the preparation pin, so
+      // cleanup never sees a gap between loading and active/fallback ownership.
+      lock (_mediaProtectionLock)
+        _committedMediaPaths = _appliedHistory.Values.Select(value => value.Path)
+          .Concat(_renderedHistory.Values.Select(value => value.Path)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+      _preferenceError = null;
+      if (presentation is not null)
       {
-        // Applying succeeded. A persistence failure must not claim the old
-        // wallpaper is still active, or silently overwrite the user's draft.
-        _preferenceError = "壁纸已应用，但本次参数未能保存到下次启动。" + error.Message;
+        _savedPresentation = presentation;
+        try { SavePresentation(presentation); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+          // Applying succeeded. A persistence failure must not claim the old
+          // wallpaper is still active, or silently overwrite the user's draft.
+          _preferenceError = "壁纸已应用，但本次参数未能保存到下次启动。" + error.Message;
+        }
       }
     }
+    finally { lock (_mediaProtectionLock) _loadingMediaPaths.Remove(mediaPath); }
   }
 
   private async Task ApplyRenderedSceneAsync(WallpaperRenderedScene scene, string name,
@@ -295,16 +370,16 @@ internal sealed class DreamSkinService : IDisposable
   }
 
   internal Task<WallpaperItem> GetPreviewWallpaperAsync(WallpaperItem item, CancellationToken token = default) =>
-    Task.Run(() =>
+    TrackPreparation(cancellation => Task.Run(() =>
     {
-      token.ThrowIfCancellationRequested();
+      cancellation.ThrowIfCancellationRequested();
       if (item.Kind != WallpaperKind.Scene) return item;
       var scene = RenderedSceneFiles.HasReference(item.WallpaperEngineReference)
-        ? RenderedSceneFiles.Read(item.WallpaperEngineReference!, token) : _sceneRenderer.TryReadCached(item.Path, token: token);
+        ? RenderedSceneFiles.Read(item.WallpaperEngineReference!, cancellation) : _sceneRenderer.TryReadCached(item.Path, token: cancellation);
       if (scene is null) return item;
       var reference = item.WallpaperEngineReference ?? new WallpaperEngineReference();
       return RenderedSceneFiles.AsWallpaper(scene, item.Name, RenderedSceneFiles.Attach(reference, scene));
-    }, token);
+    }, cancellation), token);
 
   public async Task<IReadOnlyList<WallpaperEngineItem>> ListWallpaperEngineAsync(CancellationToken cancellationToken = default)
   {
@@ -424,7 +499,7 @@ internal sealed class DreamSkinService : IDisposable
 
   public async Task SetRevealAsync(int percent, CancellationToken cancellationToken = default)
   {
-    if (percent is < 0 or > 60) throw new ArgumentOutOfRangeException(nameof(percent));
+    if (percent is < 0 or > 100) throw new ArgumentOutOfRangeException(nameof(percent));
     cancellationToken.ThrowIfCancellationRequested();
     EnsureNativeDataDirectory();
     var path = Path.Combine(_nativeDataRoot, "preferences.json");
@@ -498,6 +573,7 @@ internal sealed class DreamSkinService : IDisposable
     _appliedMediaPath = null;
     _appliedHistory.Clear();
     _renderedHistory.Clear();
+    lock (_mediaProtectionLock) _committedMediaPaths = Array.Empty<string>();
     _storeGeneration = null;
     _preferenceError = null;
     return Task.CompletedTask;

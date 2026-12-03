@@ -53,7 +53,7 @@ internal static class ModernWindowChrome
     }
   }
 
-  public static Border Attach(WpfWindow window, string title, FrameworkElement content, bool resizable)
+  public static Border Attach(WpfWindow window, string title, FrameworkElement content, bool resizable, bool showBrand = true)
   {
     ArgumentNullException.ThrowIfNull(content);
     Configure(window, resizable);
@@ -63,7 +63,7 @@ internal static class ModernWindowChrome
     var layout = new Grid();
     layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(TitleBarHeight) });
     layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-    layout.Children.Add(CreateTitleBar(window, title, resizable, window.ShowInTaskbar));
+    layout.Children.Add(CreateTitleBar(window, title, resizable, window.ShowInTaskbar, showBrand));
     Grid.SetRow(content, 1);
     layout.Children.Add(content);
     var shell = new Border
@@ -79,7 +79,7 @@ internal static class ModernWindowChrome
     return shell;
   }
 
-  public static Grid CreateTitleBar(WpfWindow window, string title, bool resizable, bool showMinimize = true)
+  public static Grid CreateTitleBar(WpfWindow window, string title, bool resizable, bool showMinimize = true, bool showBrand = true)
   {
     ArgumentNullException.ThrowIfNull(window);
     EnsurePalette(window);
@@ -94,12 +94,12 @@ internal static class ModernWindowChrome
       Name = "BrandLogo", Source = BrandResources.Logo, Width = 26, Height = 26,
       Margin = new Thickness(16, 0, 11, 0), VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false,
     };
-    bar.Children.Add(logo);
+    if (showBrand) bar.Children.Add(logo);
     var label = new TextBlock
     {
       Name = "CaptionText", FontSize = 13, FontWeight = FontWeights.SemiBold,
       VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
-      Margin = new Thickness(0, 0, 14, 0), IsHitTestVisible = false,
+      Margin = new Thickness(showBrand ? 0 : 16, 0, 14, 0), IsHitTestVisible = false,
     };
     label.SetBinding(TextBlock.TextProperty, new Binding(nameof(WpfWindow.Title)) { Source = window });
     label.SetResourceReference(TextBlock.ForegroundProperty, "TextBrush");

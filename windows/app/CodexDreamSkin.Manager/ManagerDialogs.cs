@@ -13,6 +13,8 @@ namespace CodexDreamSkin.Manager;
 // and wallpaper transactions remain in the view model.
 internal static class ManagerDialogs
 {
+  private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ManagerViewModel, ImportWindowHolder> ImportWindows = new();
+  private sealed class ImportWindowHolder { internal WallpaperImportWindow? Window; }
   internal static System.Windows.Window CreateMessageDialog(System.Windows.Window? owner,
     string title, string message, bool isError = false)
   {
@@ -138,17 +140,38 @@ internal static class ManagerDialogs
     return window;
   }
 
-  internal static async Task ImportWallpaperEngineAsync(System.Windows.Window owner, ManagerViewModel model)
+  internal static Task ImportWallpaperEngineAsync(System.Windows.Window owner, ManagerViewModel model)
   {
+    var holder = ImportWindows.GetValue(model, _ => new ImportWindowHolder());
+    if (holder.Window is { IsClosed: false } existing)
+    {
+      existing.Show();
+      if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
+      existing.Activate(); return Task.CompletedTask;
+    }
     var theme = owner is ManagerWindow manager ? manager.Theme : new ManagerTheme(isLight: false);
-    await using var window = new WallpaperImportWindow(owner, theme, cancellation => model.GetWallpaperEngineAsync(cancellation),
-      (selected, progress, cancellation) => model.ImportWallpaperEngineAsync(selected, progress, cancellation),
+    var window = new WallpaperImportWindow(owner, theme, cancellation => model.GetWallpaperEngineAsync(cancellation), model,
       fullPreview: async (item, cancellation) =>
       {
         var scene = await model.GetWallpaperEngineFullPreviewAsync(item, cancellation);
         return scene is null ? null : await WallpaperImportPreview.LoadRenderedSceneAsync(scene, cancellation);
       });
-    window.ShowDialog();
+    holder.Window = window;
+    void OwnerClosed(object? sender, EventArgs args) { if (!window.IsClosed) window.Close(); }
+    owner.Closed += OwnerClosed;
+    window.Closed += async (_, _) =>
+    {
+      owner.Closed -= OwnerClosed;
+      if (ReferenceEquals(holder.Window, window)) holder.Window = null;
+      try { await window.DisposeAsync(); } catch (Exception error) { Program.AppendErrorLog(error); }
+    };
+    try { window.Show(); }
+    catch
+    {
+      owner.Closed -= OwnerClosed; holder.Window = null;
+      _ = window.DisposeAsync(); throw;
+    }
+    return Task.CompletedTask;
   }
   internal static async Task SelectSavedThemeAsync(System.Windows.Window owner, ManagerViewModel model)
   {

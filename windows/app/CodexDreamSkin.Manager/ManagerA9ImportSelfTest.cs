@@ -93,7 +93,7 @@ internal static class ManagerA9ImportSelfTest
     Func<WallpaperEngineItem, CancellationToken, Task<Imaging.BitmapSource?>>? loader = null,
     Func<WallpaperEngineItem, CancellationToken, Task<WallpaperImportPreviewResult?>>? fullPreview = null) =>
     new(null, theme ?? new ManagerTheme(false), _ => Task.FromResult<IReadOnlyList<WallpaperEngineItem>>(items),
-      (selected, _, _) => Task.FromResult(new WallpaperImportResult(selected.Count, Array.Empty<WallpaperImportFailure>(), false)), loader, fullPreview);
+      new ImportQueueUiFixture(), loader, fullPreview);
   private static void CheckFullPreview(string directory, WallpaperEngineItem[] items, List<string> report)
   {
     var project = Path.Combine(directory, "square-cover"); Directory.CreateDirectory(project);
@@ -177,9 +177,9 @@ internal static class ManagerA9ImportSelfTest
         Descendants<Controls.TextBlock>((Wpf.DependencyObject)controls[0]).Any(text => text.Text == "场景壁纸 · 完整预览") &&
         Descendants<Controls.TextBlock>((Wpf.DependencyObject)controls[1]).Any(text => text.Text == "工坊封面 · 完整预览待生成"),
         "The existing card label or active large preview did not update with the verified image.");
-      AssertFullPreviewPixels(large);
+      AssertFullPreviewPixels(large, root);
       SaveBitmap(root, size, "codex-a9-import-full-preview-dark-620x456-150dpi.png", 144);
-      theme.Apply(true); root.UpdateLayout(); Drain(); AssertFullPreviewPixels(large);
+      theme.Apply(true); root.UpdateLayout(); Drain(); AssertFullPreviewPixels(large, root);
       SaveBitmap(root, size, "codex-a9-import-full-preview-light-620x456-150dpi.png", 144);
       calls.Clear(); Pump(window.RefreshCompletedPreviewsAsync());
       Require(calls.SequenceEqual(new[] { pending.WorkshopId }), "A completed full-scene image was repeatedly polled and hashed.");
@@ -235,11 +235,23 @@ internal static class ManagerA9ImportSelfTest
       closing.Cards.All(card => card.Thumbnail is null), "Closing did not cancel and drain bounded full-preview work.");
     report.Add("PASS refresh only current pending page / obsolete full results ignored / selection retained on page change / close cancels and drains two workers without native input");
   }
-  private static void AssertFullPreviewPixels(Controls.Image image)
+  private static void AssertFullPreviewPixels(Controls.Image image, Wpf.FrameworkElement root)
   {
     Require(image.RenderSize.Width >= 70 && image.RenderSize.Height >= 70, "The large full preview has no usable layout.");
-    var width = (int)Math.Ceiling(image.RenderSize.Width); var height = (int)Math.Ceiling(image.RenderSize.Height);
-    var bitmap = new Imaging.RenderTargetBitmap(width, height, 96, 96, Media.PixelFormats.Pbgra32); bitmap.Render(image);
+    var bounds = image.TransformToAncestor(root).TransformBounds(new Wpf.Rect(image.RenderSize));
+    var frame = Descendants<Controls.Border>(root).Single(border => border.Name == "ImportPreviewFrame");
+    var frameBounds = frame.TransformToAncestor(root).TransformBounds(new Wpf.Rect(frame.RenderSize));
+    Require(new Wpf.Rect(root.RenderSize).Contains(bounds) && frameBounds.Contains(bounds),
+      $"The full preview escaped its visible frame: image {bounds}, frame {frameBounds}, root {root.RenderSize}.");
+    // Rendering the Image alone retains its parent-relative layout offset. A
+    // bitmap sized only to RenderSize would then cut off its right/bottom edges.
+    // Crop the real window render instead: this also exercises ancestor clipping.
+    var rendered = new Imaging.RenderTargetBitmap((int)Math.Ceiling(root.RenderSize.Width),
+      (int)Math.Ceiling(root.RenderSize.Height), 96, 96, Media.PixelFormats.Pbgra32);
+    rendered.Render(root);
+    var left = (int)Math.Floor(bounds.Left); var top = (int)Math.Floor(bounds.Top);
+    var width = (int)Math.Ceiling(bounds.Right) - left; var height = (int)Math.Ceiling(bounds.Bottom) - top;
+    var bitmap = new Imaging.CroppedBitmap(rendered, new Wpf.Int32Rect(left, top, width, height));
     var pixels = new byte[width * height * 4]; bitmap.CopyPixels(pixels, width * 4, 0);
     var gold = 0; var magenta = 0; var green = 0; var orange = 0;
     for (var index = 0; index < pixels.Length; index += 4)
@@ -251,7 +263,7 @@ internal static class ManagerA9ImportSelfTest
       if (r > 220 && g > 35 && g < 100 && b < 60) orange++;
     }
     Require(gold > 30 && magenta > 30 && green > 30 && orange > 30,
-      $"The full-preview image is blank or crops a source edge: {gold}/{magenta}/{green}/{orange}.");
+      $"The full-preview image is blank or crops a source edge: {gold}/{magenta}/{green}/{orange}; image {bounds}, frame {frameBounds}.");
   }
   private static void CheckInteraction(WallpaperEngineItem[] items, List<string> report)
   {
@@ -291,7 +303,7 @@ internal static class ManagerA9ImportSelfTest
       try { await Task.Delay(Timeout.Infinite, token); }
       finally { enumerationCancelled = token.IsCancellationRequested; }
       return items;
-    }, (selected, _, _) => Task.FromResult(new WallpaperImportResult(selected.Count, Array.Empty<WallpaperImportFailure>(), false)));
+    }, new ImportQueueUiFixture());
     var initialize = loading.InitializeAsync(); Require(!initialize.IsCompleted, "Slow enumeration blocked window initialization.");
     var dispatched = false; Dispatcher.CurrentDispatcher.BeginInvoke(new Action(() => dispatched = true));
     PumpUntil(() => dispatched);
@@ -324,87 +336,88 @@ internal static class ManagerA9ImportSelfTest
   }
   private static void CheckImportTransaction(WallpaperEngineItem[] items, List<string> report)
   {
-    var gate = new TaskCompletionSource<WallpaperImportResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-    IReadOnlyList<WallpaperEngineItem>? snapshot = null; IProgress<WallpaperImportProgress>? reporter = null; var calls = 0;
+    var queue = new ImportQueueUiFixture();
     var window = new WallpaperImportWindow(null, new(false),
-      _ => Task.FromResult<IReadOnlyList<WallpaperEngineItem>>(items.Take(2).ToArray()),
-      (selected, progress, _) => { calls++; snapshot = selected; reporter = progress; return gate.Task; });
+      _ => Task.FromResult<IReadOnlyList<WallpaperEngineItem>>(items.Take(2).ToArray()), queue);
     try
     {
       Pump(window.InitializeAsync()); Pump(window.PreviewsReady);
       window.Cards[0].IsSelected = window.Cards[1].IsSelected = true;
-      var transaction = window.BeginImportAsync(all: false); Pump(window.BeginImportAsync(all: true));
-      Require(window.IsImporting && calls == 1 && snapshot?.Count == 2 &&
-        !Named<Controls.Button>(window, "ImportAllButton").IsEnabled && !Named<Controls.Button>(window, "ImportSelectedButton").IsEnabled &&
-        !Named<Controls.TextBox>(window, "ImportSearch").IsEnabled && Named<Controls.Button>(window, "CancelImportButton").IsEnabled,
-        "A running import allowed a second submission or disabled cancellation.");
+      Pump(window.BeginImportAsync(all: false)); Pump(window.BeginImportAsync(all: true));
+      Require(window.IsImporting && queue.Submissions.Count == 2 && queue.Submissions[0].Count == 2 &&
+        Named<Controls.Button>(window, "ImportAllButton").IsEnabled && Named<Controls.Button>(window, "ImportSelectedButton").IsEnabled &&
+        Named<Controls.TextBox>(window, "ImportSearch").IsEnabled && Named<Controls.Button>(window, "CancelImportButton").IsEnabled,
+        "A running queue blocked further selection/submission or closed its picker.");
       window.Cards[0].IsSelected = false;
-      Require(snapshot![0] == items[0] && snapshot.Count == 2, "The import did not keep its clicked selection snapshot.");
-      reporter!.Report(new WallpaperImportProgress(1, 2, items[0].Name, "保存完成"));
-      PumpUntil(() => Named<Controls.ProgressBar>(window, "ImportLoadProgress").Value == 50);
-      Require(Named<Controls.TextBlock>(window, "ImportStatus").Text.Contains(items[0].Name), "The current import item is not displayed.");
+      Require(queue.Submissions[0][0] == items[0] && queue.Submissions[0].Count == 2, "An enqueued snapshot changed with later selection edits.");
+      queue.Publish(queue.ImportQueueStatus with { CurrentName = items[0].Name, Stage = "保存完成" }); Drain();
+      Require(Named<Controls.TextBlock>(window, "ImportQueueStatus").Text.Contains(items[0].Name) &&
+        Named<Controls.ProgressBar>(window, "ImportQueueProgress").IsIndeterminate, "The running queue did not display its real current item.");
       const string failureMessage = "私有夹具：渲染失败，源文件已保留。\n请检查场景渲染器是否可用，完成后可以返回选择再次导入。\n已经完成的项目仍保留在壁纸库中。";
-      gate.SetResult(new WallpaperImportResult(1, new[] { new WallpaperImportFailure(items[1].Name, failureMessage) }, false));
-      Pump(transaction);
+      queue.Publish(new(0, 1, 1, 0, false, false, false, "", "", new[] { new WallpaperImportFailure(items[1].Name, failureMessage) })); Drain();
       Require(!window.IsImporting && window.LastResult is { ImportedCount: 1, Cancelled: false } &&
-        Named<Controls.ItemsControl>(window, "ImportFailures").Items.Count == 1 &&
-        Named<Controls.TextBlock>(window, "ImportOutcomeSummary").Text.Contains("1 个项目失败"),
-        "A partial import did not show its failure and persisted success count.");
-      var terminal = Named<Controls.TextBlock>(window, "ImportStatus").Text;
-      reporter.Report(new WallpaperImportProgress(2, 2, "late", "过期完成")); Drain();
-      Require(Named<Controls.TextBlock>(window, "ImportStatus").Text == terminal, "Late progress overwrote the failed outcome.");
+        Named<Controls.Grid>(window, "ImportOutcome").Visibility == Wpf.Visibility.Collapsed,
+        "A terminal queue result replaced the still-usable selection page.");
+      Named<Controls.Button>(window, "ImportFailuresButton").RaiseEvent(new Wpf.RoutedEventArgs(Controls.Primitives.ButtonBase.ClickEvent));
+      Require(Named<Controls.ItemsControl>(window, "ImportFailures").Items.Count == 1 &&
+        Named<Controls.TextBlock>(window, "ImportOutcomeSummary").Text.Contains("失败 1 个"),
+        "The queue failure details omitted completed counts or the failed project.");
       window.ConstrainToWorkArea(800, 480); window.Width = 620;
       var root = window.RootView; window.Content = null; var size = new Wpf.Size(window.Width, window.Height);
       root.Measure(size); root.Arrange(new Wpf.Rect(size)); root.UpdateLayout(); Drain();
       var back = Named<Controls.Button>(window, "ReturnToImportSelection");
       var bounds = back.TransformToAncestor(root).TransformBounds(new Wpf.Rect(back.RenderSize));
       Require(bounds.Bottom <= size.Height && bounds.Width > 50 && Descendants<Controls.TextBlock>(root).Any(text => text.Text.Contains("源文件已保留")),
-        "The compact import outcome hides its failure or back action.");
+        "The compact import failure view hides its failure or back action.");
       Require(Named<Controls.StackPanel>(window, "ImportHeading").Visibility == Wpf.Visibility.Collapsed &&
         Named<Controls.Grid>(window, "ImportSelectionTools").Visibility == Wpf.Visibility.Collapsed,
-        "The outcome reserves space for redundant headings or unavailable selection tools.");
+        "The failure view reserves space for redundant headings or unavailable selection tools.");
       var failureScroll = Named<Controls.ScrollViewer>(window, "ImportFailureScroll");
       var failureViewport = Descendants<Controls.ScrollContentPresenter>(failureScroll).First();
       var failureText = Descendants<Controls.TextBlock>(failureScroll).Single(text => text.Text == failureMessage);
+      failureText.BringIntoView(); root.UpdateLayout(); Drain();
       var failureBounds = failureText.TransformToAncestor(failureViewport).TransformBounds(new Wpf.Rect(failureText.RenderSize));
       Require(failureViewport.ActualHeight >= 100 && failureBounds.Top >= 0 && failureBounds.Bottom <= failureViewport.ActualHeight + 1,
-        $"The compact outcome clips its first multiline failure (viewport {failureViewport.ActualHeight:F1}, bottom {failureBounds.Bottom:F1}).");
+        $"The compact failure view clips its first multiline failure (viewport {failureViewport.ActualHeight:F1}, bottom {failureBounds.Bottom:F1}).");
       SaveBitmap(root, size, "codex-a9-import-outcome-dark-620x456.png", 144);
       window.ReturnToSelection(); Pump(window.PreviewsReady);
       Require(Named<Controls.Grid>(window, "ImportOutcome").Visibility == Wpf.Visibility.Collapsed &&
         Named<Controls.Button>(window, "ImportAllButton").IsEnabled && Named<Controls.TextBox>(window, "ImportSearch").IsEnabled &&
         Named<Controls.Grid>(window, "ImportSelectionTools").Visibility == Wpf.Visibility.Visible &&
         Named<Controls.StackPanel>(window, "ImportHeading").Visibility == Wpf.Visibility.Collapsed,
-        "Returning to compact selection did not restore its working toolbar or keep its compact heading.");
+        "Returning to compact selection did not restore its usable toolbar.");
       window.ConstrainToWorkArea(1104, 764); size = new Wpf.Size(window.Width, window.Height);
       root.Measure(size); root.Arrange(new Wpf.Rect(size)); root.UpdateLayout(); Drain();
       Require(Named<Controls.StackPanel>(window, "ImportHeading").Visibility == Wpf.Visibility.Visible,
         "Growing the import window did not restore the full-size heading.");
-      report.Add("PASS import snapshot / duplicate-submit lock / true progress and current item / partial failure list / late progress ignored / full multiline compact outcome / restored selection toolbar");
+      queue.SetReserved(true); Drain();
+      Require(!Named<Controls.Button>(window, "ImportAllButton").IsEnabled &&
+        Named<Controls.TextBox>(window, "ImportSearch").IsEnabled && Named<Controls.Button>(window, "CancelImportButton").IsEnabled,
+        "Update reservation disabled observation/closing or still allowed new imports.");
+      queue.SetReserved(false); Drain();
+      report.Add("PASS immutable enqueue snapshot / active selection and repeated submissions / current queue item / explicit full failure details / compact return controls / update reservation");
     }
-    finally { if (!gate.Task.IsCompleted) gate.SetResult(new WallpaperImportResult(0, Array.Empty<WallpaperImportFailure>(), true)); Pump(window.StopAsync()); }
-
+    finally { Pump(window.StopAsync()); }
     foreach (var close in new[] { false, true })
     {
-      var cancelled = false;
+      var current = new ImportQueueUiFixture();
       var pending = new WallpaperImportWindow(null, new(false),
-        _ => Task.FromResult<IReadOnlyList<WallpaperEngineItem>>(items.Take(2).ToArray()),
-        async (_, progress, token) =>
-        {
-          progress.Report(new WallpaperImportProgress(1, 2, items[1].Name, "正在渲染"));
-          try { await Task.Delay(Timeout.Infinite, token); }
-          catch (OperationCanceledException) when (token.IsCancellationRequested) { cancelled = true; }
-          return new WallpaperImportResult(1, Array.Empty<WallpaperImportFailure>(), true);
-        });
-      Pump(pending.InitializeAsync()); var operation = pending.BeginImportAsync(all: true);
-      PumpUntil(() => Named<Controls.ProgressBar>(pending, "ImportLoadProgress").Value == 50);
-      if (close) Pump(pending.StopAsync()); else { pending.CancelImport(); Pump(operation); }
-      Require(cancelled && operation.IsCompleted && pending.LastResult is { ImportedCount: 1, Cancelled: true } &&
-        Named<Controls.ProgressBar>(pending, "ImportLoadProgress").Value < 100,
-        "Cancel/close lost completed imports, kept work running or reported full success.");
+        _ => Task.FromResult<IReadOnlyList<WallpaperEngineItem>>(items.Take(2).ToArray()), current);
+      Pump(pending.InitializeAsync()); Pump(pending.BeginImportAsync(all: true));
+      if (close)
+      {
+        Pump(pending.StopAsync());
+        Require(current.CancelCalls == 0 && current.ImportQueueStatus.IsBusy, "Closing the picker cancelled the application queue.");
+      }
+      else
+      {
+        Pump(pending.CancelImportAsync());
+        Require(current.CancelCalls == 1 && !current.ImportQueueStatus.IsBusy && pending.LastResult is { Cancelled: true },
+          "The explicit stop action failed to cancel remaining queued work.");
+      }
       Pump(pending.StopAsync());
     }
-    report.Add("PASS cancelling and closing import drain the operation, preserve completed count and never show full success");
+    report.Add("PASS closing only drains picker work / explicit stop remains distinct from close");
   }
   private static void RenderThemes(WallpaperEngineItem[] items, List<string> report)
   {

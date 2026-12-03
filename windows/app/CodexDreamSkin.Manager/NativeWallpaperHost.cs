@@ -71,7 +71,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     NativeOpacityLease.TryRunGuard(args, out exitCode);
 
   internal static byte AlphaForReveal(int percent) =>
-    (byte)Math.Round(255 * (1 - Math.Clamp(percent, 0, 60) / 100d));
+    WallpaperPresentation.WindowAlphaForReveal(percent);
 
   public async Task ApplyAsync(string mediaPath, WallpaperKind kind,
     IReadOnlyCollection<string> officialExecutables, CancellationToken cancellationToken,
@@ -193,10 +193,13 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
   public void SetReveal(int percent)
   {
     CheckThread();
-    if (percent is < 0 or > 60) throw new ArgumentOutOfRangeException(nameof(percent));
-    if (IsActive) _lease!.SetAlpha(AlphaForReveal(percent));
+    if (percent is < 0 or > 100) throw new ArgumentOutOfRangeException(nameof(percent));
+    var next = Presentation with { RevealPercent = percent };
+    _window?.SetPresentation(next);
+    try { if (IsActive) _lease!.SetAlpha(AlphaForReveal(percent)); }
+    catch { _window?.SetPresentation(Presentation); throw; }
     RevealPercent = percent;
-    Presentation = Presentation with { RevealPercent = percent };
+    Presentation = next;
   }
 
   public void Pause()
@@ -416,7 +419,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     private bool _disposing;
     private Size _regionSize;
     private bool _regionMaximized;
-    private readonly WallpaperPresentation _presentation;
+    private WallpaperPresentation _presentation;
     public event EventHandler<string>? PlaybackFailed;
     public Exception? LastFailure { get; private set; }
     internal bool BorderSuppressed { get; private set; }
@@ -472,6 +475,12 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       Controls.Add(_mediaHost);
       _ = _mediaHost.Handle;
       await _surface.LoadAsync(path, kind, token);
+    }
+
+    public void SetPresentation(WallpaperPresentation presentation)
+    {
+      _surface?.SetPresentation(presentation);
+      _presentation = presentation;
     }
 
     public Task ConfirmPlaybackAsync(CancellationToken token) =>

@@ -65,7 +65,7 @@ internal static class ManagerA7StateSelfTest
       WallpaperPresentation.Default with { RevealPercent = 40, Fit = WallpaperFitMode.Fit }, "A6 preferences did not retain old values/defaults.");
     Require(Parse(LegacyA9) == WithoutA10Color(expected), "A9 migration lost old options or gave new color fields a nonzero default.");
     Require(Parse("{\"schemaVersion\":1,\"revealPercent\":60}").RevealPercent == 60, "60% cannot be restored.");
-    Require(Parse("{\"schemaVersion\":1,\"revealPercent\":61}").RevealPercent == 25, "Out-of-range reveal was restored.");
+    Require(Parse("{\"schemaVersion\":1,\"revealPercent\":101}").RevealPercent == 25, "Out-of-range reveal was restored.");
     Require(Parse("{\"schemaVersion\":99,\"revealPercent\":60}") == WallpaperPresentation.Default,
       "Unknown schema became active preferences.");
     var fields = new Dictionary<string, object>

@@ -38,7 +38,7 @@ internal sealed class OfficialWindowPreview : IDisposable
     if (_disposed) return Status;
     try
     {
-      if (revealPercent is < 0 or > 60) throw new ArgumentOutOfRangeException(nameof(revealPercent));
+      if (revealPercent is < 0 or > 100) throw new ArgumentOutOfRangeException(nameof(revealPercent));
       if (!_native.TryGetDestinationSize(managerHwnd, out var client))
         return Unavailable("预览窗口当前不可见。");
       if (boundsInClientPixels.Width < 2 || boundsInClientPixels.Height < 2)

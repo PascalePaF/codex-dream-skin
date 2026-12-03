@@ -79,6 +79,9 @@ internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, ID
     // Shader initialization happens before committing the new draft. If the
     // platform cannot provide it, keep the preceding display and report failure.
     WallpaperImageEffects.ApplyTo(_visual, value);
+    var background = WallpaperImageEffects.CanvasBackground(value);
+    var brush = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromRgb(background.R, background.G, background.B));
+    brush.Freeze(); Background = brush;
     if (_content?.Player is { } player) ConfigurePlayer(player, value, _content.AudioAllowed, _allowAudio);
     Presentation = value;
     _visual.Presentation = value;

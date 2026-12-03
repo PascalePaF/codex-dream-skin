@@ -49,7 +49,7 @@ internal static class ManagerA7PresentationSelfTest
     }.Validate();
     foreach (var invalid in new[]
     {
-      original with { RevealPercent = -1 }, original with { RevealPercent = 61 },
+      original with { RevealPercent = -1 }, original with { RevealPercent = 101 },
       original with { ZoomPercent = 24.99 }, original with { ZoomPercent = 300.01 },
       original with { OffsetXPercent = -101 }, original with { OffsetYPercent = 101 },
       original with { Brightness = -101 }, original with { Contrast = 101 },
@@ -61,7 +61,7 @@ internal static class ManagerA7PresentationSelfTest
       original with { PlaybackSpeed = double.PositiveInfinity },
     }) Throws<ArgumentOutOfRangeException>(invalid.Validate);
     Require(NativeWallpaperHost.AlphaForReveal(60) == 102 && NativeWallpaperHost.AlphaForReveal(0) == 255 &&
-      NativeWallpaperHost.AlphaForReveal(61) == 102, "Native 60-percent opacity boundary is wrong.");
+      NativeWallpaperHost.AlphaForReveal(100) == 0 && NativeWallpaperHost.AlphaForReveal(101) == 0, "Native 100-percent opacity boundary is wrong.");
     var snapshot = original with { Brightness = 15, ZoomPercent = 120, IsMuted = false };
     var next = snapshot with { Brightness = -40 };
     Require(snapshot.Brightness == 15 && next.ZoomPercent == 120 && !next.IsMuted && original.Brightness == 0,

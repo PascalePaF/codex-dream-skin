@@ -29,6 +29,8 @@ internal static class ManagerA7PreviewSelfTest
     Require(native.LastOpacity == 140, "Draft transparency does not match actual wallpaper application.");
     status = preview.Update(manager, bounds, 60, paths);
     Require(status.Available && native.LastOpacity == 102, "The 60% draft transparency endpoint is not supported.");
+    status = preview.Update(manager, bounds, 100, paths);
+    Require(status.Available && native.LastOpacity == 0, "The 100% draft endpoint differs from actual full transparency.");
     native.SourceSize = new Size(900, 1600);
     status = preview.Update(manager, new Rectangle(140, 90, 1100, 680), 10, paths);
     Require(status.Available && status.SourceSize == native.SourceSize && native.Registers == 1 &&
@@ -64,7 +66,7 @@ internal static class ManagerA7PreviewSelfTest
     Require(!native.HasThumbnail && preview.Status == OfficialWindowPreviewStatus.Hidden, "Hide was not idempotent.");
     status = preview.Update(manager, bounds, 25, new[] { Path.Combine(Path.GetTempPath(), "ChatGPT.exe") });
     Require(!status.Available && !native.HasThumbnail, "An unverified executable was accepted as the official source.");
-    status = preview.Update(manager, bounds, 61, paths);
+    status = preview.Update(manager, bounds, 101, paths);
     Require(!status.Available && !native.HasThumbnail, "Out-of-range draft opacity was accepted.");
     status = preview.Update(manager, new Rectangle(-20, -10, 100, 100), 25, paths);
     Require(status.Available && new Rectangle(Point.Empty, native.DestinationSize).Contains(status.DestinationBounds),

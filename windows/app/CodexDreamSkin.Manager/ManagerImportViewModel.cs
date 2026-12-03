@@ -1,0 +1,178 @@
+namespace CodexDreamSkin.Manager;
+
+internal sealed partial class ManagerViewModel : IWallpaperImportQueue
+{
+  private readonly bool _enableImportQueue;
+  private ManagerImportQueue? _importQueue;
+  private WallpaperImportQueueSnapshot _importQueueStatus = WallpaperImportQueueSnapshot.Empty;
+  public WallpaperImportQueueSnapshot ImportQueueStatus => _importQueueStatus;
+  public bool IsImportQueueBusy => _importQueue?.Snapshot.IsBusy == true;
+  public bool CanEnqueueImports => !_disposed && !_stoppingGeneration && !IsUpdateReserved;
+  public event EventHandler<WallpaperImportQueueSnapshot>? ImportQueueChanged;
+
+  public async Task InitializeImportQueueAsync()
+  {
+    if (!_enableImportQueue || _disposed || _stoppingGeneration) return;
+    try { await GetImportQueueAsync(); }
+    catch (Exception error) { ReportError(error); }
+  }
+
+  private async Task<ManagerImportQueue> GetImportQueueAsync()
+  {
+    if (_disposed || _stoppingGeneration) throw new InvalidOperationException("管理器正在退出，无法添加导入任务。");
+    if (_importQueue is null)
+    {
+      _importQueue = new ManagerImportQueue(Path.Combine(_service.NativeDataRoot, "import-queue-state.json"), ProcessQueuedImportAsync);
+      _importQueue.StatusChanged += OnImportQueueChanged;
+    }
+    await _importQueue.InitializeAsync();
+    return _importQueue;
+  }
+
+  private void OnImportQueueChanged(object? sender, WallpaperImportQueueSnapshot snapshot) => PostToUi(() =>
+  {
+    _importQueueStatus = snapshot;
+    Changed(nameof(ImportQueueStatus)); Changed(nameof(IsImportQueueBusy));
+    NotifyMaintenanceAvailability();
+    ImportQueueChanged?.Invoke(this, snapshot);
+  });
+
+  public async Task<WallpaperImportEnqueueResult> EnqueueWallpaperEngineAsync(IReadOnlyList<WallpaperEngineItem> items,
+    CancellationToken cancellationToken = default)
+  {
+    try
+    {
+      if (!CanEnqueueImports) throw new InvalidOperationException("正在准备更新或退出，暂时无法添加导入任务。");
+      var groupId = SelectedGroup?.IsCustom == true ? SelectedGroup.Id : null;
+      var queue = await GetImportQueueAsync();
+      if (!CanEnqueueImports) throw new InvalidOperationException("正在准备更新或退出，暂时无法添加导入任务。");
+      return (await queue.EnqueueAsync(items, groupId, cancellationToken)).Enqueued;
+    }
+    catch (OperationCanceledException) { throw; }
+    catch (Exception error) { ReportError(error); throw; }
+  }
+
+  // Existing callers can still await their batch result. The picker itself
+  // uses EnqueueWallpaperEngineAsync and never owns the rendering lifetime.
+  public async Task ImportWallpaperEngineAsync(IReadOnlyList<WallpaperEngineItem> imported)
+  {
+    var result = await ImportWallpaperEngineAsync(imported, null, CancellationToken.None);
+    if (result.Failures.Count > 0) ReportError(new InvalidOperationException(result.Failures[0].Message));
+  }
+  public async Task<WallpaperImportResult> ImportWallpaperEngineAsync(IReadOnlyList<WallpaperEngineItem> imported,
+    IProgress<WallpaperImportProgress>? progress, CancellationToken cancellationToken)
+  {
+    var groupId = SelectedGroup?.IsCustom == true ? SelectedGroup.Id : null;
+    var queue = await GetImportQueueAsync();
+    var keys = imported.Select(ManagerImportQueue.KeyFor).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    var startCompleted = queue.Snapshot.CompletedCount;
+    void Report(object? _, WallpaperImportQueueSnapshot snapshot) => progress?.Report(new(
+      Math.Clamp(snapshot.CompletedCount - startCompleted, 0, imported.Count), imported.Count, snapshot.CurrentName, snapshot.Stage));
+    queue.StatusChanged += Report;
+    try
+    {
+      var submission = await queue.EnqueueAsync(imported, groupId, cancellationToken);
+      try { return await submission.Completion.WaitAsync(cancellationToken); }
+      catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+      {
+        await queue.CancelAsync(request => keys.Contains(ManagerImportQueue.KeyFor(request.Item)));
+        return await submission.Completion;
+      }
+    }
+    finally { queue.StatusChanged -= Report; }
+  }
+
+  private async Task ProcessQueuedImportAsync(WallpaperImportRequest request, IProgress<string> progress, CancellationToken queueToken)
+  {
+    using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(queueToken, _lifetime.Token);
+    var token = cancellation.Token;
+    if (IsCacheBusy) progress.Report("等待缓存整理完成");
+    await WaitForCacheMaintenanceAsync(token).ConfigureAwait(false);
+    var item = await _service.PrepareWallpaperEngineImportAsync(request.Item, token, progress).ConfigureAwait(false);
+    token.ThrowIfCancellationRequested();
+    await CommitImportOnUiAsync(() =>
+    {
+      if (_disposed || _stoppingGeneration) throw new OperationCanceledException(token);
+      if (_recyclingProjects.Contains(request.Item.ProjectDirectory)) throw new OperationCanceledException("这个工坊项目正在移入回收站。", token);
+      SaveSettings(settings =>
+      {
+        var group = settings.LibraryGroups.FirstOrDefault(group => group.Id == WallpaperLibraryState.WallpaperEngineGroupId)
+          ?? settings.LibraryGroups.FirstOrDefault(group => group.Name.Equals("Wallpaper Engine", StringComparison.OrdinalIgnoreCase))
+          ?? WallpaperLibraryState.CreateGroup(settings, "Wallpaper Engine");
+        WallpaperLibraryState.AddToGroup(settings, group.Id, item);
+        if (request.TargetGroupId is { } groupId && groupId != group.Id && settings.LibraryGroups.Any(candidate => candidate.Id == groupId))
+          WallpaperLibraryState.AddToGroup(settings, groupId, item);
+      });
+      // Add a newly created import group without replacing the selected group
+      // object or notifying a page switch. Existing cards are reconciled by
+      // ReloadLibraryAsync, including an active user search.
+      var desired = WallpaperLibraryState.GetOrderedGroups(_settings).ToArray();
+      for (var index = 0; index < desired.Length; index++)
+      {
+        var group = desired[index]; var existing = Groups.FirstOrDefault(candidate => candidate.Id == group.Id);
+        if (existing is null) Groups.Insert(Math.Min(index, Groups.Count), new LibraryGroup(group.Id, group.Name));
+      }
+      _ = ReloadLibraryAsync();
+    }, token).ConfigureAwait(false);
+    progress.Report("已保存到壁纸库");
+  }
+
+  // Cancellation wins until the callback begins. Once its synchronous library
+  // save starts, report the committed result rather than a misleading cancel.
+  // The cancelled pending callback also lets shutdown drain without pumping UI.
+  private Task CommitImportOnUiAsync(Action commit, CancellationToken token)
+  {
+    var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var phase = 0;
+    var registration = token.Register(() =>
+    {
+      if (Interlocked.CompareExchange(ref phase, 2, 0) == 0) completion.TrySetCanceled(token);
+    });
+    void Run()
+    {
+      if (Interlocked.CompareExchange(ref phase, 1, 0) != 0) return;
+      try { commit(); completion.TrySetResult(); }
+      catch (Exception error) { completion.TrySetException(error); }
+    }
+    if (_uiContext is null || ReferenceEquals(SynchronizationContext.Current, _uiContext)) Run();
+    else _uiContext.Post(_ => Run(), null);
+    return FinishAsync();
+    async Task FinishAsync() { try { await completion.Task.ConfigureAwait(false); } finally { registration.Dispose(); } }
+  }
+
+  public async Task CancelWallpaperImportsAsync()
+  {
+    if (_importQueue is not null) await _importQueue.CancelAsync();
+  }
+  public async Task CancelQueuedImportAsync(WallpaperItem item)
+  {
+    if (_importQueue is null) return;
+    await _importQueue.CancelAsync(request => MatchesImport(item, request.Item));
+  }
+  public async Task CancelQueuedImportProjectAsync(string projectDirectory)
+  {
+    if (_importQueue is null) return;
+    var full = Path.GetFullPath(projectDirectory);
+    await _importQueue.CancelAsync(request => string.Equals(Path.GetFullPath(request.Item.ProjectDirectory), full, StringComparison.OrdinalIgnoreCase));
+  }
+  private static bool MatchesImport(WallpaperItem item, WallpaperEngineItem source)
+  {
+    var reference = item.WallpaperEngineReference;
+    return reference is not null
+      ? !string.IsNullOrWhiteSpace(reference.WorkshopRoot) && string.Equals(reference.WorkshopId, source.WorkshopId, StringComparison.Ordinal) &&
+        string.Equals(Path.GetFullPath(reference.WorkshopRoot), Path.GetFullPath(source.WorkshopRoot), StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(reference.RelativePath.Replace('/', '\\'), source.RelativePath.Replace('/', '\\'), StringComparison.OrdinalIgnoreCase)
+      : string.Equals(Path.GetFullPath(item.Path), Path.GetFullPath(source.MediaPath), StringComparison.OrdinalIgnoreCase);
+  }
+  public async Task StopImportQueueAsync()
+  {
+    if (_importQueue is not null) await _importQueue.StopAsync();
+  }
+  private void DisposeImportQueue()
+  {
+    if (_importQueue is null) return;
+    _importQueue.StatusChanged -= OnImportQueueChanged;
+    try { _importQueue.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+    catch (Exception error) { Program.AppendErrorLog(error); }
+  }
+}

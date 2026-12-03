@@ -10,25 +10,82 @@ namespace CodexDreamSkin.Manager;
 
 // Shared by still images, videos, the native wallpaper and live previews.
 // Order: exposure/white-balance gains -> legacy hue/saturation/contrast and
-// brightness -> selective tones -> vibrance -> legacy gamma. The adjustments
+// brightness -> selective tones -> vibrance -> legacy gamma -> display mapping. The adjustments
 // operate on normalized display RGB; they do not implement Adobe algorithms.
 // Neutral settings bypass all effects, and zero selective adjustments retain
 // the original shader and CPU arithmetic for existing saved presentations.
 internal static class WallpaperImageEffects
 {
   internal readonly record struct Parameters(Point3D Red, Point3D Green, Point3D Blue, double Bias,
-    double InverseGamma, Point4D Tones, double Vibrance);
+    double InverseGamma, Point4D Tones, double Vibrance, System.Windows.Point DisplayMapping);
   private static readonly Lazy<byte[]> CompiledShader = new(() => CompileShaderCore(advanced: false));
   private static readonly Lazy<byte[]> AdvancedCompiledShader = new(() => CompileShaderCore(advanced: true));
   private static readonly Lazy<PixelShader> SharedShader = new(() => CreateShader(advanced: false));
   private static readonly Lazy<PixelShader> SharedAdvancedShader = new(() => CreateShader(advanced: true));
+  private static readonly Lazy<byte[]> MappedCompiledShader = new(() => CompileShaderCore(advanced: false, mapped: true));
+  private static readonly Lazy<byte[]> MappedAdvancedCompiledShader = new(() => CompileShaderCore(advanced: true, mapped: true));
+  private static readonly Lazy<PixelShader> SharedMappedShader = new(() => CreateShader(advanced: false, mapped: true));
+  private static readonly Lazy<PixelShader> SharedMappedAdvancedShader = new(() => CreateShader(advanced: true, mapped: true));
+  private static readonly Lazy<double[]> LightReadingGray = new(() => Enumerable.Range(0, 101).Select(FindLightReadingGray).ToArray());
 
   internal static bool IsNeutral(WallpaperPresentation value) => value.Brightness == 0 && value.Contrast == 0 &&
     value.Saturation == 0 && value.Hue == 0 && value.Gamma == 1 && value.Exposure == 0 &&
-    value.Temperature == 0 && value.Tint == 0 && !HasSelectiveAdjustments(value);
+    value.Temperature == 0 && value.Tint == 0 && !HasSelectiveAdjustments(value) && !HasDisplayMapping(value);
 
   private static bool HasSelectiveAdjustments(WallpaperPresentation value) => value.Highlights != 0 ||
     value.Shadows != 0 || value.Whites != 0 || value.Blacks != 0 || value.Vibrance != 0;
+
+  private static bool HasDisplayMapping(WallpaperPresentation value) => DisplayMappingFor(value) != new System.Windows.Point(1, 0);
+
+  internal static System.Windows.Point DisplayMappingFor(WallpaperPresentation value)
+  {
+    value.Validate();
+    // These are explicit approximations of a uniform client background, not
+    // samples of user content. A single constant cannot separate client text,
+    // cards, antialiasing or differently colored panels from that background.
+    const double readingStrength = .55;
+    switch (value.DisplayMode)
+    {
+      case WallpaperDisplayMode.Original: return new(1, 0);
+      case WallpaperDisplayMode.DarkReadingPriority: return new(1 - readingStrength, 0);
+      case WallpaperDisplayMode.LightReadingPriority: return new(1 - readingStrength, readingStrength * LightReadingGray.Value[value.RevealPercent]);
+      case WallpaperDisplayMode.DarkWallpaperPriority:
+      case WallpaperDisplayMode.LightWallpaperPriority:
+        var alpha = WallpaperPresentation.WindowAlphaForReveal(value.RevealPercent) / 255d;
+        var reveal = 1 - alpha;
+        if (reveal <= 0 || alpha == 0) return new(1, 0);
+        var background = value.DisplayMode == WallpaperDisplayMode.DarkWallpaperPriority ? 32 / 255d : 1;
+        return new(1 / reveal, -alpha * background / reveal);
+      default: throw new ArgumentOutOfRangeException(nameof(value.DisplayMode));
+    }
+  }
+
+  private static double FindLightReadingGray(int revealPercent)
+  {
+    // White underlays also whiten the client's black text. For an idealized
+    // black-on-white client, find the uniform sRGB gray with the highest
+    // composited luminance ratio, then reduce wallpaper variation toward it.
+    // Real client content has other colors; this is not a readability promise.
+    var alpha = WallpaperPresentation.WindowAlphaForReveal(revealPercent) / 255d;
+    if (alpha is 0 or 1) return 65 / 255d;
+    var reveal = 1 - alpha;
+    var best = 0d; var bestRatio = 0d;
+    for (var level = 0; level <= 255; level++)
+    {
+      var gray = level / 255d;
+      var ratio = (Linear(alpha + reveal * gray) + .05) / (Linear(reveal * gray) + .05);
+      if (ratio > bestRatio) { bestRatio = ratio; best = gray; }
+    }
+    return best;
+    static double Linear(double value) => value <= .04045 ? value / 12.92 : Math.Pow((value + .055) / 1.055, 2.4);
+  }
+
+  internal static DrawingColor CanvasBackground(WallpaperPresentation value)
+  {
+    var mapping = DisplayMappingFor(value);
+    var level = (int)Math.Clamp(Math.Round(Math.Clamp(mapping.Y, 0, 1) * 255), 0, 255);
+    return DrawingColor.FromArgb(level, level, level);
+  }
 
   internal static Parameters Calculate(WallpaperPresentation value)
   {
@@ -67,7 +124,7 @@ internal static class WallpaperImageEffects
       new(matrix[1, 0], matrix[1, 1], matrix[1, 2]), new(matrix[2, 0], matrix[2, 1], matrix[2, 2]),
       value.Brightness / 100d + (1 - contrast) / 2, 1 / value.Gamma,
       new(value.Highlights / 200d, value.Shadows / 200d, value.Whites / 400d, value.Blacks / 400d),
-      value.Vibrance / 100d);
+      value.Vibrance / 100d, DisplayMappingFor(value));
   }
 
   internal static DrawingColor TransformPixel(DrawingColor source, WallpaperPresentation value)
@@ -75,7 +132,9 @@ internal static class WallpaperImageEffects
     var parameters = Calculate(value);
     double Channel(Point3D row) => Math.Pow(Math.Clamp(row.X * source.R / 255d +
       row.Y * source.G / 255d + row.Z * source.B / 255d + parameters.Bias, 0, 1), parameters.InverseGamma);
-    int Byte(Point3D row) => (int)Math.Clamp(Math.Round(Channel(row) * 255), 0, 255);
+    var mapped = parameters.DisplayMapping != new System.Windows.Point(1, 0);
+    double Display(double channel) => mapped ? Math.Clamp(channel * parameters.DisplayMapping.X + parameters.DisplayMapping.Y, 0, 1) : channel;
+    int Byte(Point3D row) => (int)Math.Clamp(Math.Round(Display(Channel(row)) * 255), 0, 255);
     if (!HasSelectiveAdjustments(value))
       return DrawingColor.FromArgb(source.A, Byte(parameters.Red), Byte(parameters.Green), Byte(parameters.Blue));
     double Linear(Point3D row) => Math.Clamp(row.X * source.R / 255d +
@@ -96,8 +155,8 @@ internal static class WallpaperImageEffects
     // colors get more. Gray stays gray, and negative vibrance also reduces
     // strongly saturated colors rather than leaving them unchanged.
     var amount = parameters.Vibrance * (1 - .75 * chroma);
-    int AdjustedByte(double channel) => (int)Math.Clamp(Math.Round(Math.Pow(
-      Math.Clamp(channel + (channel - luminance) * amount, 0, 1), parameters.InverseGamma) * 255), 0, 255);
+    int AdjustedByte(double channel) => (int)Math.Clamp(Math.Round(Display(Math.Pow(
+      Math.Clamp(channel + (channel - luminance) * amount, 0, 1), parameters.InverseGamma)) * 255), 0, 255);
     return DrawingColor.FromArgb(source.A, AdjustedByte(red), AdjustedByte(green), AdjustedByte(blue));
   }
 
@@ -106,16 +165,18 @@ internal static class WallpaperImageEffects
     value.Validate();
     if (IsNeutral(value)) { canvas.Effect = null; return; }
     var advanced = HasSelectiveAdjustments(value);
+    var mapped = HasDisplayMapping(value);
     var effect = canvas.Effect as ColorAdjustmentEffect;
-    if (effect is null || effect.Advanced != advanced) effect = new ColorAdjustmentEffect(advanced);
+    if (effect is null || effect.Advanced != advanced || effect.Mapped != mapped) effect = new ColorAdjustmentEffect(advanced, mapped);
     effect.SetParameters(Calculate(value));
     canvas.Effect = effect;
   }
 
   internal static byte[] CompileShader() => CompiledShader.Value;
   internal static byte[] CompileAdvancedShader() => AdvancedCompiledShader.Value;
+  internal static byte[] CompileMappedShader(bool advanced) => advanced ? MappedAdvancedCompiledShader.Value : MappedCompiledShader.Value;
 
-  private static byte[] CompileShaderCore(bool advanced)
+  private static byte[] CompileShaderCore(bool advanced, bool mapped = false)
   {
     // Only this embedded source reaches the compiler. No external HLSL,
     // include files, downloaded bytecode, or compiler binaries are accepted.
@@ -163,7 +224,13 @@ internal static class WallpaperImageEffects
         return float4(adjusted * sample.a, sample.a);
       }
       """;
-    var bytes = Encoding.UTF8.GetBytes(advanced ? advancedSource : legacySource);
+    var source = advanced ? advancedSource : legacySource;
+    // Keep both A10 shader sources byte-for-byte unchanged for Original. The
+    // optional affine map adds bounded arithmetic after all color edits.
+    if (mapped) source = source.Replace("float4 main(", "float2 displayMapping : register(c7);\nfloat4 main(", StringComparison.Ordinal)
+      .Replace("return float4(adjusted * sample.a, sample.a);",
+        "adjusted = saturate(adjusted * displayMapping.x + displayMapping.y);\nreturn float4(adjusted * sample.a, sample.a);", StringComparison.Ordinal);
+    var bytes = Encoding.UTF8.GetBytes(source);
     IShaderBlob? code = null;
     IShaderBlob? errors = null;
     try
@@ -195,10 +262,10 @@ internal static class WallpaperImageEffects
     }
   }
 
-  private static PixelShader CreateShader(bool advanced)
+  private static PixelShader CreateShader(bool advanced, bool mapped = false)
   {
     var shader = new PixelShader { ShaderRenderMode = ShaderRenderMode.Auto };
-    using var stream = new MemoryStream(advanced ? CompileAdvancedShader() : CompileShader(), writable: false);
+    using var stream = new MemoryStream(mapped ? CompileMappedShader(advanced) : advanced ? CompileAdvancedShader() : CompileShader(), writable: false);
     shader.SetStreamSource(stream);
     shader.Freeze();
     return shader;
@@ -215,6 +282,7 @@ internal static class WallpaperImageEffects
   private sealed class ColorAdjustmentEffect : ShaderEffect
   {
     public bool Advanced { get; }
+    public bool Mapped { get; }
     public static readonly DependencyProperty InputProperty = RegisterPixelShaderSamplerProperty(
       nameof(Input), typeof(ColorAdjustmentEffect), 0);
     public static readonly DependencyProperty RedProperty = DependencyProperty.Register(nameof(Red), typeof(Point3D),
@@ -231,6 +299,8 @@ internal static class WallpaperImageEffects
       typeof(ColorAdjustmentEffect), new UIPropertyMetadata(new Point4D(), PixelShaderConstantCallback(5)));
     public static readonly DependencyProperty VibranceProperty = DependencyProperty.Register(nameof(Vibrance), typeof(double),
       typeof(ColorAdjustmentEffect), new UIPropertyMetadata(0d, PixelShaderConstantCallback(6)));
+    public static readonly DependencyProperty DisplayMappingProperty = DependencyProperty.Register(nameof(DisplayMapping), typeof(System.Windows.Point),
+      typeof(ColorAdjustmentEffect), new UIPropertyMetadata(new System.Windows.Point(1, 0), PixelShaderConstantCallback(7)));
     public System.Windows.Media.Brush? Input
     { get => (System.Windows.Media.Brush?)GetValue(InputProperty); set => SetValue(InputProperty, value); }
     public Point3D Red { get => (Point3D)GetValue(RedProperty); set => SetValue(RedProperty, value); }
@@ -240,18 +310,23 @@ internal static class WallpaperImageEffects
     public double InverseGamma { get => (double)GetValue(InverseGammaProperty); set => SetValue(InverseGammaProperty, value); }
     public Point4D Tones { get => (Point4D)GetValue(TonesProperty); set => SetValue(TonesProperty, value); }
     public double Vibrance { get => (double)GetValue(VibranceProperty); set => SetValue(VibranceProperty, value); }
-    public ColorAdjustmentEffect(bool advanced)
+    public System.Windows.Point DisplayMapping { get => (System.Windows.Point)GetValue(DisplayMappingProperty); set => SetValue(DisplayMappingProperty, value); }
+    public ColorAdjustmentEffect(bool advanced, bool mapped)
     {
       Advanced = advanced;
-      PixelShader = advanced ? SharedAdvancedShader.Value : SharedShader.Value;
+      Mapped = mapped;
+      PixelShader = mapped ? advanced ? SharedMappedAdvancedShader.Value : SharedMappedShader.Value :
+        advanced ? SharedAdvancedShader.Value : SharedShader.Value;
       foreach (var property in new[] { InputProperty, RedProperty, GreenProperty, BlueProperty, BiasProperty, InverseGammaProperty, TonesProperty, VibranceProperty })
         UpdateShaderValue(property);
+      if (mapped) UpdateShaderValue(DisplayMappingProperty);
     }
     public void SetParameters(Parameters parameters)
     {
       Red = parameters.Red; Green = parameters.Green; Blue = parameters.Blue;
       Bias = parameters.Bias; InverseGamma = parameters.InverseGamma;
       Tones = parameters.Tones; Vibrance = parameters.Vibrance;
+      if (Mapped) DisplayMapping = parameters.DisplayMapping;
     }
   }
 

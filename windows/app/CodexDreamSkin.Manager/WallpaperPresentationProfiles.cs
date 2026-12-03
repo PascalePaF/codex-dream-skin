@@ -126,9 +126,13 @@ internal sealed class WallpaperPresentationProfiles
     var value = WallpaperPresentationStorage.Read(element); value.Validate();
     using var canonical = JsonDocument.Parse(WallpaperPresentationStorage.Serialize(value));
     var expected = Properties(canonical.RootElement);
-    // Global A10 files migrate permissively. This new format always writes a
-    // complete record, so malformed fields must not silently become defaults.
-    if (fields.Count != expected.Count || expected.Any(pair => !fields.TryGetValue(pair.Key, out var actual) || !SameScalar(actual, pair.Value)))
+    // A11 records predate displayMode. Only that known extension may be
+    // absent and then means Original; every original field remains mandatory.
+    // Present but invalid new fields are rejected rather than defaulted.
+    var missingDisplayMode = !fields.ContainsKey("displayMode");
+    if (fields.Count != expected.Count - (missingDisplayMode ? 1 : 0) ||
+        expected.Where(pair => pair.Key != "displayMode" || !missingDisplayMode)
+          .Any(pair => !fields.TryGetValue(pair.Key, out var actual) || !SameScalar(actual, pair.Value)))
       throw new InvalidDataException("壁纸参数记录损坏，已保留原文件。");
     return value;
   }

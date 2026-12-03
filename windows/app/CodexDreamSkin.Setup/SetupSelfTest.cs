@@ -22,6 +22,7 @@ internal static class SetupSelfTest
     {
     void Pass(string name) => File.AppendAllText(log, "PASS " + name + Environment.NewLine);
     var one = Payload(root, "one"); var two = Payload(root, "two");
+    UpdateCommandSelfTest.Run(Path.Combine(root, "update-command")); Pass("automatic update command uses private atomic-install and restart fixtures");
     CheckHeadless(root, one); Pass("headless install parsing / shared mutex contention / JSON receipts / errors create no GUI");
     var registration = new FakeRegistration(); var exit = new FakeExit(); var engine = new InstallEngine(registration, exit);
     var install = Path.Combine(root, "normal", "App");

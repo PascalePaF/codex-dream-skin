@@ -91,6 +91,16 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     TitleBarHost.Content = caption;
     FitSelector.ItemsSource = ManagerViewModel.FitChoices;
     ExpandedFitSelector.ItemsSource = ManagerViewModel.FitChoices;
+    var displayModes = new[] {
+      new UiChoice<WallpaperDisplayMode>(WallpaperDisplayMode.Original, "原始"),
+      new UiChoice<WallpaperDisplayMode>(WallpaperDisplayMode.DarkWallpaperPriority, "深色界面 · 壁纸优先"),
+      new UiChoice<WallpaperDisplayMode>(WallpaperDisplayMode.LightWallpaperPriority, "浅色界面 · 壁纸优先"),
+      new UiChoice<WallpaperDisplayMode>(WallpaperDisplayMode.DarkReadingPriority, "深色界面 · 阅读优先"),
+      new UiChoice<WallpaperDisplayMode>(WallpaperDisplayMode.LightReadingPriority, "浅色界面 · 阅读优先"),
+    };
+    DisplayModeSelector.ItemsSource = displayModes;
+    ExpandedDisplayModeSelector.ItemsSource = displayModes;
+    InitializeLibraryFilters();
     CardSizeSelector.ItemsSource = new[] { new UiChoice<int>(180, "小"), new UiChoice<int>(226, "中"), new UiChoice<int>(300, "大") };
     CloseBehaviorSelector.ItemsSource = new[] { new UiChoice<bool>(true, "隐藏到托盘"), new UiChoice<bool>(false, "退出管理器") };
     GenerationDurationSelector.ItemsSource = new[] { new UiChoice<int>(5, "5 秒"), new UiChoice<int>(10, "10 秒"),
@@ -625,12 +635,12 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   { RevealEditor.CancelEdit(); ExpandedRevealEditor.CancelEdit(); AdvancedPanel.CancelEdits(); await _viewModel.RestoreAsync(); }
   private void OnRevealCommitted(object? sender, InlineTextCommittedEventArgs args)
   {
-    if (int.TryParse(args.NewText, NumberStyles.Integer, CultureInfo.CurrentCulture, out var value) && value is >= 0 and <= 60)
+    if (int.TryParse(args.NewText, NumberStyles.Integer, CultureInfo.CurrentCulture, out var value) && value is >= 0 and <= 100)
       _viewModel.RevealPercent = value;
     else
     {
       args.Cancel = true;
-      _viewModel.ReportError(new ArgumentException("请输入 0 到 60 之间的整数。"));
+      _viewModel.ReportError(new ArgumentException("请输入 0 到 100 之间的整数。"));
     }
   }
   private async void OnGroupNameCommitted(object? sender, InlineTextCommittedEventArgs args)
@@ -778,6 +788,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   {
     var menu = PrepareContextMenu(WallpaperItems.ContextMenu);
     AddMenuItem(menu, "选择并预览", () => { _viewModel.SelectedWallpaper = card; return Task.CompletedTask; });
+    AddMenuItem(menu, _viewModel.IsFavorite(card) ? "取消收藏" : "收藏壁纸", () => _viewModel.ToggleFavoriteAsync(card));
     var groups = new WpfMenuItem { Header = "加入分组" };
     foreach (var group in _viewModel.Groups.Where(group => group.IsCustom))
     {
@@ -881,7 +892,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
       Title = "添加本地壁纸", Multiselect = true, CheckFileExists = true,
       Filter = "壁纸|*.png;*.jpg;*.jpeg;*.webp;*.mp4;*.webm",
     };
-    if (picker.ShowDialog(this) == true) await _viewModel.AddLocalFilesAsync(picker.FileNames);
+    if (ShowNativePicker(picker) == true) await _viewModel.AddLocalFilesAsync(picker.FileNames);
   }
   private async void OnImportWallpaperEngine(object sender, RoutedEventArgs args) =>
     await ManagerDialogs.ImportWallpaperEngineAsync(this, _viewModel);
@@ -890,7 +901,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   private async void OnChooseLibrary(object sender, RoutedEventArgs args)
   {
     var picker = new Microsoft.Win32.OpenFolderDialog { Title = "选择壁纸库目录", InitialDirectory = _viewModel.LibraryPath };
-    if (picker.ShowDialog(this) == true) await _viewModel.SetLibraryPathAsync(picker.FolderName);
+    if (ShowNativePicker(picker) == true) await _viewModel.SetLibraryPathAsync(picker.FolderName);
   }
   private void OnOpenLibrary(object sender, RoutedEventArgs args) => OpenExplorer(_viewModel.LibraryPath, select: false);
   private void OpenExplorer(string path, bool select)

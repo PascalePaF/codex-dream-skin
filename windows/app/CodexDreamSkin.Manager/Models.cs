@@ -135,6 +135,14 @@ internal sealed class AppSettings
   public bool AutoGenerateEnabled { get; set; } = true;
   public bool AutoGenerateVideo { get; set; } = true;
   public int AutoGenerateVideoSeconds { get; set; } = 10;
+  public int CacheLimitGiB { get; set; } = 10;
+  public bool AutoCheckUpdates { get; set; } = true;
+  public bool AutoDownloadUpdates { get; set; } = true;
+  public bool GenerateOnlyOnAcPower { get; set; }
+  public bool GenerateOnlyWhenIdle { get; set; }
+  public bool PauseGenerationWhenFullscreen { get; set; }
+  public int GenerationIdleSeconds { get; set; } = 60;
+  public List<string> FavoriteWallpaperKeys { get; set; } = new();
   public List<WallpaperEngineReference> WallpaperEngineImports { get; set; } = new();
   public double SidebarFraction { get; set; } = 0.18;
   public double LibraryFraction { get; set; } = 54d / 82d;

@@ -11,7 +11,7 @@ internal static class WallpaperPresentationStorage
     value.Validate();
     return JsonSerializer.Serialize(new
     {
-      schemaVersion = 1, revealPercent = value.RevealPercent, fit = value.Fit.ToString(),
+      schemaVersion = 1, revealPercent = value.RevealPercent, fit = value.Fit.ToString(), displayMode = value.DisplayMode.ToString(),
       zoomPercent = value.ZoomPercent, offsetXPercent = value.OffsetXPercent, offsetYPercent = value.OffsetYPercent,
       exposure = value.Exposure, temperature = value.Temperature, tint = value.Tint,
       highlights = value.Highlights, shadows = value.Shadows, whites = value.Whites, blacks = value.Blacks, vibrance = value.Vibrance,
@@ -26,8 +26,9 @@ internal static class WallpaperPresentationStorage
     if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("schemaVersion", out var schema) ||
         schema.ValueKind != JsonValueKind.Number || !schema.TryGetInt32(out var version) || version != 1)
       return WallpaperPresentation.Default;
-    return new WallpaperPresentation(Integer("revealPercent", 25, 0, 60), WallpaperPresentation.ReadStoredFit(root))
+    return new WallpaperPresentation(Integer("revealPercent", 25, 0, 100), WallpaperPresentation.ReadStoredFit(root))
     {
+      DisplayMode = ReadDisplayMode(root),
       ZoomPercent = Number("zoomPercent", 100, 25, 300),
       OffsetXPercent = Number("offsetXPercent", 0, -100, 100),
       OffsetYPercent = Number("offsetYPercent", 0, -100, 100),
@@ -58,5 +59,14 @@ internal static class WallpaperPresentationStorage
       element.TryGetDouble(out var number) && double.IsFinite(number) && number >= min && number <= max ? number : fallback;
     bool Boolean(string key, bool fallback) => root.TryGetProperty(key, out var element) &&
       element.ValueKind is JsonValueKind.True or JsonValueKind.False ? element.GetBoolean() : fallback;
+  }
+
+  private static WallpaperDisplayMode ReadDisplayMode(JsonElement root)
+  {
+    if (!root.TryGetProperty("displayMode", out var field) || field.ValueKind != JsonValueKind.String)
+      return WallpaperDisplayMode.Original;
+    var text = field.GetString();
+    return Enum.TryParse<WallpaperDisplayMode>(text, out var mode) && Enum.IsDefined(mode) &&
+      string.Equals(text, mode.ToString(), StringComparison.Ordinal) ? mode : WallpaperDisplayMode.Original;
   }
 }

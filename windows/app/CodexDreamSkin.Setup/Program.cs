@@ -8,6 +8,10 @@ internal static class Program
   [STAThread]
   public static int Main(string[] args)
   {
+    if (args.Length > 0 && args[0] == "--update-from")
+      return UpdateCommand.Run(args, SetupPayload.Embedded,
+        () => new InstallEngine(new WindowsRegistration(), new ManagerExit()),
+        () => SetupOperationLease.TryAcquire(), new UpdateProcesses(), Console.Out, Console.Error);
     if (args.Length > 0 && args[0] == "--install-to")
       return InstallCommand.Run(args, SetupPayload.Embedded,
         () => new InstallEngine(new WindowsRegistration(), new ManagerExit()),

@@ -57,6 +57,11 @@ internal static class WallpaperLibraryState
     if (settings.LibraryGroupOrder is null) { settings.LibraryGroupOrder = new(); changed = true; }
     if (settings.BuiltInGroupNames is null) { settings.BuiltInGroupNames = new(StringComparer.Ordinal); changed = true; }
     if (settings.ExcludedWallpaperKeys is null) { settings.ExcludedWallpaperKeys = new(); changed = true; }
+    if (settings.FavoriteWallpaperKeys is null) { settings.FavoriteWallpaperKeys = new(); changed = true; }
+    CheckLimit(settings.FavoriteWallpaperKeys.Count, MaximumItems);
+    changed |= NormalizePaths(settings.FavoriteWallpaperKeys);
+    if (settings.CacheLimitGiB is < 1 or > 1024) { settings.CacheLimitGiB = 10; changed = true; }
+    if (settings.GenerationIdleSeconds is < 15 or > 3600) { settings.GenerationIdleSeconds = 60; changed = true; }
     if (settings.LocalWallpaperPaths is null) { settings.LocalWallpaperPaths = new(); changed = true; }
     if (settings.LocalWallpaperNames is null) { settings.LocalWallpaperNames = new(StringComparer.OrdinalIgnoreCase); changed = true; }
     CheckLimit(settings.LocalWallpaperNames.Count, MaximumItems);

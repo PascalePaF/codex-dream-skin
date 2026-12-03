@@ -1,0 +1,290 @@
+using System.Diagnostics;
+
+namespace CodexDreamSkin.Manager;
+
+internal sealed record ManagerUpdateStatus(string Text, string Version = "", double Progress = 0,
+  bool Busy = false, bool Ready = false, bool CanInstall = false, bool Error = false);
+internal sealed record ManagerUpdateSchedule(int Schema, long LastCheckUtcTicks, long NextCheckUtcTicks, long DeferredUntilUtcTicks, string? PendingVersion = null);
+
+// All entry points run on the owner's UI context. Long IO is asynchronous or
+// on a worker; no synchronous wait from the UI and no lifetime tied to Setup.
+internal sealed class ManagerUpdateCoordinator : IDisposable
+{
+  private readonly string _version, _executable;
+  private readonly GitHubUpdateClient _client;
+  private readonly Func<bool> _canInstall;
+  private readonly Func<CancellationToken, Task<bool>> _reserve;
+  private readonly Action _release;
+  private readonly Action<ManagerUpdateTicket> _launch;
+  private readonly Func<DateTime> _utcNow;
+  private readonly CancellationTokenSource _stop = new();
+  private readonly SemaphoreSlim _operation = new(1, 1);
+  private Task _initialization = Task.CompletedTask, _loop = Task.CompletedTask, _active = Task.CompletedTask, _watch = Task.CompletedTask;
+  private ManagerUpdateInstallation? _installation;
+  private GitHubUpdateRelease? _available;
+  private string? _download;
+  private ManagerUpdateSchedule _schedule = new(1, 0, 0, 0);
+  private string? _scheduleHash;
+  private bool _autoCheck, _autoDownload, _started, _handedOff, _reserved, _disposed, _scheduleWritable = true;
+  private string? _installationError;
+  private long _nextInstallAttemptUtcTicks;
+  public ManagerUpdateStatus Status { get; private set; } = new("尚未检查更新");
+  public event EventHandler? StatusChanged;
+  internal ManagerUpdateCoordinator(string version, string executable, GitHubUpdateClient client,
+    Func<bool> canInstall, Func<CancellationToken, Task<bool>> reserve, Action release,
+    Action<ManagerUpdateTicket>? launch = null, Func<DateTime>? utcNow = null)
+  { _version = version; _executable = executable; _client = client; _canInstall = canInstall; _reserve = reserve; _release = release;
+    _launch = launch ?? (ticket => Launch(ticket, _stop.Token)); _utcNow = utcNow ?? (() => DateTime.UtcNow); }
+  public void Start(bool autoCheck, bool autoDownload, bool runTimer = true)
+  {
+    if (_started) return; _started = true; _autoCheck = autoCheck; _autoDownload = autoDownload;
+    _initialization = InitializeAsync(); if (runTimer) _loop = LoopAsync();
+  }
+  private async Task InitializeAsync()
+  {
+    try
+    {
+      _installation = await Task.Run(() => ManagerUpdateProtocol.Inspect(_executable, _version, _stop.Token), _stop.Token);
+      Directory.CreateDirectory(_installation.Cache); ManagerUpdateProtocol.Safe(_installation.Cache);
+      await Task.Run(() => ManagerUpdateProtocol.PruneInstalledDownloads(_installation, _stop.Token), _stop.Token);
+      var path = SchedulePath;
+      if (File.Exists(path))
+      {
+        _schedule = ManagerUpdateProtocol.Read<ManagerUpdateSchedule>(path);
+        if (_schedule.Schema != 1 || !Ticks(_schedule.LastCheckUtcTicks) || !Ticks(_schedule.NextCheckUtcTicks) || !Ticks(_schedule.DeferredUntilUtcTicks) ||
+            _schedule.NextCheckUtcTicks > _utcNow().AddDays(7).Ticks || _schedule.DeferredUntilUtcTicks > _utcNow().AddDays(7).Ticks ||
+            (_schedule.PendingVersion is not null && !GitHubUpdateVersion.TryParse(_schedule.PendingVersion, out _)))
+          throw new InvalidDataException("更新计划记录无效，已暂停自动更新。");
+        _scheduleHash = ManagerUpdateProtocol.Hash(path);
+        if (_schedule.PendingVersion is not null && GitHubUpdateVersion.Parse(_schedule.PendingVersion).CompareTo(GitHubUpdateVersion.Parse(_version)) > 0)
+          _schedule = _schedule with { NextCheckUtcTicks = Math.Min(_schedule.NextCheckUtcTicks,
+            Math.Max(_utcNow().Ticks, _schedule.LastCheckUtcTicks + TimeSpan.FromMinutes(1).Ticks)) };
+      }
+      Change(new(_autoCheck ? "将自动检查 GitHub 正式版本" : "自动检查已关闭"));
+    }
+    catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
+    catch (Exception error)
+    {
+      if (_installation is null) _installationError = error.Message;
+      else _scheduleWritable = false;
+      Change(new(error.Message, Error: true));
+    }
+  }
+  private static bool Ticks(long ticks) => ticks >= 0 && ticks <= DateTime.MaxValue.Ticks;
+  private string SchedulePath => ManagerUpdateProtocol.Child(_installation!.Cache, "update-schedule.json");
+  public void SetOptions(bool autoCheck, bool autoDownload)
+  {
+    _autoCheck = autoCheck; _autoDownload = autoDownload;
+    if (Status.Ready && !Status.Busy && !_handedOff) Change(Status with { Text = ReadyText });
+    if (!Status.Busy && !Status.Ready && _available is null && !_handedOff)
+      Change(new(autoCheck ? "自动检查已开启" : "自动检查已关闭"));
+  }
+  private async Task LoopAsync()
+  {
+    try
+    {
+      await _initialization; await Task.Delay(TimeSpan.FromSeconds(30), _stop.Token);
+      while (!_stop.IsCancellationRequested)
+      {
+        await TickAsync(); await Task.Delay(TimeSpan.FromSeconds(30), _stop.Token);
+      }
+    }
+    catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
+    catch (Exception error) { Change(new("自动更新已暂停：" + error.Message, Error: true)); }
+  }
+  internal async Task TickAsync()
+  {
+    await _initialization;
+    if (_disposed || _stop.IsCancellationRequested || _handedOff || !_scheduleWritable || !_autoCheck) return;
+    if (_autoCheck && _utcNow().Ticks >= _schedule.NextCheckUtcTicks && !Status.Busy)
+      await CheckAsync(manual: false);
+    if (_autoCheck && _autoDownload && _available is not null && _installation is not null && !Status.Busy &&
+        _utcNow().Ticks >= _schedule.DeferredUntilUtcTicks && _canInstall())
+      await InstallAsync(manual: false);
+  }
+  public Task CheckAsync(bool manual = true)
+  {
+    if (_disposed || _stop.IsCancellationRequested || _handedOff || !_operation.Wait(0)) return Task.CompletedTask;
+    _active = CheckCoreAsync(manual); return _active;
+  }
+  private async Task CheckCoreAsync(bool manual)
+  {
+    try
+    {
+      await _initialization;
+      if (!_scheduleWritable) throw new IOException("更新记录无法安全保存，请检查更新文件夹后重试。");
+      var now = _utcNow();
+      if (manual && now.Ticks < _schedule.LastCheckUtcTicks + TimeSpan.FromMinutes(1).Ticks)
+      { Change(Status with { Text = "刚刚检查过更新，请一分钟后重试。", Busy = false }); return; }
+      _schedule = _schedule with { LastCheckUtcTicks = now.Ticks, NextCheckUtcTicks = now.AddMinutes(30).Ticks };
+      PersistSchedule();
+      Change(new("正在检查 GitHub 正式版本…", Busy: true));
+      var available = await _client.CheckAsync(_version, _stop.Token);
+      _available = available; _download = null;
+      _schedule = _schedule with { NextCheckUtcTicks = now.AddHours(24).Ticks, PendingVersion = available?.Version }; PersistSchedule();
+      if (available is null)
+      { Change(new(_installationError is null ? "当前已是最新正式版本" : "当前已是最新正式版本；" + _installationError)); return; }
+      if (_installation is null)
+      { Change(new("发现新版本；" + _installationError, available.Version, Error: true)); return; }
+      Change(new("发现新版本，等待下载", available.Version, CanInstall: true));
+      if (_autoDownload && (manual || _autoCheck)) await DownloadAsync();
+    }
+    catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
+    catch (Exception error) { Change(new("更新检查未完成：" + SafeError(error), _available?.Version ?? "", Error: true)); }
+    finally { _operation.Release(); }
+  }
+  private async Task DownloadAsync()
+  {
+    if (_available is null || _installation is null) return;
+    var release = _available;
+    Change(new("正在下载并校验更新…", release.Version, Busy: true));
+    var progress = new Progress<double>(percent =>
+    {
+      if (!_disposed && !_handedOff && Status.Busy && _available == release)
+        Change(Status with { Progress = Math.Clamp(percent, 0, 100) });
+    });
+    _download = await _client.DownloadAsync(_installation, release, progress, _stop.Token);
+    Change(new(ReadyText, release.Version, 100, Ready: true, CanInstall: true));
+  }
+  private string ReadyText => _autoCheck && _autoDownload ? "更新已验证，空闲时自动安装并重启皮肤管理器" : "更新已验证，可手动安装并重启皮肤管理器";
+  public Task InstallAsync(bool manual = true)
+  {
+    if (_disposed || _stop.IsCancellationRequested || _handedOff || !_operation.Wait(0)) return Task.CompletedTask;
+    _active = InstallCoreAsync(manual); return _active;
+  }
+  private async Task InstallCoreAsync(bool manual)
+  {
+    try
+    {
+      await _initialization;
+      if (_installation is null || _available is null) throw new IOException(_installationError ?? "请先检查新版本。");
+      if (!_scheduleWritable) throw new IOException("更新计划无法保存，当前版本保持不变。");
+      if (_utcNow().Ticks < _nextInstallAttemptUtcTicks) return;
+      if (!manual && (!(_autoCheck && _autoDownload) || _utcNow().Ticks < _schedule.DeferredUntilUtcTicks)) return;
+      if (!_canInstall())
+      { Change(Status with { Text = "更新等待空闲：请先完成导入、应用或参数编辑。", Busy = false }); return; }
+      _nextInstallAttemptUtcTicks = _utcNow().AddMinutes(1).Ticks;
+      if (_download is null) await DownloadAsync();
+      // Re-fetch authoritative metadata immediately before execution. A removed,
+      // republished, draft or changed asset must never use a cached old decision.
+      Change(Status with { Text = "正在复核发布版本与安装身份…", Busy = true });
+      var live = await _client.CheckAsync(_version, _stop.Token);
+      if (live != _available) throw new IOException("发布资产已变化，请重新检查更新。");
+      var current = await Task.Run(() => ManagerUpdateProtocol.Inspect(_executable, _version, _stop.Token), _stop.Token);
+      if (current.Manifest.InstallationId != _installation.Manifest.InstallationId || current.ManifestSha256 != _installation.ManifestSha256)
+        throw new IOException("安装目录已变化，自动更新已停止。");
+      await Task.Run(() => ManagerUpdateProtocol.Verify(_download!, _available.Setup.Size, _available.Setup.Sha256, _stop.Token), _stop.Token);
+      if (!_canInstall() || !await _reserve(_stop.Token))
+      { Change(Status with { Text = "更新等待空闲，当前编辑保持不变。", Busy = false }); return; }
+      _reserved = true;
+      _stop.Token.ThrowIfCancellationRequested();
+      using var process = Process.GetCurrentProcess();
+      var ticket = new ManagerUpdateTicket(1, Guid.NewGuid().ToString("N"), current.Root, current.Manifest.InstallationId,
+        _version, current.ManifestSha256, _available.Version, _download!, _available.Setup.Size, _available.Setup.Sha256,
+        process.Id, process.StartTime.ToUniversalTime().Ticks, _utcNow().Ticks);
+      ManagerUpdateProtocol.WriteNew(ManagerUpdateProtocol.TicketPath(ticket), ticket);
+      // Save the backoff before releasing control. A failed Setup is not
+      // launched over and over after a restart or while the manager is busy.
+      _schedule = _schedule with { DeferredUntilUtcTicks = _utcNow().AddHours(1).Ticks }; PersistSchedule();
+      await Task.Run(() => _launch(ticket), _stop.Token); _handedOff = true;
+      Change(new("正在安装更新，完成后重新打开皮肤管理器。官方 Codex 保持运行。", ticket.Version, 100, Busy: true));
+      _watch = WatchReceiptAsync(ticket);
+    }
+    catch (OperationCanceledException) when (_stop.IsCancellationRequested) { ReleaseReservation(); }
+    catch (Exception error)
+    {
+      ReleaseReservation();
+      _schedule = _schedule with { DeferredUntilUtcTicks = _utcNow().AddHours(1).Ticks };
+      try { PersistSchedule(); } catch (Exception) { _scheduleWritable = false; }
+      Change(new("更新未安装：" + SafeError(error), _available?.Version ?? "", Ready: _download is not null, CanInstall: _available is not null && _installation is not null, Error: true));
+    }
+    finally { _operation.Release(); }
+  }
+  private async Task WatchReceiptAsync(ManagerUpdateTicket ticket)
+  {
+    try
+    {
+      var path = ManagerUpdateProtocol.ReceiptPath(ticket);
+      for (var attempt = 0; attempt < 180; attempt++)
+      {
+        await Task.Delay(1000, _stop.Token);
+        if (!File.Exists(path)) continue;
+        var receipt = ManagerUpdateProtocol.Read<ManagerUpdateReceipt>(path);
+        if (receipt.Schema != 1 || receipt.Id != ticket.Id || receipt.Version != ticket.Version || receipt.Message?.Length > 800)
+          throw new InvalidDataException("更新结果记录无效。");
+        _handedOff = false; ReleaseReservation();
+        Change(new(receipt.Ok ? "更新已安装" : "更新未完成，已保留当前版本：" + receipt.Message,
+          ticket.Version, receipt.Ok ? 100 : 0, Error: !receipt.Ok));
+        return;
+      }
+      throw new IOException("安装交接等待超时，请查看更新文件夹中的结果记录后再试。");
+    }
+    catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
+    catch (Exception error)
+    {
+      // Do not launch another installer after an unknown handoff outcome.
+      ReleaseReservation(); Change(new("自动更新已暂停：" + SafeError(error), ticket.Version, Error: true));
+    }
+  }
+  public Task DeferAsync()
+  {
+    if (_handedOff || _disposed) return Task.CompletedTask;
+    try
+    {
+      _schedule = _schedule with { DeferredUntilUtcTicks = _utcNow().AddHours(1).Ticks }; PersistSchedule();
+      Change(Status with { Text = "更新已延期一小时；当前版本继续运行。" });
+    }
+    catch (Exception error) { Change(Status with { Text = "无法保存延期：" + SafeError(error), Error = true }); }
+    return Task.CompletedTask;
+  }
+  private void PersistSchedule()
+  {
+    if (_installation is null) return;
+    if (!_scheduleWritable) throw new IOException("更新计划不可写。");
+    var path = SchedulePath; ManagerUpdateProtocol.Safe(path);
+    var lockPath = ManagerUpdateProtocol.Child(_installation.Cache, "schedule.lock");
+    ManagerUpdateProtocol.Safe(lockPath);
+    using var held = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    if (File.Exists(path) ? _scheduleHash != ManagerUpdateProtocol.Hash(path) : _scheduleHash is not null)
+    { _scheduleWritable = false; throw new IOException("更新计划已被其他实例修改。"); }
+    var temporary = ManagerUpdateProtocol.Child(_installation.Cache, ".schedule-" + Guid.NewGuid().ToString("N") + ".json");
+    ManagerUpdateProtocol.WriteNew(temporary, _schedule);
+    try
+    {
+      if (File.Exists(path)) File.Replace(temporary, path, null); else File.Move(temporary, path);
+      _scheduleHash = ManagerUpdateProtocol.Hash(path);
+    }
+    finally { if (File.Exists(temporary)) { ManagerUpdateProtocol.Safe(temporary); File.Delete(temporary); } }
+  }
+  private static void Launch(ManagerUpdateTicket ticket, CancellationToken cancellation)
+  {
+    ManagerUpdateProtocol.Verify(ticket.SetupPath, ticket.SetupLength, ticket.SetupSha256, cancellation);
+    var cache = ManagerUpdateProtocol.Child(ticket.Root, "Updates");
+    var runtime = ManagerUpdateProtocol.Child(cache, "Runtime"); var temporary = ManagerUpdateProtocol.Child(cache, "Temp");
+    Directory.CreateDirectory(runtime); Directory.CreateDirectory(temporary);
+    ManagerUpdateProtocol.Safe(runtime); ManagerUpdateProtocol.Safe(temporary);
+    var start = new ProcessStartInfo(ticket.SetupPath) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = cache };
+    start.ArgumentList.Add("--update-from"); start.ArgumentList.Add(ManagerUpdateProtocol.TicketPath(ticket));
+    start.Environment["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = runtime;
+    start.Environment["TEMP"] = temporary; start.Environment["TMP"] = temporary;
+    // Keep the reviewed bytes non-writable until CreateProcess has opened them.
+    using var held = new FileStream(ticket.SetupPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+    cancellation.ThrowIfCancellationRequested();
+    using var child = Process.Start(start) ?? throw new IOException("无法启动已验证的更新安装器。");
+  }
+  private void Change(ManagerUpdateStatus status) { if (_disposed) return; Status = status; StatusChanged?.Invoke(this, EventArgs.Empty); }
+  private void ReleaseReservation() { if (!_reserved) return; _reserved = false; _release(); }
+  private static string SafeError(Exception error) => error is OperationCanceledException ? "网络操作超时，请稍后重试。" :
+    error.Message.Length > 400 ? error.Message[..400] : error.Message;
+  public async Task StopAsync()
+  {
+    _stop.Cancel();
+    try { await Task.WhenAll(_initialization, _loop, _active, _watch); } catch (OperationCanceledException) { }
+    // In particular, this never waits for the Setup process requesting our exit.
+  }
+  public void Dispose()
+  {
+    if (_disposed) return; _disposed = true; _stop.Cancel(); _client.Dispose();
+    // Outstanding callbacks see _disposed; normal shutdown awaits StopAsync.
+  }
+}

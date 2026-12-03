@@ -20,6 +20,8 @@
   <ItemGroup>
     <Compile Include="..\CodexDreamSkin.Manager\ModernWindowChrome.cs" Link="Shared\ModernWindowChrome.cs" />
     <Compile Include="..\CodexDreamSkin.Manager\BrandResources.cs" Link="Shared\BrandResources.cs" />
+    <Compile Include="..\CodexDreamSkin.Manager\GitHubUpdateVersion.cs" Link="Shared\GitHubUpdateVersion.cs" />
+    <Compile Include="..\CodexDreamSkin.Manager\ManagerUpdateProtocol.cs" Link="Shared\ManagerUpdateProtocol.cs" />
     <EmbeddedResource Include="$(BrandLogo)" LogicalName="DreamSkin.Brand.Logo.png" Condition="Exists('$(BrandLogo)')" />
     <EmbeddedResource Include="$(BrandIcon)" LogicalName="DreamSkin.Brand.Icon.ico" Condition="Exists('$(BrandIcon)')" />
     <EmbeddedResource Include="$(LicenseFile)" LogicalName="Setup.License" Condition="Exists('$(LicenseFile)')" />

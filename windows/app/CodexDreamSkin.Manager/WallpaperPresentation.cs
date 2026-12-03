@@ -3,11 +3,17 @@ using System.Text.Json;
 namespace CodexDreamSkin.Manager;
 
 internal enum WallpaperFitMode { Fill = 0, Fit = 1, Stretch = 2, Center = 3, Tile = 4 }
+internal enum WallpaperDisplayMode
+{
+  Original = 0, DarkWallpaperPriority = 1, LightWallpaperPriority = 2,
+  DarkReadingPriority = 3, LightReadingPriority = 4,
+}
 
 // A selection's settings are immutable once Apply is clicked. Editing the
 // controls while media loads creates a different draft for the next apply.
 internal sealed record WallpaperPresentation(int RevealPercent, WallpaperFitMode Fit)
 {
+  public WallpaperDisplayMode DisplayMode { get; init; } = WallpaperDisplayMode.Original;
   public double ZoomPercent { get; init; } = 100;
   public double OffsetXPercent { get; init; }
   public double OffsetYPercent { get; init; }
@@ -32,8 +38,9 @@ internal sealed record WallpaperPresentation(int RevealPercent, WallpaperFitMode
 
   public void Validate()
   {
-    if (RevealPercent is < 0 or > 60) throw new ArgumentOutOfRangeException(nameof(RevealPercent));
+    if (RevealPercent is < 0 or > 100) throw new ArgumentOutOfRangeException(nameof(RevealPercent));
     if (!Enum.IsDefined(Fit)) throw new ArgumentOutOfRangeException(nameof(Fit));
+    if (!Enum.IsDefined(DisplayMode)) throw new ArgumentOutOfRangeException(nameof(DisplayMode));
     Range(ZoomPercent, 25, 300, nameof(ZoomPercent));
     Range(OffsetXPercent, -100, 100, nameof(OffsetXPercent));
     Range(OffsetYPercent, -100, 100, nameof(OffsetYPercent));
@@ -58,6 +65,11 @@ internal sealed record WallpaperPresentation(int RevealPercent, WallpaperFitMode
     if (!double.IsFinite(value) || value < minimum || value > maximum)
       throw new ArgumentOutOfRangeException(name);
   }
+
+  // The complete 0..255 native range is intentional. Zero makes the whole
+  // official window invisible and mouse-transparent; it is never alpha 1.
+  internal static byte WindowAlphaForReveal(int percent) =>
+    (byte)Math.Round(255 * (1 - Math.Clamp(percent, 0, 100) / 100d));
 
   internal static WallpaperFitMode ReadStoredFit(JsonElement root)
   {

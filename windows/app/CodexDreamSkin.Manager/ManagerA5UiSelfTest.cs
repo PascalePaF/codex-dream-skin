@@ -440,7 +440,7 @@ internal static class ManagerA5UiSelfTest
       { RoutedEvent = System.Windows.Input.Keyboard.LostKeyboardFocusEvent });
     DrainDispatcher();
     Require(!editor.IsEditing && model.RevealPercent == 26, "Leaving the inline editor did not commit its value.");
-    foreach (var invalid in new[] { "99", "-1", "abc" })
+    foreach (var invalid in new[] { "101", "-1", "abc" })
     {
       editor.BeginEdit(); editor.Editor.Text = invalid;
       Require(!editor.CommitEdit(), "Invalid inline input returned success: " + invalid);
