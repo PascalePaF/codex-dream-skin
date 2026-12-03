@@ -96,10 +96,19 @@ internal sealed record LibraryGroup(string Id, string Name)
 
 internal sealed record FitChoice(WallpaperFitMode Value, string Label);
 
-internal sealed class ManagerViewModel : ObservableState, IDisposable
+internal sealed partial class ManagerViewModel : ObservableState, IDisposable
 {
   private readonly DreamSkinService _service;
   private readonly SettingsStore _store;
+  private readonly WallpaperPresentationProfiles _presentationStore;
+  private readonly Dictionary<string, WallpaperEditHistory> _presentationHistories = new(StringComparer.OrdinalIgnoreCase);
+  private Dictionary<string, WallpaperPresentation> _presentations = new(StringComparer.OrdinalIgnoreCase);
+  private readonly object _presentationGate = new();
+  private readonly object _presentationStorageGate = new();
+  private string? _presentationKey;
+  private Exception? _presentationLoadError;
+  private long _presentationRevision, _savedPresentationRevision;
+  private CancellationTokenSource? _presentationSaveDelay;
   private readonly Func<string, string?, CancellationToken, Task<IReadOnlyList<WallpaperItem>>> _loadLibrary;
   private readonly Dictionary<WallpaperCard, (long Revision, Task Task)> _thumbnailLoads = new();
   private readonly bool _enableStartupIntegration;
@@ -158,7 +167,10 @@ internal sealed class ManagerViewModel : ObservableState, IDisposable
     _loadLibrary = loadLibrary ?? new WallpaperCatalog().LoadAsync;
     _fileRemoval = fileRemoval ?? new WallpaperFileRemoval(Path.Combine(service.NativeDataRoot, "file-removal-journal"));
     _settings = store.Load();
-    _draft = service.GetPresentation();
+    _draft = WallpaperPresentation.Default;
+    _presentationStore = new WallpaperPresentationProfiles(Path.Combine(service.NativeDataRoot, "wallpaper-presentations.json"));
+    try { _presentations = _presentationStore.Load(); }
+    catch (Exception error) { _presentationLoadError = error; }
     RefreshGroups();
   }
 
@@ -209,8 +221,7 @@ internal sealed class ManagerViewModel : ObservableState, IDisposable
     set
     {
       value = Math.Clamp(value, 0, 60);
-      if (value == _draft.RevealPercent) return;
-      _draft = _draft with { RevealPercent = value }; Changed(); DraftChanged();
+      SetDraft(_draft with { RevealPercent = value });
     }
   }
   public WallpaperFitMode FitMode
@@ -219,7 +230,7 @@ internal sealed class ManagerViewModel : ObservableState, IDisposable
     set
     {
       if (!Enum.IsDefined(value) || value == _draft.Fit) return;
-      _draft = _draft with { Fit = value }; Changed(); DraftChanged();
+      SetDraft(_draft with { Fit = value });
     }
   }
   public bool IsApplying { get => _isApplying; private set { if (Set(ref _isApplying, value)) ApplyAvailabilityChanged(); } }
@@ -324,18 +335,124 @@ internal sealed class ManagerViewModel : ObservableState, IDisposable
     get => _draft.PauseOnBattery;
     set => SetDraft(_draft with { PauseOnBattery = value });
   }
-  private void SetDraft(WallpaperPresentation next, [CallerMemberName] string? property = null)
+  private void SetDraft(WallpaperPresentation next, [CallerMemberName] string? property = null, bool notifyAll = false)
   {
+    if (_disposed) return;
     if (next == _draft) return;
     try { next.Validate(); }
     catch (ArgumentException error) { Changed(property); ReportError(error); return; }
-    _draft = next; Changed(property); DraftChanged();
+    CurrentSettingsHistory?.Set(next);
+    _draft = next;
+    if (notifyAll) NotifyPresentationProperties(); else Changed(property);
+    DraftChanged(); RememberDraft(); NotifySettingsHistory(); SchedulePresentationSave();
   }
   public void ResetAdvancedSettings()
   {
     var next = WallpaperPresentation.Default with { RevealPercent = _draft.RevealPercent, Fit = _draft.Fit };
-    if (next == _draft) return;
-    _draft = next; NotifyPresentationProperties(); DraftChanged();
+    FinishSettingsEdit();
+    SetDraft(next, notifyAll: true);
+  }
+  public event EventHandler? WallpaperSelectionChanging;
+  private WallpaperEditHistory? CurrentSettingsHistory => _presentationKey is { } key &&
+    _presentationHistories.TryGetValue(key, out var history) ? history : null;
+  public bool CanUndo => !_disposed && CurrentSettingsHistory?.CanUndo == true;
+  public bool CanRedo => !_disposed && CurrentSettingsHistory?.CanRedo == true;
+  public int UndoHistoryLimit
+  {
+    get => _settings.UndoHistoryLimit;
+    set
+    {
+      if (value == UndoHistoryLimit || _disposed) return;
+      if (value is < 1 or > 100) { Changed(); ReportError(new ArgumentOutOfRangeException(nameof(UndoHistoryLimit), "历史记录步数须为 1–100。")); return; }
+      try
+      {
+        SaveSettings(settings => settings.UndoHistoryLimit = value);
+        foreach (var history in _presentationHistories.Values) history.SetCapacity(value);
+        Changed(); NotifySettingsHistory();
+      }
+      catch (Exception error) { Changed(); ReportError(error); }
+    }
+  }
+  public void BeginSettingsEdit()
+  {
+    if (_disposed) return;
+    CancelPresentationSave(); CurrentSettingsHistory?.BeginEdit(); NotifySettingsHistory();
+  }
+  public void EndSettingsEdit()
+  {
+    if (_disposed) return;
+    CurrentSettingsHistory?.EndEdit(); NotifySettingsHistory();
+    if (CurrentSettingsHistory?.IsEditing != true && FlushPresentationProfiles() is { } error) ReportError(error);
+  }
+  private void FinishSettingsEdit()
+  { CurrentSettingsHistory?.EndEdit(all: true); NotifySettingsHistory(); }
+  public void UndoSettings() => ReplaySettings(redo: false);
+  public void RedoSettings() => ReplaySettings(redo: true);
+  private void ReplaySettings(bool redo)
+  {
+    if (_disposed || CurrentSettingsHistory is not { } history) return;
+    FinishSettingsEdit();
+    if (!(redo ? history.Redo() : history.Undo())) return;
+    _draft = history.Current; NotifyPresentationProperties(); DraftChanged();
+    RememberDraft(); NotifySettingsHistory(); SchedulePresentationSave();
+  }
+  private void NotifySettingsHistory() { Changed(nameof(CanUndo)); Changed(nameof(CanRedo)); }
+  private void RememberDraft()
+  {
+    if (_presentationKey is not { } key) return;
+    lock (_presentationGate)
+    {
+      if (_presentations.TryGetValue(key, out var previous) && previous == _draft) return;
+      _presentations[key] = _draft; _presentationRevision++;
+    }
+  }
+  private void CancelPresentationSave()
+  {
+    try { _presentationSaveDelay?.Cancel(); } catch (ObjectDisposedException) { }
+    _presentationSaveDelay?.Dispose(); _presentationSaveDelay = null;
+  }
+  private void SchedulePresentationSave()
+  {
+    CancelPresentationSave();
+    if (_disposed || _presentationKey is null || CurrentSettingsHistory?.IsEditing == true) return;
+    var delay = _presentationSaveDelay = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+    _ = SavePresentationAfterDelayAsync(delay.Token);
+  }
+  private async Task SavePresentationAfterDelayAsync(CancellationToken token)
+  {
+    try { await Task.Delay(500, token).ConfigureAwait(false); token.ThrowIfCancellationRequested(); PersistPresentationProfiles(); }
+    catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    catch (Exception error)
+    {
+      void Report()
+      {
+        lock (_presentationGate)
+          if (_disposed || _presentationRevision == _savedPresentationRevision) return;
+        ReportError(error);
+      }
+      if (_uiContext is null) Report(); else _uiContext.Post(_ => Report(), null);
+    }
+  }
+  private Exception? FlushPresentationProfiles()
+  {
+    CancelPresentationSave();
+    try { PersistPresentationProfiles(); return null; } catch (Exception error) { return error; }
+  }
+  private void PersistPresentationProfiles()
+  {
+    // Serialize flushes with the background debounce. Snapshot under a separate
+    // short lock so dragging never waits for a complete disk write.
+    lock (_presentationStorageGate)
+    {
+      Dictionary<string, WallpaperPresentation> snapshot; long revision;
+      lock (_presentationGate)
+      {
+        if (_disposed || _presentationRevision == _savedPresentationRevision) return;
+        snapshot = new(_presentations, StringComparer.OrdinalIgnoreCase); revision = _presentationRevision;
+      }
+      _presentationStore.Save(snapshot);
+      lock (_presentationGate) _savedPresentationRevision = revision;
+    }
   }
   private void NotifyPresentationProperties()
   {
@@ -620,6 +737,7 @@ internal sealed class ManagerViewModel : ObservableState, IDisposable
       RefreshStatus();
       await ReloadLibraryAsync();
       StartAutoRender();
+      if (_presentationLoadError is { } error) ReportError(error);
     }
     catch (Exception error) { ReportError(error); }
   }
@@ -711,12 +829,28 @@ internal sealed class ManagerViewModel : ObservableState, IDisposable
   private void SelectWallpaper(WallpaperCard card)
   {
     var changedWallpaper = !SameItem(_selectedWallpaper?.Item, card.Item);
+    Exception? persistenceError = null;
+    if (changedWallpaper)
+    {
+      // Editors commit to the previous identity before bindings see a new card.
+      WallpaperSelectionChanging?.Invoke(this, EventArgs.Empty);
+      FinishSettingsEdit(); persistenceError = FlushPresentationProfiles();
+      var key = WallpaperLibraryState.KeyFor(card.Item);
+      if (!_presentationHistories.TryGetValue(key, out var history))
+      {
+        WallpaperPresentation initial;
+        lock (_presentationGate) initial = _presentations.GetValueOrDefault(key, WallpaperPresentation.Default);
+        _presentationHistories[key] = history = new WallpaperEditHistory(initial, UndoHistoryLimit);
+      }
+      _presentationKey = key; _draft = history.Current;
+    }
     if (_selectedWallpaper is not null) _selectedWallpaper.IsSelected = false;
     _selectedWallpaper = card; card.IsSelected = true;
     foreach (var candidate in Wallpapers) candidate.IsSelected = SameItem(candidate.Item, card.Item);
     Changed(nameof(SelectedWallpaper));
-    if (changedWallpaper) DraftChanged();
+    if (changedWallpaper) { NotifyPresentationProperties(); DraftChanged(); NotifySettingsHistory(); }
     else ApplyAvailabilityChanged();
+    if (persistenceError is not null) ReportError(persistenceError);
     if (card.Thumbnail is null) _ = LoadThumbnailsAsync(new[] { card }, _lifetime.Token);
   }
 
@@ -786,6 +920,7 @@ internal sealed class ManagerViewModel : ObservableState, IDisposable
   public async Task ApplyAsync()
   {
     if (!CanApply || _disposed) return;
+    FinishSettingsEdit();
     var item = SelectedWallpaper!.Item;
     var presentation = _draft with { };
     var revision = _draftRevision;
@@ -796,6 +931,7 @@ internal sealed class ManagerViewModel : ObservableState, IDisposable
     ClearMessage();
     try
     {
+      if (FlushPresentationProfiles() is { } saveError) throw saveError;
       await _service.ApplySelectionAsync(item, presentation, _lifetime.Token,
         new InlineProgress<WallpaperApplyProgress>(progress =>
         {
@@ -837,10 +973,12 @@ internal sealed class ManagerViewModel : ObservableState, IDisposable
   public Task RemoveAsync() => RunOperationAsync(() => _service.RemoveWallpaperAsync(_lifetime.Token), "已移除壁纸。", clearApplyFailure: true);
   public Task RestoreAsync()
   {
-    ClearDraft(resetPresentation: true);
-    return RunOperationAsync(() => _service.RestoreOriginalAsync(_lifetime.Token), "已恢复原样。", clearApplyFailure: true);
+    var profileFailure = ClearDraft(resetPresentation: true);
+    return RunOperationAsync(() => _service.RestoreOriginalAsync(_lifetime.Token), "已恢复原样。", clearApplyFailure: true,
+      profileFailure: profileFailure);
   }
-  private async Task RunOperationAsync(Func<Task> operation, string success, bool clearApplyFailure = false)
+  private async Task RunOperationAsync(Func<Task> operation, string success, bool clearApplyFailure = false,
+    PresentationSaveFailure? profileFailure = null)
   {
     try
     {
@@ -851,12 +989,24 @@ internal sealed class ManagerViewModel : ObservableState, IDisposable
         // still-cancelling request alone; its own continuation owns its state.
         if (clearApplyFailure && !IsApplying && ApplyState == WallpaperApplyState.Failed)
         { ApplyState = WallpaperApplyState.Idle; ApplyProgress = 0; ApplyStatusText = ""; }
-        SetMessage(success);
+        SetOperationMessage(success, profileFailure);
       }
     }
     catch (OperationCanceledException) { }
     catch (Exception error) { ReportError(error); }
     finally { if (!_disposed) RefreshStatus(); }
+  }
+
+  private void SetOperationMessage(string success, PresentationSaveFailure? profileFailure)
+  {
+    // A successful restore/removal must not imply that its outgoing draft was
+    // saved. A later successful flush can make an earlier warning obsolete.
+    var unsaved = false;
+    if (profileFailure is { } failure)
+      lock (_presentationGate) unsaved = _savedPresentationRevision < failure.Revision;
+    if (unsaved)
+      SetMessage(success.TrimEnd('。') + "，但壁纸参数未保存。当前会话仍保留这些设置。\n" + profileFailure!.Value.Error.Message, true);
+    else SetMessage(success);
   }
 
   public void RefreshStatus()
@@ -980,8 +1130,8 @@ internal sealed class ManagerViewModel : ObservableState, IDisposable
     try
     {
       SaveSettings(settings => WallpaperLibraryState.RemoveFromLibrary(settings, item.Item));
-      if (SameItem(item.Item, SelectedWallpaper?.Item)) ClearDraft(false);
-      await ReloadAfterEditAsync("已从壁纸库移除，原文件保留。");
+      var profileFailure = SameItem(item.Item, SelectedWallpaper?.Item) ? ClearDraft(false) : null;
+      await ReloadAfterEditAsync("已从壁纸库移除，原文件保留。", profileFailure);
     }
     catch (Exception error) { ReportError(error); }
   }
@@ -1002,10 +1152,10 @@ internal sealed class ManagerViewModel : ObservableState, IDisposable
       WallpaperFileRemoval.RemoveReferences(candidate, plan);
       WallpaperLibraryState.Normalize(candidate);
       receipt = await _fileRemoval.RecycleAsync(plan, CloneSettings(), _lifetime.Token);
-      if (IsInsideProject(SelectedWallpaper?.Item.Path, plan.ProjectDirectory)) ClearDraft(false);
+      var profileFailure = IsInsideProject(SelectedWallpaper?.Item.Path, plan.ProjectDirectory) ? ClearDraft(false) : null;
       SaveSettings(settings => WallpaperFileRemoval.RemoveReferences(settings, plan));
       _fileRemoval.Complete(receipt);
-      await ReloadAfterEditAsync("已移入回收站。");
+      await ReloadAfterEditAsync("已移入回收站。", profileFailure);
     }
     catch (OperationCanceledException) { }
     catch (Exception error)
@@ -1128,11 +1278,11 @@ internal sealed class ManagerViewModel : ObservableState, IDisposable
     catch (Exception error) { ReportError(error); }
   }
 
-  private async Task ReloadAfterEditAsync(string success)
+  private async Task ReloadAfterEditAsync(string success, PresentationSaveFailure? profileFailure = null)
   {
-    ClearMessage();
+    if (profileFailure is null) ClearMessage(); else SetOperationMessage(success, profileFailure);
     var revision = _messageRevision;
-    if (await ReloadLibraryAsync() && revision == _messageRevision) SetMessage(success);
+    if (await ReloadLibraryAsync() && revision == _messageRevision) SetOperationMessage(success, profileFailure);
   }
 
   public void SaveLayout(double sidebar, double library)
@@ -1174,18 +1324,28 @@ internal sealed class ManagerViewModel : ObservableState, IDisposable
   {
     _draftRevision++; Changed(nameof(DraftPresentation)); ClearMessage(); ApplyAvailabilityChanged();
   }
-  private void ClearDraft(bool resetPresentation)
+  private readonly record struct PresentationSaveFailure(Exception Error, long Revision);
+  private PresentationSaveFailure? ClearDraft(bool resetPresentation)
   {
+    if (_selectedWallpaper is not null) WallpaperSelectionChanging?.Invoke(this, EventArgs.Empty);
+    FinishSettingsEdit(); var persistenceError = FlushPresentationProfiles();
     if (_selectedWallpaper is not null) _selectedWallpaper.IsSelected = false;
     _selectedWallpaper = null;
+    _presentationKey = null;
     foreach (var card in Wallpapers) card.IsSelected = false;
     if (resetPresentation)
     { _draft = WallpaperPresentation.Default; NotifyPresentationProperties(); }
-    Changed(nameof(SelectedWallpaper)); DraftChanged();
+    Changed(nameof(SelectedWallpaper)); DraftChanged(); NotifySettingsHistory();
+    if (persistenceError is not null)
+    {
+      ReportError(persistenceError);
+      lock (_presentationGate) return new PresentationSaveFailure(persistenceError, _presentationRevision);
+    }
+    return null;
   }
   private void ApplyAvailabilityChanged() { Changed(nameof(CanApply)); Changed(nameof(CanPause)); }
   private static bool SameItem(WallpaperItem? first, WallpaperItem? second) => first is not null && second is not null &&
-    string.Equals(first.Path, second.Path, StringComparison.OrdinalIgnoreCase);
+    string.Equals(WallpaperLibraryState.KeyFor(first), WallpaperLibraryState.KeyFor(second), StringComparison.OrdinalIgnoreCase);
   public void ReportError(Exception error) { if (!_disposed) SetMessage(error.Message, true); }
   public void ClearMessage() { _messageRevision++; Message = ""; IsErrorMessage = false; }
   private void SetMessage(string message, bool error = false)
@@ -1207,6 +1367,9 @@ internal sealed class ManagerViewModel : ObservableState, IDisposable
   public void Dispose()
   {
     if (_disposed) return;
+    try { WallpaperSelectionChanging?.Invoke(this, EventArgs.Empty); } catch (Exception error) { Program.AppendErrorLog(error); }
+    FinishSettingsEdit();
+    if (FlushPresentationProfiles() is { } persistenceError) Program.AppendErrorLog(persistenceError);
     _disposed = true; _lifetime.Cancel(); _libraryLoad?.Cancel(); _searchDelay?.Cancel();
     // Normal UI exit awaited cleanup before closing. This also covers an
     // exceptional application teardown without leaving a temporary scene.

@@ -200,6 +200,7 @@ public sealed class DraftNumberSlider : System.Windows.Controls.UserControl
     new PropertyMetadata(0, ValueChanged), value => (int)value is >= 0 and <= 4);
   public static readonly DependencyProperty SuffixProperty = DependencyProperty.Register(nameof(Suffix), typeof(string), typeof(DraftNumberSlider), new PropertyMetadata(""));
   private readonly InlineEditText _editor;
+  private System.Windows.Controls.Primitives.Thumb? _editingThumb;
   internal WpfFocusSlider Slider { get; }
   internal InlineEditText Editor => _editor;
   internal System.Windows.Controls.Button DecreaseButton { get; }
@@ -212,6 +213,9 @@ public sealed class DraftNumberSlider : System.Windows.Controls.UserControl
   public int DecimalPlaces { get => (int)GetValue(DecimalPlacesProperty); set => SetValue(DecimalPlacesProperty, value); }
   public string Suffix { get => (string)GetValue(SuffixProperty); set => SetValue(SuffixProperty, value); }
   public event EventHandler<string>? ValidationFailed;
+  public event EventHandler? EditStarted;
+  public event EventHandler? EditCompleted;
+  public bool IsEditingGesture => _editingThumb is not null;
 
   public DraftNumberSlider()
   {
@@ -251,6 +255,15 @@ public sealed class DraftNumberSlider : System.Windows.Controls.UserControl
     Slider.SetBinding(System.Windows.Controls.Slider.TickFrequencyProperty, new System.Windows.Data.Binding(nameof(Step)) { Source = this });
     Slider.SetBinding(System.Windows.Controls.Slider.ValueProperty, new System.Windows.Data.Binding(nameof(Value)) { Source = this,
       Mode = BindingMode.TwoWay, UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged });
+    Slider.AddHandler(System.Windows.Controls.Primitives.Thumb.DragStartedEvent,
+      new System.Windows.Controls.Primitives.DragStartedEventHandler(OnSliderDragStarted), true);
+    Slider.AddHandler(System.Windows.Controls.Primitives.Thumb.DragCompletedEvent,
+      new System.Windows.Controls.Primitives.DragCompletedEventHandler(OnSliderDragCompleted), true);
+    Slider.AddHandler(Mouse.LostMouseCaptureEvent, new System.Windows.Input.MouseEventHandler(OnSliderLostMouseCapture), true);
+    Slider.Unloaded += (_, _) => CompleteEditingGesture();
+    Unloaded += (_, _) => CompleteEditingGesture();
+    IsVisibleChanged += (_, _) => { if (!IsVisible) CompleteEditingGesture(); };
+    IsEnabledChanged += (_, _) => { if (!IsEnabled) CompleteEditingGesture(); };
     Grid.SetColumn(Slider, 1); adjustment.Children.Add(Slider);
     Grid.SetRow(adjustment, 1); root.Children.Add(adjustment);
     PreviewMouseLeftButtonDown += (_, args) =>
@@ -281,6 +294,41 @@ public sealed class DraftNumberSlider : System.Windows.Controls.UserControl
   }
   public bool CommitEdit() { var accepted = _editor.CommitEdit(); UpdateButtonState(); return accepted; }
   public void CancelEdit() { _editor.CancelEdit(); UpdateButtonState(); }
+  public void CompleteEditingGesture()
+  {
+    var thumb = _editingThumb;
+    try { if (thumb?.IsDragging == true) thumb.CancelDrag(); }
+    finally { if (ReferenceEquals(_editingThumb, thumb)) CompleteGesture(); }
+  }
+  private void OnSliderDragStarted(object sender, System.Windows.Controls.Primitives.DragStartedEventArgs args)
+  {
+    if (!IsEnabled || !IsVisible) return;
+    if (args.OriginalSource is not System.Windows.Controls.Primitives.Thumb thumb || !IsSliderSource(thumb)) return;
+    if (ReferenceEquals(_editingThumb, thumb)) return;
+    if (!CommitEdit())
+    {
+      args.Handled = true;
+      if (thumb.IsDragging) thumb.CancelDrag();
+      return;
+    }
+    CompleteGesture();
+    _editingThumb = thumb;
+    EditStarted?.Invoke(this, EventArgs.Empty);
+  }
+  private void OnSliderDragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs args)
+  {
+    if (ReferenceEquals(args.OriginalSource, _editingThumb)) CompleteGesture();
+  }
+  private void OnSliderLostMouseCapture(object sender, WpfMouseEventArgs args)
+  {
+    if (ReferenceEquals(args.OriginalSource, _editingThumb)) CompleteGesture();
+  }
+  private void CompleteGesture()
+  {
+    if (_editingThumb is null) return;
+    _editingThumb = null;
+    EditCompleted?.Invoke(this, EventArgs.Empty);
+  }
   private void Adjust(int direction)
   {
     if (!IsEnabled || !(direction < 0 ? DecreaseButton.IsEnabled : IncreaseButton.IsEnabled) || !CommitEdit()) return;

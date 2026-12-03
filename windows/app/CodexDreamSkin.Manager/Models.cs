@@ -129,6 +129,8 @@ internal sealed class AppSettings
   public bool StartWithWindows { get; set; }
   public bool MinimizeToTrayOnClose { get; set; } = true;
   public bool IsLightTheme { get; set; }
+  public string AppearanceThemeId { get; set; } = "classic";
+  public int UndoHistoryLimit { get; set; } = 20;
   public int WallpaperCardWidth { get; set; } = 226;
   public bool AutoGenerateEnabled { get; set; } = true;
   public bool AutoGenerateVideo { get; set; } = true;

@@ -57,6 +57,8 @@
       <Setter Property="Margin" Value="0,0,0,12" />
     </Style>
   </UserControl.Resources>
+  <Grid>
+    <Grid.RowDefinitions><RowDefinition /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
   <ScrollViewer x:Name="AdvancedScrollViewer" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                 CanContentScroll="False" Padding="0">
     <StackPanel x:Name="AdvancedSections" Margin="12,20,12,20">
@@ -121,4 +123,17 @@
       <Button x:Name="ResetAdvancedButton" Content="复位高级参数" Click="OnReset" Margin="8,16,8,0" />
     </StackPanel>
   </ScrollViewer>
+    <Border x:Name="AdvancedHistoryBar" Grid.Row="1" Background="{DynamicResource SurfaceBrush}"
+            BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="12,10">
+      <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="10" /><ColumnDefinition /></Grid.ColumnDefinitions>
+        <Button x:Name="UndoSettingsButton" Content="撤销" Height="36" Padding="8,0"
+                ToolTip="撤销 · Ctrl+Z" ToolTipService.ShowOnDisabled="True"
+                IsEnabled="{Binding CanUndo, FallbackValue=False}" Click="OnUndo" />
+        <Button x:Name="RedoSettingsButton" Grid.Column="2" Content="重做" Height="36" Padding="8,0"
+                ToolTip="重做 · Ctrl+Y" ToolTipService.ShowOnDisabled="True"
+                IsEnabled="{Binding CanRedo, FallbackValue=False}" Click="OnRedo" />
+      </Grid>
+    </Border>
+  </Grid>
 </UserControl>

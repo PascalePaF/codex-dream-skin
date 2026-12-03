@@ -370,6 +370,9 @@ internal static class SelfTest
       ManagerA7UiSelfTest.Run(runtime);
       ManagerA10ImageEffectsSelfTest.Run();
       ManagerA10ControlsSelfTest.Run(runtime);
+      ManagerA11StateSelfTest.Run(runtime);
+      ManagerA11ControlsSelfTest.Run(runtime);
+      ManagerA11ThemeSelfTest.Run();
       ManagerA8ChromeSelfTest.Run();
       ManagerA8BorderSelfTest.Run();
       ManagerA8UiSelfTest.Run(runtime);

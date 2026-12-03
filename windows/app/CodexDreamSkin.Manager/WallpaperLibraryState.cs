@@ -25,6 +25,16 @@ internal static class WallpaperLibraryState
     if (settings.LibrarySchemaVersion < 0 || settings.LibrarySchemaVersion > CurrentSchemaVersion)
       throw new InvalidDataException("壁纸分组设置来自不受支持的版本。");
     var changed = false;
+    if (settings.AppearanceThemeId is not ("classic" or "winter"))
+    {
+      settings.AppearanceThemeId = "classic";
+      changed = true;
+    }
+    if (settings.UndoHistoryLimit is < 1 or > 100)
+    {
+      settings.UndoHistoryLimit = 20;
+      changed = true;
+    }
     if (settings.AutoGenerateVideoSeconds is not (5 or 10 or 15 or 30))
     {
       settings.AutoGenerateVideoSeconds = 10;

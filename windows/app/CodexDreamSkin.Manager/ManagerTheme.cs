@@ -12,8 +12,15 @@ internal sealed class ManagerTheme
   private readonly List<WeakReference<ResourceDictionary>> _resources = new();
   private readonly List<WeakReference<System.Windows.Window>> _windows = new();
   public bool IsLight { get; private set; }
+  public string ThemeId { get; private set; }
+  public const string ClassicId = "classic";
+  public const string WinterId = "winter";
 
-  public ManagerTheme(bool isLight) => IsLight = isLight;
+  public ManagerTheme(bool isLight, string themeId = ClassicId)
+  { IsLight = isLight; ThemeId = NormalizeThemeId(themeId); }
+
+  public static string NormalizeThemeId(string? themeId) =>
+    string.Equals(themeId, WinterId, StringComparison.Ordinal) ? WinterId : ClassicId;
 
   public void Register(System.Windows.Window window)
   {
@@ -33,9 +40,12 @@ internal sealed class ManagerTheme
     WritePalette(resources);
   }
 
-  public void Apply(bool isLight)
+  public void Apply(bool isLight) => Apply(isLight, ThemeId);
+
+  public void Apply(bool isLight, string themeId)
   {
     IsLight = isLight;
+    ThemeId = NormalizeThemeId(themeId);
     _resources.RemoveAll(reference => !reference.TryGetTarget(out _));
     foreach (var reference in _resources)
       if (reference.TryGetTarget(out var resources)) WritePalette(resources);
@@ -59,12 +69,18 @@ internal sealed class ManagerTheme
 
   private void WritePalette(ResourceDictionary resources)
   {
-    foreach (var (key, dark, light) in Colors)
+    Write(Colors);
+    if (ThemeId == WinterId) Write(WinterColors);
+    Write(ThemeId == WinterId ? WinterExtras : ClassicExtras);
+    void Write((string Key, string Dark, string Light)[] colors)
     {
-      var color = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(IsLight ? light : dark);
-      var brush = new SolidColorBrush(color);
-      brush.Freeze();
-      resources[key] = brush;
+      foreach (var (key, dark, light) in colors)
+      {
+        var color = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(IsLight ? light : dark);
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        resources[key] = brush;
+      }
     }
   }
 
@@ -107,5 +123,50 @@ internal sealed class ManagerTheme
     ("ScrollThumbBrush", "#526560", "#9AACA3"),
     ("ThumbOutlineBrush", "#F0F5F3", "#FFFFFF"),
     ("PreviewCanvasBrush", "#080D0E", "#080D0E"),
+  };
+
+  // Semantic success/error/warning colors deliberately retain the classic
+  // palette. The winter accent is blue, not a replacement for status meaning.
+  private static readonly (string Key, string Dark, string Light)[] WinterColors =
+  {
+    ("CanvasBrush", "#0B1B30", "#EDF6FD"),
+    ("SurfaceBrush", "#102941", "#FCFEFF"),
+    ("RaisedBrush", "#183A54", "#E1EFF9"),
+    ("HoverBrush", "#224C69", "#D4E8F7"),
+    ("LineBrush", "#2C536D", "#BACFDF"),
+    ("TextBrush", "#F0F7FE", "#142F47"),
+    ("MutedBrush", "#ADC6DB", "#4D6780"),
+    ("AccentBrush", "#1D6EAA", "#156BA2"),
+    ("SelectionBrush", "#214F6D", "#D3EAF9"),
+    ("BrandTextBrush", "#A5DCFF", "#155D8B"),
+    ("CaptionBrush", "#0D2238", "#F7FBFF"),
+    ("CardBorderBrush", "#23445F", "#CDDFEC"),
+    ("ProgressBrush", "#68C5F6", "#217DB9"),
+    ("ProgressTrackBrush", "#1B3D59", "#CCDFEE"),
+    ("ScrollThumbBrush", "#628DA9", "#8DAAC0"),
+  };
+
+  private static readonly (string Key, string Dark, string Light)[] ClassicExtras =
+  {
+    ("ThemeDecorationBrush", "#00000000", "#00000000"),
+    ("ThemeDecorationSoftBrush", "#00000000", "#00000000"),
+    ("ThemeCardBrush", "#191E20", "#FFFFFF"),
+    ("ThemeCardBorderBrush", "#303B3D", "#D8E1DD"),
+    ("ThemeCardSelectedBrush", "#1D3B33", "#E0F1EA"),
+    ("ThemeCardSelectedTextBrush", "#8CDEC7", "#116B58"),
+    ("ThemePreviewSkyBrush", "#304D48", "#A5CDBF"),
+    ("ThemePreviewSnowBrush", "#738F80", "#E0EBDF"),
+  };
+
+  private static readonly (string Key, string Dark, string Light)[] WinterExtras =
+  {
+    ("ThemeDecorationBrush", "#629AD7F5", "#6678AFCB"),
+    ("ThemeDecorationSoftBrush", "#24569FCC", "#227AB9DF"),
+    ("ThemeCardBrush", "#102941", "#FCFEFF"),
+    ("ThemeCardBorderBrush", "#2C536D", "#BACFDF"),
+    ("ThemeCardSelectedBrush", "#153D5C", "#DDEFFB"),
+    ("ThemeCardSelectedTextBrush", "#B3E3FF", "#155D8B"),
+    ("ThemePreviewSkyBrush", "#24537A", "#9FCFEA"),
+    ("ThemePreviewSnowBrush", "#A9D3E8", "#F5FBFF"),
   };
 }

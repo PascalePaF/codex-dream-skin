@@ -218,10 +218,11 @@ internal static class ManagerA10ControlsSelfTest
       foreach (var spec in Editors)
       {
         var editor = fixture.Editor(spec.Name); editor.BringIntoView(); Layout(fixture.Root);
+        var viewport = Bounds(scroll, fixture.Root); viewport.Inflate(.75, .75);
         var row = Bounds(editor, fixture.Root); var minus = Bounds(editor.DecreaseButton, fixture.Root);
         var plus = Bounds(editor.IncreaseButton, fixture.Root); var slider = Bounds(editor.Slider, fixture.Root);
         var input = Bounds(editor.Editor, fixture.Root);
-        Require(row.Left >= -1 && row.Right <= 321 && row.Top >= -1 && row.Bottom <= 441,
+        Require(viewport.Contains(row),
           $"{spec.Name} could not be scrolled completely into the narrow viewport: {row}.");
         Require(minus.Width >= 27 && plus.Width >= 27 && slider.Width >= 90 &&
           minus.Right <= slider.Left + .5 && slider.Right <= plus.Left + .5 &&
@@ -233,14 +234,16 @@ internal static class ManagerA10ControlsSelfTest
         var section = (Controls.Expander)fixture.Panel.FindName(name);
         var header = (Primitives.ToggleButton)section.Template.FindName("HeaderToggle", section);
         header.BringIntoView(); Layout(fixture.Root);
-        Require(new Wpf.Rect(0, 0, 321, 441).Contains(Bounds(header, fixture.Root)), name + " header is clipped.");
+        var viewport = Bounds(scroll, fixture.Root); viewport.Inflate(.75, .75);
+        Require(viewport.Contains(Bounds(header, fixture.Root)), name + " header is clipped.");
       }
       scroll.ScrollToTop(); Layout(fixture.Root);
       Render(fixture, "codex-a10-advanced-" + (light ? "light" : "dark") + "-150dpi-top.png");
       var reset = (Controls.Button)fixture.Panel.FindName("ResetAdvancedButton");
       reset.BringIntoView(); Layout(fixture.Root);
       var resetBounds = Bounds(reset, fixture.Root);
-      Require(resetBounds.Width >= 200 && resetBounds.Height >= 30 && new Wpf.Rect(0, 0, 321, 441).Contains(resetBounds),
+      var resetViewport = Bounds(scroll, fixture.Root); resetViewport.Inflate(.75, .75);
+      Require(resetBounds.Width >= 200 && resetBounds.Height >= 30 && resetViewport.Contains(resetBounds),
         "The reset action is clipped at the bottom of the narrow settings column.");
       Render(fixture, "codex-a10-advanced-" + (light ? "light" : "dark") + "-150dpi-bottom.png");
     }

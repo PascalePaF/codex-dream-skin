@@ -35,6 +35,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   private long _officialPreviewRequest;
   private bool _advancedOpen;
   private bool _expandedPreview;
+  private bool _themesPageOpen;
   private System.Windows.Rect? _collapsedWindowBounds;
   private readonly double _collapsedMinWidth;
   private readonly double _collapsedMinHeight;
@@ -57,6 +58,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   internal Task PreviewReady { get; private set; } = Task.CompletedTask;
   internal bool IsAdvancedOpen => _advancedOpen;
   internal bool IsExpandedPreview => _expandedPreview;
+  internal bool IsThemesPage => _viewModel.IsSettingsPage && _themesPageOpen;
   public static readonly DependencyProperty OfficialPreviewMessageProperty = DependencyProperty.Register(nameof(OfficialPreviewMessage),
     typeof(string), typeof(ManagerWindow), new PropertyMetadata(""));
   public string OfficialPreviewMessage { get => (string)GetValue(OfficialPreviewMessageProperty); private set => SetValue(OfficialPreviewMessageProperty, value); }
@@ -64,7 +66,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   internal ManagerWindow(ManagerViewModel viewModel, bool minimized = false, bool enableTray = true, string? previewCacheRoot = null)
   {
     _viewModel = viewModel; _minimized = minimized; _enableTray = enableTray;
-    _theme = new ManagerTheme(viewModel.IsLightTheme);
+    _theme = new ManagerTheme(viewModel.IsLightTheme, viewModel.AppearanceThemeId);
     _previewSurface = previewCacheRoot is null ? new WallpaperPreviewSurface() : new WallpaperPreviewSurface(previewCacheRoot);
     _previewSurface.AllowAudio = false;
     InitializeComponent();
@@ -79,6 +81,8 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     SetResourceReference(BackgroundProperty, "CanvasBrush");
     SetResourceReference(ForegroundProperty, "TextBrush");
     RootGrid.DataContext = viewModel;
+    TrackHistoryGesture(RevealSlider);
+    TrackHistoryGesture(ExpandedRevealSlider);
     Title = BrandResources.Name;
     Icon = BrandResources.WindowIcon;
     ModernWindowChrome.Configure(this, resizable: true, captionHeight: 48);
@@ -97,6 +101,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     _previewTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
     _previewTimer.Tick += (_, _) => UpdateOfficialPreview();
     _viewModel.PropertyChanged += ViewModelChanged;
+    _viewModel.WallpaperSelectionChanging += OnWallpaperSelectionChanging;
     _viewModel.Wallpapers.CollectionChanged += WallpapersChanged;
     if (enableTray) CreateTray();
     Loaded += OnLoaded;
@@ -133,6 +138,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   {
     if (_exitRequested || _disposed) return;
     _exitRequested = true;
+    OnWallpaperSelectionChanging(this, EventArgs.Empty);
     await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
     try { await _viewModel.StopAutoRenderAsync(); }
     catch (Exception error) { _viewModel.ReportError(error); }
@@ -163,6 +169,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     _statusTimer.Stop();
     _previewTimer.Stop();
     _viewModel.PropertyChanged -= ViewModelChanged;
+    _viewModel.WallpaperSelectionChanging -= OnWallpaperSelectionChanging;
     _viewModel.Wallpapers.CollectionChanged -= WallpapersChanged;
     ClearGroupDropAdorner();
     _officialPreviewRequest++;
@@ -213,8 +220,8 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
       UpdateContentVisibility();
       UpdatePreview();
     }
-    if (args.PropertyName == nameof(ManagerViewModel.IsLightTheme))
-    { _theme.Apply(_viewModel.IsLightTheme); UpdateTrayTheme(); }
+    if (args.PropertyName is nameof(ManagerViewModel.IsLightTheme) or nameof(ManagerViewModel.AppearanceThemeId))
+    { _theme.Apply(_viewModel.IsLightTheme, _viewModel.AppearanceThemeId); UpdateTrayTheme(); }
     if (args.PropertyName is nameof(ManagerViewModel.SearchText) or nameof(ManagerViewModel.SelectedGroup)) UpdateLibraryEmptyState();
   }
 
@@ -244,12 +251,22 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   }
   private void OnWindowPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs args)
   {
-    if (HandleShortcut(args.Key, System.Windows.Input.Keyboard.Modifiers)) args.Handled = true;
+    if (HandleShortcut(args.Key, System.Windows.Input.Keyboard.Modifiers, args.OriginalSource as DependencyObject)) args.Handled = true;
   }
-  internal bool HandleShortcut(System.Windows.Input.Key key, System.Windows.Input.ModifierKeys modifiers)
+  internal bool HandleShortcut(System.Windows.Input.Key key, System.Windows.Input.ModifierKeys modifiers, DependencyObject? focusSource = null)
   {
     if (key == System.Windows.Input.Key.F && modifiers == System.Windows.Input.ModifierKeys.Control)
     { FocusSearch(); return true; }
+    if (modifiers == System.Windows.Input.ModifierKeys.Control && key is System.Windows.Input.Key.Z or System.Windows.Input.Key.Y)
+    {
+      // Text editing keeps its ordinary local undo stack. Wallpaper history is
+      // only used outside text entry and while the library/preview is active.
+      focusSource ??= System.Windows.Input.Keyboard.FocusedElement as DependencyObject;
+      if (_viewModel.IsSettingsPage || _viewModel.SelectedWallpaper is null ||
+          FindAncestor<System.Windows.Controls.Primitives.TextBoxBase>(focusSource) is not null) return false;
+      ChangeWallpaperHistory(redo: key == System.Windows.Input.Key.Y);
+      return true;
+    }
     if (key != System.Windows.Input.Key.Escape || modifiers != System.Windows.Input.ModifierKeys.None) return false;
     var editing = EnumerateVisuals(RootGrid).OfType<InlineEditText>().Where(editor => editor.IsEditing).ToArray();
     if (editing.Length > 0)
@@ -423,6 +440,53 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     return new System.Windows.Rect(topLeft, bottomRight);
   }
   private void OnResetAdvanced(object? sender, EventArgs args) => _viewModel.ResetAdvancedSettings();
+  private void OnSettingsEditStarted(object? sender, EventArgs args) => _viewModel.BeginSettingsEdit();
+  private void OnSettingsEditCompleted(object? sender, EventArgs args) => _viewModel.EndSettingsEdit();
+  private void TrackHistoryGesture(System.Windows.Controls.Slider slider)
+  {
+    var active = false;
+    void Finish()
+    {
+      if (!active) return;
+      active = false;
+      _viewModel.EndSettingsEdit();
+    }
+    slider.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler((_, _) =>
+    {
+      if (active) return;
+      active = true;
+      _viewModel.BeginSettingsEdit();
+    }), true);
+    slider.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, _) => Finish()), true);
+    slider.AddHandler(System.Windows.Input.Mouse.LostMouseCaptureEvent,
+      new System.Windows.Input.MouseEventHandler((_, _) => { if (!slider.IsMouseCaptureWithin) Finish(); }), true);
+    slider.Unloaded += (_, _) => Finish();
+    slider.IsVisibleChanged += (_, _) => { if (!slider.IsVisible) Finish(); };
+  }
+  private void OnUndoSettings(object? sender, EventArgs args) => ChangeWallpaperHistory(redo: false);
+  private void OnRedoSettings(object? sender, EventArgs args) => ChangeWallpaperHistory(redo: true);
+  private void ChangeWallpaperHistory(bool redo)
+  {
+    FinishSettingsGestures();
+    if (!RevealEditor.CommitEdit() || !ExpandedRevealEditor.CommitEdit() || !AdvancedPanel.CommitEdits()) return;
+    _viewModel.EndSettingsEdit();
+    if (redo) _viewModel.RedoSettings(); else _viewModel.UndoSettings();
+  }
+  private void OnWallpaperSelectionChanging(object? sender, EventArgs args)
+  {
+    FinishSettingsGestures();
+    if (!RevealEditor.CommitEdit()) RevealEditor.CancelEdit();
+    if (!ExpandedRevealEditor.CommitEdit()) ExpandedRevealEditor.CancelEdit();
+    if (!AdvancedPanel.CommitEdits()) AdvancedPanel.CancelEdits();
+    _viewModel.EndSettingsEdit();
+  }
+  private void FinishSettingsGestures()
+  {
+    AdvancedPanel.EndEditingGestures();
+    foreach (var slider in new[] { RevealSlider, ExpandedRevealSlider })
+      foreach (var thumb in EnumerateVisuals(slider).OfType<Thumb>().Where(thumb => thumb.IsDragging).ToArray())
+        thumb.CancelDrag();
+  }
   private void OnAdvancedValidationFailed(object? sender, string message) => _viewModel.ReportError(new ArgumentException(message));
   private void OnExpandPreview(object sender, WpfMouseButtonEventArgs args) { SetExpandedPreview(true); args.Handled = true; }
   private void OnCollapsePreview(object sender, RoutedEventArgs args) => SetExpandedPreview(false);
@@ -445,6 +509,8 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     var libraryVisible = !_expandedPreview && !_viewModel.IsSettingsPage;
     LibraryPage.Visibility = SmallPreviewPage.Visibility = PreviewSplitter.Visibility = libraryVisible ? Visibility.Visible : Visibility.Collapsed;
     ExpandedPreviewPage.Visibility = _expandedPreview && !_viewModel.IsSettingsPage ? Visibility.Visible : Visibility.Collapsed;
+    SettingsPage.Visibility = _viewModel.IsSettingsPage && !_themesPageOpen ? Visibility.Visible : Visibility.Collapsed;
+    ThemesPage.Visibility = IsThemesPage ? Visibility.Visible : Visibility.Collapsed;
   }
   private async void OnRetryOfficialPreview(object sender, RoutedEventArgs args) => await ConnectOfficialPreviewAsync();
   private async Task ConnectOfficialPreviewAsync()
@@ -525,10 +591,16 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     if (total > 0 && rest > 0) _viewModel.SaveLayout(SidebarColumn.ActualWidth / total, LibraryColumn.ActualWidth / rest);
   }
   private void OnResetLayout(object sender, RoutedEventArgs args) { _viewModel.ResetLayout(); RestorePaneLayout(); }
-  private void OnSettings(object sender, RoutedEventArgs args) => _viewModel.IsSettingsPage = true;
+  private void OnSettings(object sender, RoutedEventArgs args)
+  { _themesPageOpen = false; _viewModel.IsSettingsPage = true; UpdateContentVisibility(); }
+  private void OnThemes(object sender, RoutedEventArgs args)
+  { _themesPageOpen = true; _viewModel.IsSettingsPage = true; UpdateContentVisibility(); }
+  private void OnAppearanceThemeSelected(object? sender, string themeId) => _viewModel.AppearanceThemeId = themeId;
   private void OnGenerationSettings(object sender, RoutedEventArgs args)
   {
+    _themesPageOpen = false;
     _viewModel.IsSettingsPage = true;
+    UpdateContentVisibility();
     Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => { if (!_disposed) AutoGenerationSection.BringIntoView(); }));
   }
   private async void OnToggleGenerationPause(object sender, RoutedEventArgs args) => await _viewModel.ToggleGenerationPauseAsync();

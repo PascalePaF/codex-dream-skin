@@ -25,6 +25,7 @@ internal static class ManagerA8UiSelfTest
       using var fixture = new Fixture(runtime, directory);
       CheckShell(fixture, report);
       CheckDrop(fixture, report);
+      CheckA11HistoryAndThemes(fixture, report);
       CheckShortcutsAndEmptyState(fixture, report);
       RenderShell(fixture, report);
       Require(!fixture.Window.IsVisible && new System.Windows.Interop.WindowInteropHelper(fixture.Window).Handle == IntPtr.Zero,
@@ -109,6 +110,101 @@ internal static class ManagerA8UiSelfTest
     Require(Named<Wpf.FrameworkElement>(fixture.View, "LibraryEmptyState").Visibility == Wpf.Visibility.Collapsed,
       "The initial empty state covered the imported wallpaper.");
     report.Add("PASS bounded FileDrop data, duplicates, unsupported/directory rejection, independent group payload and reference-only import");
+  }
+
+  private static void CheckA11HistoryAndThemes(Fixture fixture, List<string> report)
+  {
+    var model = fixture.Model; var window = fixture.Window; var view = fixture.View;
+    var first = model.SelectedWallpaper!;
+    var secondPath = Path.Combine(fixture.Directory, "source", "Second wallpaper.png");
+    File.Copy(first.Item.Path, secondPath);
+    var second = new WallpaperCard(first.Item with { Path = secondPath, Name = "Second" }) { Thumbnail = first.Thumbnail };
+    window.SetAdvancedOpen(true); Layout(view, new Wpf.Size(1360, 840));
+    var panel = Named<AdvancedWallpaperPanel>(view, "AdvancedPanel");
+    model.Brightness = 13;
+    Require(window.HandleShortcut(Input.Key.Z, Input.ModifierKeys.Control, view) && model.Brightness == 0 && model.CanRedo,
+      "Ctrl+Z did not undo the selected wallpaper through the window routing.");
+    Require(window.HandleShortcut(Input.Key.Y, Input.ModifierKeys.Control, view) && model.Brightness == 13,
+      "Ctrl+Y did not redo the selected wallpaper through the window routing.");
+    var exposure = (DraftNumberSlider)panel.FindName("ExposureEditor");
+    exposure.Editor.BeginEdit(); exposure.Editor.Editor.Text = .4.ToString(System.Globalization.CultureInfo.CurrentCulture);
+    Require(!window.HandleShortcut(Input.Key.Z, Input.ModifierKeys.Control, exposure.Editor.Editor) && model.Exposure == 0,
+      "Wallpaper undo intercepted the text field's local undo.");
+    model.SelectedWallpaper = second;
+    Require(model.DraftPresentation == WallpaperPresentation.Default, "Changing wallpapers copied the previous editor's pending value.");
+    model.SelectedWallpaper = first;
+    Require(model.Exposure == .4 && model.Brightness == 13, "Selection did not commit a valid pending value to the previous wallpaper.");
+    Click(Named<Controls.Button>(view, "UndoSettingsButton"));
+    Require(model.Exposure == 0 && model.Brightness == 13, "The fixed undo button was not wired to the current wallpaper.");
+    Click(Named<Controls.Button>(view, "RedoSettingsButton"));
+    Require(model.Exposure == .4, "The fixed redo button did not replay the committed setting.");
+
+    Click(Named<Controls.Button>(view, "SettingsButton")); Layout(view, new Wpf.Size(1360, 840));
+    var history = Named<DraftNumberSlider>(view, "UndoHistoryLimitEditor");
+    Require(model.UndoHistoryLimit == 20 && history.Minimum == 1 && history.Maximum == 100,
+      "The history setting lost its default or supported range.");
+    history.Editor.BeginEdit(); history.Editor.Editor.Text = "3";
+    Require(history.CommitEdit() && model.UndoHistoryLimit == 3 && fixture.Store.Load().UndoHistoryLimit == 3,
+      "The history limit input did not persist through the actual binding.");
+    history.Editor.BeginEdit(); history.Editor.Editor.Text = "101";
+    Require(!history.CommitEdit() && model.UndoHistoryLimit == 3, "The history UI accepted more than 100 steps.");
+    history.CancelEdit(); model.ClearMessage(); model.UndoHistoryLimit = 20;
+    Require(!window.HandleShortcut(Input.Key.Z, Input.ModifierKeys.Control, view), "Settings navigation triggered wallpaper undo.");
+
+    Click(Named<Controls.Button>(view, "ThemesButton")); Layout(view, new Wpf.Size(1360, 840));
+    Require(window.IsThemesPage && Named<Controls.Border>(view, "SettingsPage").Visibility == Wpf.Visibility.Collapsed &&
+      Named<Controls.Border>(view, "ThemesPage").Visibility == Wpf.Visibility.Visible &&
+      Named<Wpf.FrameworkElement>(view, "LibraryPage").Visibility == Wpf.Visibility.Collapsed,
+      "The theme page did not replace the merged content area.");
+    var settingsBounds = Bounds(view, Named<Controls.Button>(view, "SettingsButton"));
+    var themeBounds = Bounds(view, Named<Controls.Button>(view, "ThemesButton"));
+    var modeBounds = Bounds(view, Named<Controls.Button>(view, "ManagerThemeButton"));
+    Require(settingsBounds.Bottom <= themeBounds.Top + .5 && themeBounds.Bottom <= modeBounds.Top + .5,
+      "The theme entry is not between settings and the light/dark switch.");
+    var page = Named<ManagerThemePage>(view, "AppearanceThemePage");
+    Click(page.WinterCardButton); Drain();
+    Require(model.AppearanceThemeId == "winter" && window.Theme.ThemeId == "winter" && page.SelectedThemeId == "winter" &&
+      fixture.Store.Load().AppearanceThemeId == "winter", "The real winter theme card failed to save and apply.");
+    var draft = model.DraftPresentation;
+    foreach (var light in new[] { false, true })
+    {
+      model.IsLightTheme = light; Layout(view, new Wpf.Size(1360, 840));
+      Require(window.Theme.IsLight == light && window.Theme.ThemeId == "winter" && model.DraftPresentation == draft,
+        "Changing winter light/dark mode changed wallpaper parameters or lost the theme selection.");
+      SaveA11Snapshot(view, "themes-" + (light ? "light" : "dark"));
+    }
+    Click(Named<Controls.Primitives.ToggleButton>(view, "LibraryTitleToggle")); Layout(view, new Wpf.Size(1360, 840));
+    Require(!model.IsSettingsPage, "The theme page could not return to the library.");
+    foreach (var light in new[] { false, true })
+    {
+      model.IsLightTheme = light; Layout(view, new Wpf.Size(1360, 840));
+      SaveA11Snapshot(view, "library-" + (light ? "light" : "dark"));
+    }
+    foreach (var name in new[] { "WinterHeaderDecoration", "WinterSidebarDecoration" })
+      Require(!Named<WinterThemeDecoration>(view, name).IsHitTestVisible, "A winter decoration intercepted input.");
+    Click(Named<Controls.Button>(view, "ThemesButton")); Layout(view, new Wpf.Size(1360, 840));
+    var settingsBefore = File.ReadAllBytes(fixture.Store.SettingsPath);
+    using (new FileStream(fixture.Store.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.Read)) Click(page.ClassicCardButton);
+    Require(model.AppearanceThemeId == "winter" && page.SelectedThemeId == "winter" && window.Theme.ThemeId == "winter" &&
+      File.ReadAllBytes(fixture.Store.SettingsPath).SequenceEqual(settingsBefore), "A failed theme save changed the visible theme or user settings.");
+    model.ClearMessage(); Click(page.ClassicCardButton); Drain();
+    Require(model.AppearanceThemeId == "classic" && window.Theme.ThemeId == "classic", "Classic theme could not be restored.");
+    Click(Named<Controls.Button>(view, "SettingsButton")); Layout(view, new Wpf.Size(1360, 840));
+    Require(!window.IsThemesPage && Named<Controls.Border>(view, "SettingsPage").Visibility == Wpf.Visibility.Visible,
+      "Settings could not reopen after theme navigation.");
+    Click(Named<Controls.Button>(view, "BackToLibraryButton")); model.IsLightTheme = false; model.ResetAdvancedSettings();
+    Pump(window.PreviewReady); Layout(view, new Wpf.Size(1360, 840));
+    report.Add("PASS A11 real window history shortcuts/buttons, pending-editor selection isolation, configurable history, winter page persistence/failure rollback and classic return");
+
+    static void Click(Controls.Primitives.ButtonBase button) => button.RaiseEvent(new Wpf.RoutedEventArgs(Controls.Primitives.ButtonBase.ClickEvent));
+  }
+
+  private static void SaveA11Snapshot(Wpf.FrameworkElement view, string name)
+  {
+    var bitmap = new Imaging.RenderTargetBitmap(1360, 840, 96, 96, Media.PixelFormats.Pbgra32);
+    bitmap.Render(view);
+    using var stream = File.Create(Path.Combine(Path.GetTempPath(), "codex-a11-window-" + name + ".png"));
+    var encoder = new Imaging.PngBitmapEncoder(); encoder.Frames.Add(Imaging.BitmapFrame.Create(bitmap)); encoder.Save(stream);
   }
 
   private static void CheckShortcutsAndEmptyState(Fixture fixture, List<string> report)

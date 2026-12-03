@@ -195,8 +195,8 @@ internal static class ManagerA5UiSelfTest
     touches = host.Touches; commandCount = calls.Count;
     Pump(model.SelectSavedThemeAsync(new SavedTheme("saved", "Saved fixture", WallpaperKind.Image)), "saved preview");
     Require(model.SelectedWallpaper?.Item.Path == cards[2].Item.Path && host.Touches == touches &&
-      calls.Skip(commandCount).SequenceEqual(new[] { "ReadTheme" }) && model.RevealPercent == 9,
-      "Saved-theme selection applied the theme or changed presentation.");
+      calls.Skip(commandCount).SequenceEqual(new[] { "ReadTheme" }) && model.DraftPresentation == WallpaperPresentation.Default,
+      "An unconfigured saved theme applied immediately or inherited another wallpaper's presentation.");
     foreach (var olderFirst in new[] { true, false })
     {
       var oldId = "older-" + olderFirst; var newId = "newer-" + olderFirst;
@@ -318,7 +318,6 @@ internal static class ManagerA5UiSelfTest
     Dictionary<string, TaskCompletionSource<ProcessResult>> reads, List<string> report)
   {
     var touches = host.Touches; var count = calls.Count;
-    var reveal = model.RevealPercent; var fit = model.FitMode;
     model.IsSettingsPage = false;
     var original = model.Wallpapers.Single(card => card.Item.Path == cards[1].Item.Path);
     model.SelectedWallpaper = original;
@@ -338,8 +337,8 @@ internal static class ManagerA5UiSelfTest
     refreshGate.SetResult(ThemeResult("saved-during-refresh", cards[6]));
     Pump(reading, "saved-theme read after incremental refresh");
     reads.Remove("saved-during-refresh");
-    Require(model.SelectedWallpaper?.Item.Path == cards[6].Item.Path && model.RevealPercent == reveal && model.FitMode == fit,
-      "Incremental refresh incorrectly invalidated the pending saved-theme request.");
+    Require(model.SelectedWallpaper?.Item.Path == cards[6].Item.Path && model.DraftPresentation == WallpaperPresentation.Default,
+      "Incremental refresh invalidated the pending saved-theme request or leaked another wallpaper's settings.");
     report.Add("PASS incremental wallpaper-tree refresh retains the selected card and pending saved-theme request");
 
     model.IsSettingsPage = true;
@@ -353,7 +352,7 @@ internal static class ManagerA5UiSelfTest
     Pump(reading, "saved-theme completion after navigation");
     reads.Remove("saved-during-navigation");
     Require(model.IsSettingsPage && model.SelectedWallpaper?.Item.Path == cards[7].Item.Path &&
-      model.RevealPercent == reveal && model.FitMode == fit, "A delayed saved-theme result forced navigation away from settings.");
+      model.DraftPresentation == WallpaperPresentation.Default, "A delayed saved-theme result forced navigation away from settings or leaked presentation.");
     Require(host.Touches == touches && calls.Skip(count).SequenceEqual(new[] { "ReadTheme", "ReadTheme" }),
       "Saved-theme refresh/navigation caused a live wallpaper operation.");
     Click(Named<Controls.Button>(view, "BackToLibraryButton")); Layout(view, new Wpf.Size(1280, 800));

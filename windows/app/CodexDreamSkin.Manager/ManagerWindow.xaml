@@ -38,6 +38,8 @@
           <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,18">
             <Button x:Name="SettingsButton" Content="设置" HorizontalContentAlignment="Left"
                     Style="{StaticResource QuietButton}" Click="OnSettings" Height="42" />
+            <Button x:Name="ThemesButton" Content="主题" HorizontalContentAlignment="Left"
+                    Style="{StaticResource QuietButton}" Click="OnThemes" Height="42" />
             <Button x:Name="ManagerThemeButton" HorizontalContentAlignment="Left" Click="OnToggleManagerTheme" Height="42">
               <Button.Style><Style TargetType="Button" BasedOn="{StaticResource QuietButton}">
                 <Setter Property="Content" Value="☀  切换浅色模式" />
@@ -318,11 +320,13 @@
     <Border x:Name="AdvancedDivider" Grid.Row="1" Grid.Column="5" Background="{DynamicResource CanvasBrush}" Visibility="Collapsed" />
     <Border x:Name="AdvancedPage" Grid.Row="1" Grid.Column="6" Grid.RowSpan="2" Background="{DynamicResource SurfaceBrush}" Visibility="Collapsed"
             BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0">
-      <local:AdvancedWallpaperPanel x:Name="AdvancedPanel" ResetRequested="OnResetAdvanced" ValidationFailed="OnAdvancedValidationFailed" />
+      <local:AdvancedWallpaperPanel x:Name="AdvancedPanel" ResetRequested="OnResetAdvanced" ValidationFailed="OnAdvancedValidationFailed"
+          UndoRequested="OnUndoSettings" RedoRequested="OnRedoSettings"
+          SettingsEditStarted="OnSettingsEditStarted" SettingsEditCompleted="OnSettingsEditCompleted" />
     </Border>
 
     <Border x:Name="SettingsPage" Grid.Row="1" Grid.Column="2" Grid.ColumnSpan="3" Background="{DynamicResource CanvasBrush}"
-            Visibility="{Binding IsSettingsPage, Converter={StaticResource BoolVisibility}}">
+            Visibility="Collapsed">
       <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="38,30,38,40" MaxWidth="800" HorizontalAlignment="Stretch">
           <Grid Margin="0,0,0,30"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
@@ -381,6 +385,11 @@
               <Grid Margin="0,22,0,0"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="170" /></Grid.ColumnDefinitions>
                 <TextBlock Text="关闭主窗口时" /><ComboBox x:Name="CloseBehaviorSelector" Grid.Column="1" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedValue="{Binding CloseToTray, Mode=TwoWay}" />
               </Grid>
+              <local:DraftNumberSlider x:Name="UndoHistoryLimitEditor" Label="历史记录上限" Minimum="1" Maximum="100"
+                  Step="1" DecimalPlaces="0" Suffix=" 步" Value="{Binding UndoHistoryLimit, Mode=TwoWay}"
+                  Margin="0,24,0,0" MaxWidth="340" HorizontalAlignment="Stretch" ValidationFailed="OnAdvancedValidationFailed" />
+              <TextBlock Text="一次连续拖动或一次参数修改记为一步，最多保留 100 步。" Foreground="{DynamicResource MutedBrush}"
+                         TextWrapping="Wrap" Margin="0,8,0,0" />
               <Button Content="重置三栏比例" HorizontalAlignment="Left" Click="OnResetLayout" Margin="0,22,0,0" />
             </StackPanel>
           </Border>
@@ -389,6 +398,17 @@
         </StackPanel>
       </ScrollViewer>
     </Border>
+
+    <Border x:Name="ThemesPage" Grid.Row="1" Grid.Column="2" Grid.ColumnSpan="3" Background="{DynamicResource CanvasBrush}" Visibility="Collapsed">
+      <local:ManagerThemePage x:Name="AppearanceThemePage" SelectedThemeId="{Binding AppearanceThemeId}"
+          IsLightTheme="{Binding IsLightTheme}" SelectionRequested="OnAppearanceThemeSelected" />
+    </Border>
+    <local:WinterThemeDecoration x:Name="WinterHeaderDecoration" Grid.Row="1" Grid.Column="2" Grid.ColumnSpan="5"
+        ThemeId="{Binding AppearanceThemeId}" IsLightTheme="{Binding IsLightTheme}" Height="68" VerticalAlignment="Top"
+        Panel.ZIndex="4" Opacity="0.65" IsHitTestVisible="False" />
+    <local:WinterThemeDecoration x:Name="WinterSidebarDecoration" Grid.Row="1" Grid.Column="0"
+        ThemeId="{Binding AppearanceThemeId}" IsLightTheme="{Binding IsLightTheme}" IsSidebar="True"
+        Height="200" VerticalAlignment="Top" Panel.ZIndex="4" Opacity="0.5" IsHitTestVisible="False" />
 
     <Border x:Name="OperationNotification" Grid.Row="2" Grid.Column="2" Grid.ColumnSpan="3" HorizontalAlignment="Stretch" Margin="24,0,24,16"
             Background="{DynamicResource RaisedBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="8"

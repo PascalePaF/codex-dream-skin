@@ -166,8 +166,8 @@ internal static class ManagerA7StateSelfTest
     using var service = new DreamSkinService(runtime, Execute, host, nativeRoot);
     using var model = new ManagerViewModel(service, store, enableStartupIntegration: false);
     await model.InitializeAsync(); await model.ThumbnailsReady;
-    Require(service.GetPresentation() == WithoutA10Color(Example()) && model.DraftPresentation == WithoutA10Color(Example()),
-      "Opening a real A9 preference file did not preserve old values and start all eight new fields at zero.");
+    Require(service.GetPresentation() == WithoutA10Color(Example()) && model.DraftPresentation == WallpaperPresentation.Default,
+      "A9 applied preferences were lost or copied into an A11 draft without a wallpaper identity.");
     model.SelectedWallpaper = model.Wallpapers[0];
     SetAdvanced(model);
     var snapshot = Example();
@@ -197,10 +197,12 @@ internal static class ManagerA7StateSelfTest
     host.Hold(); var applying = model.ApplyAsync(); await host.Entered.WaitAsync(TimeSpan.FromSeconds(12));
     Require(model.IsApplying && !model.CanApply && model.CanPause && host.Requested == snapshot,
       "Apply did not capture all advanced values or disabled pause.");
+    model.SelectedWallpaper = model.Wallpapers[1];
+    Require(model.DraftPresentation == WallpaperPresentation.Default, "An unconfigured wallpaper inherited the preceding wallpaper's options.");
+    SetAdvanced(model);
     model.ZoomPercent = 140; model.Brightness = -5;
     model.Exposure = -2.25; model.Temperature = 64; model.Tint = -61; model.Highlights = 72;
     model.Shadows = -83; model.Whites = -95; model.Blacks = 96; model.Vibrance = -17;
-    model.SelectedWallpaper = model.Wallpapers[1];
     var pendingDraft = model.DraftPresentation;
     Require(pendingDraft == snapshot with { ZoomPercent = 140, Brightness = -5, Exposure = -2.25, Temperature = 64,
       Tint = -61, Highlights = 72, Shadows = -83, Whites = -95, Blacks = 96, Vibrance = -17 } && host.Requested == snapshot,

@@ -6,7 +6,7 @@
 
 [English](README.en.md) · [下载安装包](https://github.com/PascalePaF/codex-dream-skin/releases) · [版本记录](CUSTOM_CHANGELOG.md) · [问题反馈](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**，当前版本 **V1.0.0.A10**。本项目并非 OpenAI 官方产品，也不要求通过本软件启动 Codex。软件代码采用 MIT 许可证，来源及图标说明见 [NOTICE](NOTICE.md)。
+这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**，当前版本 **V1.0.0.A11**。本项目并非 OpenAI 官方产品，也不要求通过本软件启动 Codex。软件代码采用 MIT 许可证，来源及图标说明见 [NOTICE](NOTICE.md)。
 
 ## 功能
 
@@ -20,6 +20,8 @@
 - 壁纸透出 0–60%，支持整数吸附、直接输入、键盘和滚轮。
 - 高级面板分组提供曝光、色温、色调、高光、阴影、白色色阶、黑色色阶、自然饱和度及原有亮度、对比度、饱和度、色相、Gamma；图片和视频共用实时预览效果。
 - 高级数值支持「− / ＋」逐步微调、直接输入、滑块、键盘和聚焦滚轮；保留缩放、位置、视频速度、静音，以及电池/其他应用全屏时自动暂停。
+- 每张壁纸独立记住参数，未配置时使用默认值；高级栏底部固定撤销、重做按钮，支持 Ctrl+Z / Ctrl+Y。一次连续拖动算一步，默认保留 20 步，可在设置中调整至 1–100 步。
+- 左侧「主题」提供经典和冬日外观；冬日使用冰蓝配色与原创静态雪花，支持深色、浅色模式。
 - 大预览包含当前官方窗口的真实界面；点击「应用」才提交参数，进度完成后保持绿色成功状态。
 - 暂停、移除、恢复原样；管理器异常退出后由独立守护恢复窗口原有透明状态。
 - 安装、升级和卸载保留媒体、分组与设置；普通库移除只删除引用，删除 Wallpaper Engine 源项目是单独的回收站操作。
