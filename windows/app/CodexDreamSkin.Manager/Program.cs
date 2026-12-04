@@ -32,7 +32,7 @@ internal static class Program
     Application.EnableVisualStyles();
     Application.SetCompatibleTextRenderingDefault(false);
 
-    var selfTest = args.Contains("--self-test", StringComparer.OrdinalIgnoreCase);
+    if (args.Contains("--self-test", StringComparer.OrdinalIgnoreCase)) return SelfTest.Run();
     var nativeSmoke = args.Length is 2 or 3 &&
       args[0] is "--native-wallpaper-smoke" or "--native-wallpaper-guard-smoke";
     var recycleSmoke = args.Length == 2 && args[0] == "--recycle-project-smoke";
@@ -44,7 +44,7 @@ internal static class Program
     var videoSmoke = args.Length is 4 or 5 && args[0] == "--a9-render-video";
     var codecSmoke = args.Length == 2 && args[0] == "--a9-video-codec-self-test";
     using var mutex = new Mutex(true, MutexName, out var createdNew);
-    if (!createdNew && !selfTest && !nativeSmoke && !recycleSmoke && !previewSmoke && !borderSmoke && !captureSmoke && !renderSmoke && !videoSmoke && !codecSmoke && !opacitySmoke)
+    if (!createdNew && !nativeSmoke && !recycleSmoke && !previewSmoke && !borderSmoke && !captureSmoke && !renderSmoke && !videoSmoke && !codecSmoke && !opacitySmoke)
     {
       for (var attempt = 0; attempt < 20; attempt++)
       {
@@ -66,11 +66,6 @@ internal static class Program
     {
       var runtime = new RuntimeProvisioner();
       runtime.EnsureExtracted();
-
-      if (selfTest)
-      {
-        return SelfTest.Run(runtime);
-      }
       if (recycleSmoke)
       {
         var receipt = ManagerA6LibrarySelfTest.RunRecycleSmoke(args[1]);
@@ -143,7 +138,7 @@ internal static class Program
     {
       var logPath = AppendErrorLog(exception);
 
-      if (selfTest || nativeSmoke || recycleSmoke || previewSmoke || borderSmoke || captureSmoke || renderSmoke || videoSmoke || codecSmoke || opacitySmoke) return 1;
+      if (nativeSmoke || recycleSmoke || borderSmoke || previewSmoke || captureSmoke || renderSmoke || videoSmoke || codecSmoke || opacitySmoke) return 1;
       // WPF can throw this framework null-reference after a window has already
       // closed during tablet teardown. Preserve it in the log and return a
       // failure exit code; do not resurrect a blocking dialog during shutdown.
@@ -339,76 +334,80 @@ internal static class ManagerShutdownIpc
 
 internal static class SelfTest
 {
-  public static int Run(RuntimeProvisioner runtime)
+  public static int Run()
   {
     try
     {
-      runtime.ValidateExtractedPayload();
-      if (!WallpaperCatalog.IsSupported("sample.mp4") ||
-          !WallpaperCatalog.IsSupported("sample.webp") ||
-          WallpaperCatalog.IsSupported("sample.exe"))
+      using var session = new ManagerSelfTestSession();
+      var runtime = session.Runtime;
+      session.Run("Extract and validate private runtime", runtime.EnsureExtracted);
+      if (!session.Check(nameof(WallpaperCatalog), () => WallpaperCatalog.IsSupported("sample.mp4") &&
+          WallpaperCatalog.IsSupported("sample.webp") && !WallpaperCatalog.IsSupported("sample.exe")))
       {
         return 2;
       }
 
-      var version = Assembly.GetExecutingAssembly().GetName().Version;
-      if (version is null)
+      if (!session.Check("Assembly version", () => Assembly.GetExecutingAssembly().GetName().Version is not null))
       {
         return 3;
       }
-      if (!WallpaperEngineImportAndPreviewWork(runtime))
+      if (!session.Check(nameof(WallpaperEngineImportAndPreviewWork), () => WallpaperEngineImportAndPreviewWork(runtime)))
       {
         return 6;
       }
-      ManagerA2SelfTest.Run(runtime);
-      ManagerA4SelfTest.Run(runtime);
-      ManagerLibrarySelfTest.Run();
-      ManagerOpacitySelfTest.Run();
-      ManagerA5PresentationSelfTest.Run();
-      ManagerA5UiSelfTest.Run(runtime);
-      ManagerA6LibrarySelfTest.Run();
-      ManagerA6UiSelfTest.Run(runtime);
-      ManagerA7StateSelfTest.Run(runtime);
-      ManagerA7PreviewSelfTest.Run();
-      ManagerA7PresentationSelfTest.Run();
-      ManagerA7UiSelfTest.Run(runtime);
-      ManagerA10ImageEffectsSelfTest.Run();
-      ManagerA10ControlsSelfTest.Run(runtime);
-      ManagerA11StateSelfTest.Run(runtime);
-      ManagerA11ControlsSelfTest.Run(runtime);
-      ManagerA11ThemeSelfTest.Run();
-      ManagerA12PresentationSelfTest.Run();
-      ManagerA12LibrarySelfTest.Run(runtime);
-      ManagerA12UpdateSelfTest.Run(runtime);
-      ManagerA12ImportSelfTest.Run(runtime);
-      ManagerA12BackendSelfTest.Run();
-      ManagerA12CacheServiceSelfTest.Run(runtime);
-      ManagerA12LifecycleSelfTest.Run(runtime);
-      ManagerA13SteamSelfTest.Run();
-      ManagerA13SettingsSelfTest.Run(runtime);
-      ManagerA13ThumbnailSelfTest.Run(runtime);
-      ManagerA14ParametersSelfTest.Run(runtime);
-      ManagerA14LibrarySelfTest.Run(runtime);
-      ManagerA14PlaylistSelfTest.Run(runtime);
-      ManagerA14WorkshopMediaSelfTest.Run(runtime);
-      ManagerA14DownloadCatalogSelfTest.Run(runtime);
-      ManagerA14OriginalStreamSelfTest.Run(runtime);
-      ManagerA14WebRecordingSelfTest.Run(runtime);
-      ManagerA8ChromeSelfTest.Run();
-      ManagerA8BorderSelfTest.Run();
-      ManagerA8UiSelfTest.Run(runtime);
-      ManagerA9LibrarySelfTest.Run(runtime);
-      ManagerA9ImportSelfTest.Run(runtime);
-      ManagerA9SceneSourceSelfTest.Run();
-      ManagerA9CaptureSelfTest.Run();
-      ManagerA9SceneIntegrationSelfTest.Run(runtime);
-      ManagerA9RendererSelfTest.Run();
-      ManagerA9VideoPreservationSelfTest.Run();
-      ManagerA9AutoRenderSelfTest.Run();
-      ManagerA9MonitorUiSelfTest.Run(runtime);
-      ManagerA9ReferenceSyncSelfTest.Run(runtime);
-      ManagerA9VideoSelfTest.Run();
-      return RunnerReturnsAfterParentExit(runtime) ? 0 : 5;
+      session.Run(ManagerA2SelfTest.Run);
+      session.Run(ManagerA4SelfTest.Run);
+      session.Run(ManagerLibrarySelfTest.Run);
+      session.Run(ManagerOpacitySelfTest.Run);
+      session.Run(ManagerA5PresentationSelfTest.Run);
+      session.Run(ManagerA5UiSelfTest.Run);
+      session.Run(ManagerA6LibrarySelfTest.Run);
+      session.Run(ManagerA6UiSelfTest.Run);
+      session.Run(ManagerA7StateSelfTest.Run);
+      session.Run(ManagerA7PreviewSelfTest.Run);
+      session.Run(ManagerA7PresentationSelfTest.Run);
+      session.Run(ManagerA7UiSelfTest.Run);
+      session.Run(ManagerA10ImageEffectsSelfTest.Run);
+      session.Run(ManagerA10ControlsSelfTest.Run);
+      session.Run(ManagerA11StateSelfTest.Run);
+      session.Run(ManagerA11ControlsSelfTest.Run);
+      session.Run(ManagerA11ThemeSelfTest.Run);
+      session.Run(ManagerA12PresentationSelfTest.Run);
+      session.Run(ManagerA12LibrarySelfTest.Run);
+      session.Run(ManagerA12UpdateSelfTest.Run);
+      session.Run(ManagerA12ImportSelfTest.Run);
+      session.Run(ManagerA12BackendSelfTest.Run);
+      session.Run(ManagerA12CacheServiceSelfTest.Run);
+      session.Run(ManagerA12LifecycleSelfTest.Run);
+      session.Run(ManagerA13SteamSelfTest.Run);
+      session.Run(ManagerA13SettingsSelfTest.Run);
+      session.Run(ManagerA13ThumbnailSelfTest.Run);
+      session.Run(ManagerA14ParametersSelfTest.Run);
+      session.Run(ManagerA14LibrarySelfTest.Run);
+      session.Run(ManagerA14PlaylistSelfTest.Run);
+      session.Run(ManagerA14WorkshopMediaSelfTest.Run);
+      session.Run(ManagerA14DownloadCatalogSelfTest.Run);
+      session.Run(ManagerA14OriginalStreamSelfTest.Run);
+      session.Run(ManagerA14WebRecordingSelfTest.Run);
+      session.Run(ManagerA15AppearanceSelfTest.Run);
+      session.Run(ManagerA15PlaylistSelfTest.Run);
+      session.Run(ManagerA15PreviewSelfTest.Run);
+      session.Run(ManagerA15ResourceSelfTest.Run);
+      session.Run(ManagerA8ChromeSelfTest.Run);
+      session.Run(ManagerA8BorderSelfTest.Run);
+      session.Run(ManagerA8UiSelfTest.Run);
+      session.Run(ManagerA9LibrarySelfTest.Run);
+      session.Run(ManagerA9ImportSelfTest.Run);
+      session.Run(ManagerA9SceneSourceSelfTest.Run);
+      session.Run(ManagerA9CaptureSelfTest.Run);
+      session.Run(ManagerA9SceneIntegrationSelfTest.Run);
+      session.Run(ManagerA9RendererSelfTest.Run);
+      session.Run(ManagerA9VideoPreservationSelfTest.Run);
+      session.Run(ManagerA9AutoRenderSelfTest.Run);
+      session.Run(ManagerA9MonitorUiSelfTest.Run);
+      session.Run(ManagerA9ReferenceSyncSelfTest.Run);
+      session.Run(ManagerA9VideoSelfTest.Run);
+      return session.Check(nameof(RunnerReturnsAfterParentExit), () => RunnerReturnsAfterParentExit(runtime)) ? 0 : 5;
     }
     catch (Exception exception)
     {
@@ -433,7 +432,9 @@ internal static class SelfTest
         "scene.pkg", scenePath, WallpaperKind.Scene, 10);
       var video = new WallpaperEngineItem("1001", "Test video", workshopRoot, projectDirectory,
         "video.mp4", videoPath, WallpaperKind.Video, 10);
-      using (var service = new DreamSkinService(runtime))
+      using (var service = new DreamSkinService(runtime,
+        (_, _, _) => throw new InvalidOperationException("The offline import dialog requested an external command."),
+        nativeDataRoot: Path.Combine(temporary, "native"), clientRunningProbe: () => false))
       using (var dialog = new WallpaperEngineDialog(service, CancellationToken.None))
       {
         var layout = dialog.Controls.OfType<TableLayoutPanel>().Single();
@@ -528,7 +529,6 @@ internal static class SelfTest
       "codex-dream-skin-runner-test-" + Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(temporary);
     var script = Path.Combine(temporary, "parent-exits-first.ps1");
-    int? childProcessId = null;
     try
     {
       File.WriteAllText(
@@ -559,36 +559,27 @@ internal static class SelfTest
       stopwatch.Stop();
 
       var pidFile = Path.Combine(temporary, "child.pid");
-      if (File.Exists(pidFile) &&
-          int.TryParse(File.ReadAllText(pidFile).Trim(), out var parsedProcessId))
-      {
-        childProcessId = parsedProcessId;
-      }
-
       return result.ExitCode == 0 &&
-        childProcessId.HasValue &&
+        File.Exists(pidFile) &&
+        int.TryParse(File.ReadAllText(pidFile).Trim(), out var childId) && childId > 0 &&
         stopwatch.Elapsed < TimeSpan.FromSeconds(3);
     }
     finally
     {
-      if (childProcessId.HasValue)
+      // The five-second fixture exits on its own. Its log handles can outlive the parent.
+      var cleanup = System.Diagnostics.Stopwatch.StartNew();
+      while (true)
       {
         try
         {
-          using var child = System.Diagnostics.Process.GetProcessById(childProcessId.Value);
-          if (!child.HasExited &&
-              child.ProcessName.Equals("powershell", StringComparison.OrdinalIgnoreCase))
-          {
-            child.Kill(entireProcessTree: true);
-            child.WaitForExit(1000);
-          }
+          Directory.Delete(temporary, true);
+          break;
         }
-        catch
+        catch (IOException) when (cleanup.Elapsed < TimeSpan.FromSeconds(8))
         {
-          // The short-lived test child may have already exited.
+          System.Threading.Thread.Sleep(100);
         }
       }
-      Directory.Delete(temporary, true);
     }
   }
 }

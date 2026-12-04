@@ -1,25 +1,30 @@
 <UserControl x:Class="CodexDreamSkin.Manager.WallpaperPlaylistPanel"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <UserControl.Resources><BooleanToVisibilityConverter x:Key="PlaylistVisibility"/></UserControl.Resources>
   <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0" Padding="16,20,16,14">
     <Grid>
       <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
         <RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/>
       </Grid.RowDefinitions>
-      <DockPanel Margin="0,0,0,18">
-        <Button x:Name="ClosePlaylistButton" DockPanel.Dock="Right" Content="收起" Click="OnClose" Padding="10,4" MinHeight="30" />
-        <TextBlock Text="分组播放" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+      <DockPanel Margin="0,0,0,14">
+        <Button x:Name="ClosePlaylistButton" DockPanel.Dock="Right" Content="收起" Click="OnClose" Style="{DynamicResource PanelCommand}" />
+        <TextBlock Text="分组播放" Style="{DynamicResource PanelHeading}"/>
       </DockPanel>
       <StackPanel Grid.Row="1" IsEnabled="{Binding CanEditPlaylist}">
-        <TextBlock Text="播放方式" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,6"/>
+        <TextBlock Text="播放方式" Style="{DynamicResource FieldLabel}"/>
         <ComboBox x:Name="ModeSelector" DisplayMemberPath="Label" SelectedValuePath="Value" AutomationProperties.Name="播放方式"
                   SelectedValue="{Binding PlaylistMode, Mode=TwoWay}"/>
-        <TextBlock Text="分组默认时长" Foreground="{DynamicResource MutedBrush}" Margin="0,14,0,6"/>
-        <TextBox x:Name="IntervalEditor" MaxLength="32" AutomationProperties.Name="播放时长"
+        <DockPanel Margin="0,12,0,0">
+          <TextBox x:Name="IntervalEditor" DockPanel.Dock="Right" Width="100" Height="32" MinHeight="32" Padding="8,3"
+                 MaxLength="32" AutomationProperties.Name="播放时长"
                  Text="{Binding PlaylistIntervalText, Mode=OneWay}" PreviewKeyDown="OnIntervalKey" LostKeyboardFocus="OnIntervalBlur"
+                 GotKeyboardFocus="OnIntervalFocus" TextChanged="OnIntervalChanged"
                  ToolTip="可输入秒、分钟、小时或天，例如 1.5 小时。"/>
-        <TextBlock Text="30 秒 – 7 天" Foreground="{DynamicResource MutedBrush}" FontSize="11" Margin="2,5,0,12"/>
+          <TextBlock Text="分组默认时长" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
+        </DockPanel>
+        <TextBlock Text="30 秒 – 7 天" Foreground="{DynamicResource MutedBrush}" FontSize="11" HorizontalAlignment="Right" Margin="0,3,0,9"/>
       </StackPanel>
       <Border Grid.Row="2" Height="1" Background="{DynamicResource LineBrush}" Margin="0,2,0,10"/>
       <DockPanel Grid.Row="3" Margin="0,0,0,6">
@@ -47,17 +52,24 @@
             <DataTrigger Binding="{Binding HasPlaylistDetail}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
           </Style.Triggers></Style></StackPanel.Style>
           <TextBlock Text="{Binding PlaylistDetail.Name, StringFormat=单张时长 · {0}}" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,4"/>
-          <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <TextBox x:Name="MemberIntervalEditor" AutomationProperties.Name="选中壁纸播放时长" MaxLength="32" ToolTip="留空使用分组默认时长"
+          <StackPanel Orientation="Horizontal">
+            <TextBox x:Name="MemberIntervalEditor" Width="100" Height="32" MinHeight="32" Padding="8,3"
+                     AutomationProperties.Name="选中壁纸播放时长" MaxLength="32" ToolTip="留空使用分组默认时长"
                      Text="{Binding PlaylistDetailInterval, Mode=OneWay}" GotKeyboardFocus="OnMemberTimeFocus"
-                     LostKeyboardFocus="OnMemberTimeBlur" PreviewKeyDown="OnMemberTimeKey"/>
-            <Button Grid.Column="1" Content="用默认" Click="OnUseGroupTime" Padding="7,3" Margin="5,0,0,0"/>
-          </Grid>
+                     LostKeyboardFocus="OnMemberTimeBlur" PreviewKeyDown="OnMemberTimeKey" TextChanged="OnMemberTimeChanged"/>
+            <Button Content="用默认" Click="OnUseGroupTime" MinHeight="32" Padding="8,3" Margin="6,0,0,0"/>
+          </StackPanel>
         </StackPanel>
-        <TextBlock x:Name="PlaylistMessage" Text="{Binding PlaylistStatus}" TextWrapping="Wrap" Margin="0,10,0,6" MaxHeight="62"
+        <TextBlock x:Name="PlaylistMessage" Text="{Binding PlaylistStatus}" TextWrapping="Wrap" Margin="0,8,0,0" MaxHeight="62"
                    ToolTip="{Binding PlaylistStatus}" Foreground="{DynamicResource MutedBrush}"/>
-        <Button x:Name="PlayButton" Content="{Binding PlaylistButtonLabel}" IsEnabled="{Binding CanTogglePlaylist}"
-                FontWeight="SemiBold" MinHeight="40" Click="OnTogglePlayback"/>
+        <TextBlock Text="有未应用的更改" Foreground="{DynamicResource AccentBrush}" FontSize="12" Margin="0,3,0,0"
+                   Visibility="{Binding HasPlaylistChanges, Converter={StaticResource PlaylistVisibility}}"/>
+        <DockPanel Margin="0,8,0,0">
+          <Button x:Name="StopPlaybackButton" DockPanel.Dock="Left" Content="停止播放" Click="OnStopPlayback" MinHeight="38"
+                  Padding="10,4" Margin="0,0,6,0" Visibility="{Binding PlaylistRunning, Converter={StaticResource PlaylistVisibility}}"/>
+          <Button x:Name="PlayButton" Content="应用" IsEnabled="{Binding CanApplyPlaylist}" ToolTip="应用当前分组的播放设置"
+                  Style="{DynamicResource PrimaryButton}" FontWeight="SemiBold" MinHeight="38" Click="OnApplyPlayback"/>
+        </DockPanel>
       </StackPanel>
     </Grid>
   </Border>

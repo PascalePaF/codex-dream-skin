@@ -64,6 +64,7 @@ internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, ID
     set
     {
       VerifyAccess();
+      if (value == _referencePixelSize) return;
       if (value != Size.Empty && (value.Width is < 1 or > 32768 || value.Height is < 1 or > 32768))
         throw new ArgumentOutOfRangeException(nameof(value));
       _referencePixelSize = value;

@@ -7,8 +7,10 @@ public partial class WallpaperPlaylistPanel : System.Windows.Controls.UserContro
 {
   private sealed record ModeChoice(PlaylistMode Value, string Label);
   public event EventHandler? CloseRequested;
+  internal event RoutedEventHandler? ApplyRequested;
   private ManagerViewModel? Model => DataContext as ManagerViewModel;
   private PlaylistEntry? _editingMember;
+  private string? _editingGroup;
   public WallpaperPlaylistPanel()
   {
     InitializeComponent();
@@ -19,15 +21,29 @@ public partial class WallpaperPlaylistPanel : System.Windows.Controls.UserContro
   private void OnClose(object sender, RoutedEventArgs args) => CloseRequested?.Invoke(this, EventArgs.Empty);
   private void OnAll(object sender, RoutedEventArgs args) => Model?.SelectPlaylistMembers(true);
   private void OnNone(object sender, RoutedEventArgs args) => Model?.SelectPlaylistMembers(false);
+  private void OnIntervalFocus(object sender, KeyboardFocusChangedEventArgs args) => _editingGroup = Model?.SelectedGroup?.Id;
+  private void OnIntervalChanged(object sender, System.Windows.Controls.TextChangedEventArgs args)
+  {
+    if (Model is { } model && _editingGroup is not null && _editingGroup == model.SelectedGroup?.Id &&
+        WallpaperGroupPlaylist.TryParseInterval(IntervalEditor.Text, out _))
+      model.CommitPlaylistInterval(IntervalEditor.Text, formatEditor: false);
+  }
   private void OnIntervalKey(object sender, System.Windows.Input.KeyEventArgs args)
   {
     if (args.Key == Key.Enter) { Model?.CommitPlaylistInterval(IntervalEditor.Text); args.Handled = true; }
   }
   private void OnIntervalBlur(object sender, KeyboardFocusChangedEventArgs args)
   {
-    if (Model?.CanEditPlaylist == true) Model.CommitPlaylistInterval(IntervalEditor.Text);
+    if (Model?.CanEditPlaylist == true && _editingGroup == Model.SelectedGroup?.Id) Model.CommitPlaylistInterval(IntervalEditor.Text);
+    _editingGroup = null;
   }
   private void OnMemberTimeFocus(object sender, KeyboardFocusChangedEventArgs args) => _editingMember = Model?.PlaylistDetail;
+  private void OnMemberTimeChanged(object sender, System.Windows.Controls.TextChangedEventArgs args)
+  {
+    if (Model is { } model && _editingMember is not null && ReferenceEquals(_editingMember, model.PlaylistDetail) &&
+        (string.IsNullOrWhiteSpace(MemberIntervalEditor.Text) || WallpaperGroupPlaylist.TryParseInterval(MemberIntervalEditor.Text, out _)))
+      model.CommitMemberInterval(_editingMember, MemberIntervalEditor.Text, formatEditor: false);
+  }
   private void OnMemberTimeBlur(object sender, KeyboardFocusChangedEventArgs args)
   {
     if (Model?.CanEditPlaylist == true && ReferenceEquals(_editingMember, Model.PlaylistDetail))
@@ -43,11 +59,8 @@ public partial class WallpaperPlaylistPanel : System.Windows.Controls.UserContro
     if (Model is { } model && model.CommitMemberInterval(model.PlaylistDetail, ""))
       MemberIntervalEditor.GetBindingExpression(System.Windows.Controls.TextBox.TextProperty)?.UpdateTarget();
   }
-  private async void OnTogglePlayback(object sender, RoutedEventArgs args)
-  {
-    if (Model is not { } model) return;
-    if (model.PlaylistRunning) model.StopPlaylist();
-    else if (model.CommitPlaylistInterval(IntervalEditor.Text) && model.CommitMemberInterval(model.PlaylistDetail, MemberIntervalEditor.Text))
-      await model.StartPlaylistAsync();
-  }
+  internal bool CommitEdits() => Model is { } model && model.CommitPlaylistInterval(IntervalEditor.Text) &&
+    model.CommitMemberInterval(model.PlaylistDetail, MemberIntervalEditor.Text);
+  private void OnApplyPlayback(object sender, RoutedEventArgs args) => ApplyRequested?.Invoke(this, args);
+  private void OnStopPlayback(object sender, RoutedEventArgs args) => Model?.StopPlaylist();
 }

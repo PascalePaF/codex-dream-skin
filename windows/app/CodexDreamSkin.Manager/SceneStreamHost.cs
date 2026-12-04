@@ -97,6 +97,7 @@ internal sealed class SceneStreamHost : IDisposable
         throw new InvalidOperationException("场景渲染器未能启动。");
       }
       _process = process;
+      ManagerResourceProcesses.Track(process);
       var errorLines = new Queue<string>();
       var errorLock = new object();
       var errorDrainTask = DrainErrorAsync(process.StandardError, errorLines, errorLock);

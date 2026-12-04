@@ -119,6 +119,7 @@ internal sealed class PowerShellRunner
     var outputBuffer = new OutputCaptureBuffer();
     var errorBuffer = new OutputCaptureBuffer();
     process.Start();
+    ManagerResourceProcesses.Track(process);
     var outputTask = captureOutput
       ? PumpAsync(process.StandardOutput, outputBuffer)
       : Task.CompletedTask;

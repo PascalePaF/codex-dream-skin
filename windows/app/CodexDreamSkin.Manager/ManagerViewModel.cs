@@ -495,7 +495,8 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   }
   public double ApplyProgress { get => _applyProgress; private set => Set(ref _applyProgress, value); }
   public string ApplyStatusText { get => _applyStatusText; private set => Set(ref _applyStatusText, value); }
-  public bool CanApply => !IsApplying && !IsCacheBusy && !IsUpdateReserved && SelectedWallpaper is not null;
+  public bool CanApply => _playlistPanelOpen ? CanApplyPlaylist :
+    !IsApplying && !IsCacheBusy && !IsUpdateReserved && SelectedWallpaper is not null;
   public bool CanPause => IsApplying || _hasWallpaper || IsPaused;
   public string ClientStatus { get => _clientStatus; private set => Set(ref _clientStatus, value); }
   public string WallpaperStatus { get => _wallpaperStatus; private set => Set(ref _wallpaperStatus, value); }
@@ -1020,6 +1021,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   public async Task ApplyAsync()
   {
     if (!CanApply || _disposed) return;
+    if (_playlistPanelOpen) { await ApplyPlaylistAsync(); return; }
     StopPlaylist();
     FinishSettingsEdit();
     await ApplySnapshotAsync(SelectedWallpaper!.Item, _draft with { }, _lifetime.Token, scheduled: false);
@@ -1389,6 +1391,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     Groups.Clear();
     foreach (var group in WallpaperLibraryState.GetOrderedGroups(_settings))
       Groups.Add(new LibraryGroup(group.Id, group.Name));
+    ForgetDeletedPlaylistGroups();
     var previousGroup = _selectedGroup?.Id;
     _selectedGroup = Groups.FirstOrDefault(group => group.Id == selectedId) ?? Groups[0];
     if (previousGroup != _selectedGroup.Id) PlaylistGroupChanged();
@@ -1422,7 +1425,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     }
     return null;
   }
-  private void ApplyAvailabilityChanged() { Changed(nameof(CanApply)); Changed(nameof(CanPause)); Changed(nameof(CanTogglePlaylist)); }
+  private void ApplyAvailabilityChanged() { NotifyPlaylistAvailability(); Changed(nameof(CanPause)); }
   private static bool SameItem(WallpaperItem? first, WallpaperItem? second) => first is not null && second is not null &&
     string.Equals(WallpaperLibraryState.KeyFor(first), WallpaperLibraryState.KeyFor(second), StringComparison.OrdinalIgnoreCase);
   public void ReportError(Exception error) { if (!_disposed) SetMessage(error.Message, true); }

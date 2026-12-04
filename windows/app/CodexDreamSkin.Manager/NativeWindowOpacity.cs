@@ -163,6 +163,7 @@ internal sealed class NativeOpacityLease : IDisposable
     try
     {
       if (!guard.Start()) throw new InvalidOperationException("窗口恢复程序未能启动。");
+      ManagerResourceProcesses.Track(guard);
       var ready = guard.StandardOutput.ReadLineAsync();
       if (!ready.Wait(TimeSpan.FromSeconds(8)) || ready.Result != "READY")
         throw new InvalidOperationException("窗口恢复程序未就绪，客户端显示状态保持原样。");

@@ -47,7 +47,7 @@
     <Setter Property="Background" Value="{DynamicResource RaisedBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="Padding" Value="14,9" />
+    <Setter Property="Padding" Value="12,7" />
     <Setter Property="FontSize" Value="13" />
     <Setter Property="Cursor" Value="Hand" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
@@ -91,6 +91,33 @@
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderBrush" Value="Transparent" />
   </Style>
+  <Style x:Key="PanelCommand" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+    <Setter Property="Height" Value="32" />
+    <Setter Property="Padding" Value="10,0" />
+  </Style>
+  <Style x:Key="PanelHeading" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+    <Setter Property="FontSize" Value="18" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+  </Style>
+  <Style x:Key="FieldLabel" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+    <Setter Property="Margin" Value="0,0,0,6" />
+  </Style>
+  <Style x:Key="SettingsSection" TargetType="Border">
+    <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="10" />
+    <Setter Property="Padding" Value="18" />
+  </Style>
+  <Style x:Key="SettingsHeading" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+    <Setter Property="FontSize" Value="16" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="Margin" Value="0,24,0,10" />
+  </Style>
   <Style x:Key="LocalImportButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
     <Setter Property="Background" Value="{DynamicResource ImportLocalBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource ImportLocalBrush}" />
@@ -127,17 +154,18 @@
     <Setter Property="Background" Value="{DynamicResource RaisedBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="Padding" Value="10,8" />
+    <Setter Property="Padding" Value="10,5" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
     <Setter Property="FontSize" Value="13" />
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="TextBox">
-          <Border x:Name="Chrome" CornerRadius="6" Background="{TemplateBinding Background}"
-                  BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
-            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" />
+          <Border x:Name="Chrome" CornerRadius="7" Background="{TemplateBinding Background}"
+                  BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
+            <ScrollViewer x:Name="PART_ContentHost" Padding="0" />
           </Border>
           <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource MutedBrush}" /></Trigger>
             <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource AccentBrush}" /></Trigger>
             <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45" /></Trigger>
           </ControlTemplate.Triggers>
@@ -151,7 +179,7 @@
       <ControlTemplate TargetType="TextBox">
         <Border x:Name="Field" CornerRadius="10" Background="{TemplateBinding Background}"
                 BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
-          <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" />
+          <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" Padding="0" />
         </Border>
         <ControlTemplate.Triggers>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Field" Property="Background" Value="{DynamicResource RaisedBrush}" /></Trigger>
@@ -211,12 +239,13 @@
   <Style TargetType="ComboBoxItem">
     <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
     <Setter Property="Background" Value="{DynamicResource RaisedBrush}" />
-    <Setter Property="Padding" Value="12,9" />
+    <Setter Property="Padding" Value="10,6" />
+    <Setter Property="MinHeight" Value="30" />
     <Setter Property="HorizontalContentAlignment" Value="Stretch" />
     <Setter Property="Template"><Setter.Value>
       <ControlTemplate TargetType="ComboBoxItem">
-        <Border x:Name="Chrome" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
-          <ContentPresenter />
+        <Border x:Name="Chrome" CornerRadius="4" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+          <ContentPresenter VerticalAlignment="Center" />
         </Border>
         <ControlTemplate.Triggers>
           <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Chrome" Property="Background" Value="{DynamicResource HoverBrush}" /></Trigger>
@@ -230,31 +259,49 @@
     <Setter Property="Background" Value="{DynamicResource RaisedBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="MinHeight" Value="36" />
+    <Setter Property="MinHeight" Value="34" />
+    <Setter Property="Padding" Value="10,4,0,4" />
+    <Setter Property="MaxDropDownHeight" Value="300" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
     <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
     <Setter Property="Template"><Setter.Value>
       <ControlTemplate TargetType="ComboBox">
-        <Grid>
-          <ToggleButton Background="{TemplateBinding Background}" Focusable="False"
+        <Grid x:Name="SelectorRoot" SnapsToDevicePixels="True">
+          <Border x:Name="FieldChrome" CornerRadius="7" Background="{TemplateBinding Background}"
+                  BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="30" /></Grid.ColumnDefinitions>
+              <ContentPresenter x:Name="SelectionPresenter" Margin="{TemplateBinding Padding}" VerticalAlignment="Center"
+                                IsHitTestVisible="False" ClipToBounds="True"
+                                Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}" ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}" />
+              <Path x:Name="DropChevron" Grid.Column="1" Data="M 1,1 L 5,5 L 9,1" Width="10" Height="6"
+                    HorizontalAlignment="Center" VerticalAlignment="Center" Stretch="None" IsHitTestVisible="False"
+                    Stroke="{DynamicResource MutedBrush}" StrokeThickness="1.5" StrokeLineJoin="Round"
+                    StrokeStartLineCap="Round" StrokeEndLineCap="Round" RenderTransformOrigin=".5,.5" />
+            </Grid>
+          </Border>
+          <ToggleButton x:Name="DropTarget" Focusable="False" ClickMode="Press" Cursor="Hand"
                         IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
-            <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
-              <Border CornerRadius="6" Background="{TemplateBinding Background}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
-                <TextBlock Text="⌄" HorizontalAlignment="Right" Margin="0,0,12,0" Foreground="{DynamicResource MutedBrush}" />
-              </Border>
-            </ControlTemplate></ToggleButton.Template>
+            <ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border Background="Transparent" /></ControlTemplate></ToggleButton.Template>
           </ToggleButton>
-          <ContentPresenter x:Name="SelectionPresenter" Margin="12,7,32,7" IsHitTestVisible="False" VerticalAlignment="Center"
-                            Content="{TemplateBinding SelectionBoxItem}"
-                            ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
-                            ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
-                            ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}" />
-          <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True" Focusable="False" PopupAnimation="Slide">
-            <Border Background="{DynamicResource RaisedBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
-                    CornerRadius="6" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="300" Padding="3">
+          <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" PlacementTarget="{Binding ElementName=SelectorRoot}"
+                 VerticalOffset="3" AllowsTransparency="True" Focusable="False">
+            <Border x:Name="DropList" Background="{DynamicResource RaisedBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                    CornerRadius="7" MinWidth="{Binding ActualWidth, ElementName=SelectorRoot}" MaxHeight="{TemplateBinding MaxDropDownHeight}" Padding="3">
               <ScrollViewer CanContentScroll="True"><ItemsPresenter /></ScrollViewer>
             </Border>
           </Popup>
         </Grid>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="FieldChrome" Property="BorderBrush" Value="{DynamicResource MutedBrush}" /></Trigger>
+          <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="FieldChrome" Property="BorderBrush" Value="{DynamicResource AccentBrush}" /></Trigger>
+          <Trigger Property="IsDropDownOpen" Value="True">
+            <Setter TargetName="FieldChrome" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+            <Setter TargetName="DropChevron" Property="RenderTransform"><Setter.Value><RotateTransform Angle="180" /></Setter.Value></Setter>
+          </Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="FieldChrome" Property="Opacity" Value=".48" /></Trigger>
+        </ControlTemplate.Triggers>
       </ControlTemplate>
     </Setter.Value></Setter>
   </Style>
@@ -264,13 +311,19 @@
     <Setter Property="Cursor" Value="Hand" />
     <Setter Property="Template"><Setter.Value>
       <ControlTemplate TargetType="CheckBox">
-        <StackPanel Orientation="Horizontal">
-          <Border Width="18" Height="18" CornerRadius="4" Background="{DynamicResource RaisedBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
-            <Path x:Name="Mark" Data="M 3 8 L 7 12 L 14 4" Stroke="{DynamicResource AccentBrush}" StrokeThickness="2" Visibility="Collapsed" />
+        <Grid Background="Transparent">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="18" /><ColumnDefinition /></Grid.ColumnDefinitions>
+          <Border x:Name="Box" Width="18" Height="18" VerticalAlignment="Center" CornerRadius="4" Background="{DynamicResource RaisedBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
+            <Path x:Name="Mark" Data="M 3 8 L 7 12 L 14 4" Stroke="{DynamicResource AccentBrush}" StrokeThickness="2" StrokeLineJoin="Round" Visibility="Collapsed" />
           </Border>
-          <ContentPresenter Margin="{TemplateBinding Padding}" VerticalAlignment="Center" />
-        </StackPanel>
-        <ControlTemplate.Triggers><Trigger Property="IsChecked" Value="True"><Setter TargetName="Mark" Property="Visibility" Value="Visible" /></Trigger></ControlTemplate.Triggers>
+          <ContentPresenter Grid.Column="1" Margin="{TemplateBinding Padding}" VerticalAlignment="Center" />
+        </Grid>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="Mark" Property="Visibility" Value="Visible" /></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource MutedBrush}" /></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource AccentBrush}" /></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".48" /></Trigger>
+        </ControlTemplate.Triggers>
       </ControlTemplate>
     </Setter.Value></Setter>
   </Style>
@@ -403,7 +456,9 @@
           <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="18" /></Grid.ColumnDefinitions>
             <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center" />
-            <TextBlock x:Name="Arrow" Grid.Column="1" Text="›" HorizontalAlignment="Right" Visibility="Collapsed" />
+            <Path x:Name="Arrow" Grid.Column="1" Data="M 1,1 L 5,5 L 1,9" Width="6" Height="10"
+                  HorizontalAlignment="Center" VerticalAlignment="Center" Stroke="{DynamicResource MutedBrush}"
+                  StrokeThickness="1.5" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Visibility="Collapsed" />
             <Popup x:Name="PART_Popup" Grid.Column="1" Placement="Right" HorizontalOffset="12" AllowsTransparency="True"
                    IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}" Focusable="False">
               <Border Background="{DynamicResource RaisedBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="6" Padding="4">

@@ -648,7 +648,7 @@ internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
   private T Named<T>(T element, string name) where T : Wpf.FrameworkElement { element.Name = name; RegisterName(name, element); return element; }
   private Controls.Button Button(string label, string name, bool primary = false)
   {
-    var button = Named(new Controls.Button { Content = label, MinHeight = 36, MinWidth = 76, Padding = new Wpf.Thickness(12, 8, 12, 8),
+    var button = Named(new Controls.Button { Content = label, MinHeight = 34, MinWidth = 76, Padding = new Wpf.Thickness(12, 6, 12, 6),
       Margin = new Wpf.Thickness(8, 0, 0, 0) }, name);
     if (primary) button.SetResourceReference(StyleProperty, "PrimaryButton"); return button;
   }

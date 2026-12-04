@@ -86,6 +86,7 @@
         </DockPanel>
         <Border x:Name="SidebarStatus" Grid.Row="1" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="10,15,4,0">
           <StackPanel>
+            <local:ManagerResourceStatus x:Name="ResourceStatusCard" Margin="0,0,0,7" />
             <Border x:Name="ClientStatusCard" Padding="10,8" CornerRadius="5">
               <Border.Style><Style TargetType="Border"><Setter Property="Background" Value="{DynamicResource StatusInactiveBrush}" /><Style.Triggers>
                 <DataTrigger Binding="{Binding ClientRunning}" Value="True"><Setter Property="Background" Value="{DynamicResource StatusSuccessBrush}" /></DataTrigger>
@@ -180,13 +181,13 @@
           <Button x:Name="ClearSearchButton" Content="×" Width="30" Padding="0" HorizontalAlignment="Right" Margin="0,3,4,3"
                   FontSize="18" Style="{StaticResource QuietButton}" ToolTip="清空搜索" AutomationProperties.Name="清空搜索" Click="OnClearSearch" Visibility="Collapsed" />
         </Grid>
-        <local:LibraryFilterBar x:Name="FilterBar" Grid.Row="2" Margin="0,8,0,0">
+        <local:WrappingActionBar x:Name="FilterBar" Grid.Row="2" Margin="0,8,0,0">
           <ComboBox x:Name="KindFilterSelector" MaxWidth="98" Style="{StaticResource LibraryFilterSelector}" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedValue="{Binding KindFilter}" AutomationProperties.Name="壁纸类型" />
           <ComboBox x:Name="OriginFilterSelector" MaxWidth="145" Style="{StaticResource LibraryFilterSelector}" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedValue="{Binding OriginFilter}" AutomationProperties.Name="壁纸来源" />
           <ComboBox x:Name="LibrarySortSelector" MaxWidth="98" Style="{StaticResource LibraryFilterSelector}" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedValue="{Binding SortOrder}" AutomationProperties.Name="壁纸排序" />
           <CheckBox x:Name="OnlyFavoritesCheckBox" Content="仅收藏" Tag="&#xE734;" IsChecked="{Binding FavoritesOnly}" Style="{StaticResource LibraryFilterChip}" Margin="0,0,6,4" />
           <CheckBox x:Name="BatchModeCheckBox" Content="批量" Tag="&#xE762;" IsChecked="{Binding IsBatchMode}" Style="{StaticResource LibraryFilterChip}" Margin="0,0,0,4" />
-        </local:LibraryFilterBar>
+        </local:WrappingActionBar>
         <WrapPanel x:Name="LibraryBatchToolbar" Grid.Row="3" Margin="0,4,0,4" Visibility="{Binding IsBatchMode, Converter={StaticResource BoolVisibility}}">
           <TextBlock Text="{Binding BatchSelectionLabel}" VerticalAlignment="Center" Margin="0,0,12,6" />
           <Button Content="全选当前结果" Click="OnBatchSelectAll" Margin="0,0,6,6" Padding="8,5" />
@@ -277,10 +278,10 @@
     <Border x:Name="SmallPreviewPage" Grid.Row="1" Grid.Column="4" Background="{DynamicResource SurfaceBrush}"
             BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0">
       <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="20,28,20,24">
-          <Grid Margin="0,0,0,18"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-            <TextBlock Text="预览" FontSize="18" FontWeight="SemiBold" />
-            <Button x:Name="AdvancedToggleButton" Grid.Column="1" Content="高级" Style="{StaticResource QuietButton}" Padding="8,5" Click="OnToggleAdvanced" />
+        <StackPanel Margin="18,20,18,20">
+          <Grid Margin="0,0,0,14"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+            <TextBlock Text="预览" Style="{StaticResource PanelHeading}" />
+            <Button x:Name="AdvancedToggleButton" Grid.Column="1" Content="高级" Style="{StaticResource PanelCommand}" Click="OnToggleAdvanced" />
           </Grid>
           <local:WallpaperAspectFrame><Border x:Name="SmallPreviewFrame" Background="{DynamicResource PreviewCanvasBrush}" CornerRadius="7" ClipToBounds="True"
              Cursor="Hand" MouseLeftButtonUp="OnExpandPreview" ToolTip="放大预览">
@@ -302,7 +303,7 @@
           <Grid Margin="0,30,0,8"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="72" /></Grid.ColumnDefinitions>
             <TextBlock Text="壁纸透出" Foreground="{DynamicResource MutedBrush}" />
             <local:InlineEditText x:Name="RevealEditor" Grid.Column="1" Text="{Binding RevealPercent, Mode=OneWay}" Suffix="%"
-                                 IsDoubleClickRequired="False" HorizontalAlignment="Right" MinWidth="48" Height="28" FontSize="16"
+                                 IsDoubleClickRequired="False" HorizontalAlignment="Right" TextAlignment="Right" MinWidth="48" Height="28" FontSize="16"
                                  TextCommitted="OnRevealCommitted" />
           </Grid>
           <local:WpfFocusSlider x:Name="RevealSlider" Minimum="0" Maximum="100" SmallChange="1" LargeChange="5" TickPlacement="BottomRight" TickFrequency="1"
@@ -313,11 +314,11 @@
               <DataTrigger Binding="{Binding RevealWarning}" Value=""><Setter Property="Visibility" Value="Collapsed" /></DataTrigger>
             </Style.Triggers></Style></TextBlock.Style>
           </TextBlock>
-          <TextBlock Text="壁纸适配" Foreground="{DynamicResource MutedBrush}" Margin="0,22,0,10" />
-          <ComboBox x:Name="FitSelector" DisplayMemberPath="Label" SelectedValuePath="Value"
+          <TextBlock Text="壁纸适配" Style="{StaticResource FieldLabel}" Margin="0,18,0,6" />
+          <ComboBox x:Name="FitSelector" AutomationProperties.Name="壁纸适配" DisplayMemberPath="Label" SelectedValuePath="Value"
                     SelectedValue="{Binding FitMode, Mode=TwoWay}" />
-          <TextBlock Text="显示优化" Foreground="{DynamicResource MutedBrush}" Margin="0,22,0,10" />
-          <ComboBox x:Name="DisplayModeSelector" DisplayMemberPath="Label" SelectedValuePath="Value"
+          <TextBlock Text="显示优化" Style="{StaticResource FieldLabel}" Margin="0,14,0,6" />
+          <ComboBox x:Name="DisplayModeSelector" AutomationProperties.Name="显示优化" DisplayMemberPath="Label" SelectedValuePath="Value"
                     SelectedValue="{Binding DisplayMode, Mode=TwoWay}" />
           <TextBlock Text="{Binding DisplayExplanation}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" FontSize="12" Margin="0,12,0,8" />
         </StackPanel>
@@ -325,28 +326,30 @@
     </Border>
 
     <Border x:Name="ExpandedPreviewPage" Grid.Row="1" Grid.Column="2" Grid.ColumnSpan="3" Background="{DynamicResource CanvasBrush}" Visibility="Collapsed">
-      <Grid Margin="22,24,20,18">
+      <Grid Margin="18,18,18,14">
         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-        <Grid Margin="0,0,0,16"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-          <TextBlock Text="{Binding SelectedWallpaper.Name}" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-          <Button x:Name="ExpandedAdvancedButton" Grid.Column="1" Content="高级" Click="OnToggleAdvanced" Style="{StaticResource QuietButton}" Margin="12,0,8,0" />
-          <Button x:Name="CloseExpandedPreviewButton" Grid.Column="2" Content="返回壁纸库" Click="OnCollapsePreview" />
+        <Grid Margin="0,0,0,12"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+          <TextBlock Text="{Binding SelectedWallpaper.Name}" Style="{StaticResource PanelHeading}" ToolTip="{Binding SelectedWallpaper.Name}" />
+          <Button x:Name="ExpandedAdvancedButton" Grid.Column="1" Content="高级" Click="OnToggleAdvanced" Style="{StaticResource PanelCommand}" Margin="8,0,6,0" />
+          <Button x:Name="CloseExpandedPreviewButton" Grid.Column="2" Content="返回壁纸库" Style="{StaticResource PanelCommand}" Click="OnCollapsePreview" />
         </Grid>
-        <Grid x:Name="ExpandedPreviewStage" Grid.Row="1" Background="{DynamicResource PreviewCanvasBrush}" ClipToBounds="True" SizeChanged="OnPreviewViewportChanged">
-          <ContentControl x:Name="ExpandedPreviewHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+        <Grid x:Name="ExpandedPreviewStage" Grid.Row="1" Background="{DynamicResource CanvasBrush}" ClipToBounds="True" SizeChanged="OnPreviewViewportChanged">
+          <Canvas IsHitTestVisible="False">
+            <ContentControl x:Name="ExpandedPreviewHost" Width="0" Height="0" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+          </Canvas>
           <StackPanel x:Name="OfficialPreviewNoticePanel" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="18">
             <TextBlock x:Name="OfficialPreviewNotice" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" MaxWidth="500" />
             <Button x:Name="RetryOfficialPreviewButton" Content="重新连接" HorizontalAlignment="Center" Margin="0,10,0,0" Click="OnRetryOfficialPreview" />
           </StackPanel>
         </Grid>
-        <Grid Grid.Row="2" Margin="0,16,0,0">
+        <Grid x:Name="ExpandedControls" Grid.Row="2" Margin="0,10,0,0">
           <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
           <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-          <StackPanel Grid.ColumnSpan="3" Margin="0,0,0,10">
+          <StackPanel Grid.ColumnSpan="3" Margin="0,0,0,4">
             <Grid><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="65" /></Grid.ColumnDefinitions>
               <TextBlock Text="壁纸透出" Foreground="{DynamicResource MutedBrush}" />
               <local:InlineEditText x:Name="ExpandedRevealEditor" Grid.Column="1" Text="{Binding RevealPercent, Mode=OneWay}" Suffix="%" Height="26"
-                                   IsDoubleClickRequired="False" HorizontalAlignment="Right" TextCommitted="OnRevealCommitted" />
+                                   IsDoubleClickRequired="False" HorizontalAlignment="Right" TextAlignment="Right" TextCommitted="OnRevealCommitted" />
             </Grid>
             <local:WpfFocusSlider x:Name="ExpandedRevealSlider" Minimum="0" Maximum="100" SmallChange="1" LargeChange="5" TickPlacement="BottomRight" TickFrequency="1"
                                  Style="{StaticResource {x:Type Slider}}" Value="{Binding RevealPercent, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
@@ -356,17 +359,24 @@
               </Style.Triggers></Style></TextBlock.Style>
             </TextBlock>
           </StackPanel>
-          <ComboBox x:Name="ExpandedFitSelector" Grid.Row="1" Grid.Column="0" DisplayMemberPath="Label" SelectedValuePath="Value" VerticalAlignment="Center"
-                    MinWidth="130" MaxWidth="220" HorizontalAlignment="Left"
-                    SelectedValue="{Binding FitMode, Mode=TwoWay}" />
-          <Button x:Name="ExpandedPauseButton" Grid.Row="1" Grid.Column="1" Content="暂停 / 恢复" Click="OnTogglePause" IsEnabled="{Binding CanPause}" Margin="12,0,0,0" VerticalAlignment="Center" />
-          <Button x:Name="ExpandedApplyButton" Grid.Row="1" Grid.Column="2" Content="应用" Style="{StaticResource PrimaryButton}" Click="OnApply" IsEnabled="{Binding CanApply}"
-                  MinWidth="88" Margin="10,0,0,0" VerticalAlignment="Center" />
-          <StackPanel Grid.Row="2" Grid.ColumnSpan="3" Margin="0,12,0,0">
-            <ComboBox x:Name="ExpandedDisplayModeSelector" DisplayMemberPath="Label" SelectedValuePath="Value" MaxWidth="250" HorizontalAlignment="Left"
-                      SelectedValue="{Binding DisplayMode, Mode=TwoWay}" />
-            <TextBlock Text="{Binding DisplayExplanation}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" FontSize="12" Margin="0,8,0,0" />
-          </StackPanel>
+          <local:WrappingActionBar x:Name="PreviewActionBar" Grid.Row="1" Grid.ColumnSpan="3" LeadingCount="2">
+            <StackPanel MaxWidth="124" Margin="0,0,8,4" VerticalAlignment="Bottom">
+              <TextBlock Text="壁纸适配" Style="{StaticResource FieldLabel}" />
+              <ComboBox x:Name="ExpandedFitSelector" AutomationProperties.Name="壁纸适配" DisplayMemberPath="Label" SelectedValuePath="Value"
+                        SelectedValue="{Binding FitMode, Mode=TwoWay}" />
+            </StackPanel>
+            <StackPanel MaxWidth="124" Margin="0,0,8,4" VerticalAlignment="Bottom">
+              <TextBlock Text="显示优化" Style="{StaticResource FieldLabel}" />
+              <ComboBox x:Name="ExpandedDisplayModeSelector" AutomationProperties.Name="显示优化" DisplayMemberPath="Label" SelectedValuePath="Value"
+                        SelectedValue="{Binding DisplayMode, Mode=TwoWay}" />
+            </StackPanel>
+            <Button x:Name="ExpandedPauseButton" Content="暂停 / 恢复" Click="OnTogglePause" IsEnabled="{Binding CanPause}"
+                    Height="34" Padding="10,0" Margin="0,0,8,4" VerticalAlignment="Bottom" />
+            <Button x:Name="ExpandedApplyButton" Content="应用" Style="{StaticResource PrimaryButton}" Click="OnApply" IsEnabled="{Binding CanApply}"
+                    Height="34" MinWidth="76" Margin="0,0,0,4" VerticalAlignment="Bottom" />
+          </local:WrappingActionBar>
+          <TextBlock Grid.Row="2" Grid.ColumnSpan="3" Text="{Binding DisplayExplanation}" Foreground="{DynamicResource MutedBrush}"
+                     TextWrapping="Wrap" FontSize="12" Margin="0,4,0,0" />
         </Grid>
         <ContentControl x:Name="ExpandedProgressHost" Grid.Row="3" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
       </Grid>
@@ -388,8 +398,8 @@
       <Grid Margin="22,22,18,16">
         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
           <Grid Margin="0,0,0,20"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-            <TextBlock Text="设置" FontSize="25" FontWeight="SemiBold" />
-            <Button x:Name="BackToLibraryButton" Grid.Column="1" Content="返回壁纸库" Style="{StaticResource QuietButton}" Click="OnBackToLibrary" />
+            <TextBlock Text="设置" FontSize="24" FontWeight="SemiBold" />
+            <Button x:Name="BackToLibraryButton" Grid.Column="1" Content="返回壁纸库" Style="{StaticResource PanelCommand}" Click="OnBackToLibrary" />
           </Grid>
         <Grid Grid.Row="1">
           <Grid.ColumnDefinitions><ColumnDefinition x:Name="SettingsOutlineColumn" Width="160" /><ColumnDefinition Width="18" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
@@ -404,12 +414,12 @@
           <ScrollViewer x:Name="SettingsScroll" Grid.Column="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                         ScrollChanged="OnSettingsScrollChanged" CanContentScroll="False" AutomationProperties.Name="设置内容">
         <StackPanel x:Name="SettingsContents" Margin="0,0,14,12" MaxWidth="800" HorizontalAlignment="Stretch">
-          <TextBlock x:Name="SettingsGenerationHeading" Text="Wallpaper Engine 自动生成" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,12" TextWrapping="Wrap" />
-          <Border x:Name="AutoGenerationSection" Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="20">
+          <TextBlock x:Name="SettingsGenerationHeading" Text="Wallpaper Engine 自动生成" Style="{StaticResource SettingsHeading}" Margin="0,0,0,10" />
+          <Border x:Name="AutoGenerationSection" Style="{StaticResource SettingsSection}">
             <StackPanel>
               <TextBlock Text="发现新下载后生成原尺寸 PNG，可同时录制 4K 视频。" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,18" />
               <CheckBox x:Name="AutoGenerateEnabledCheckBox" Content="自动监测下载" IsChecked="{Binding AutoGenerateEnabled, Mode=TwoWay}" />
-              <Grid Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="150" /></Grid.ColumnDefinitions>
+              <Grid Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="144" /></Grid.ColumnDefinitions>
                 <CheckBox x:Name="AutoGenerateVideoCheckBox" Content="同时生成 4K 视频" IsChecked="{Binding AutoGenerateVideo, Mode=TwoWay}" />
                 <ComboBox x:Name="GenerationDurationSelector" Grid.Column="1" DisplayMemberPath="Label" SelectedValuePath="Value"
                           SelectedValue="{Binding AutoGenerateVideoSeconds, Mode=TwoWay}" IsEnabled="{Binding AutoGenerateVideo}" AutomationProperties.Name="视频时长" />
@@ -439,8 +449,8 @@
               </WrapPanel>
             </StackPanel>
           </Border>
-          <TextBlock x:Name="SettingsPerformanceHeading" Text="性能控制" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
-          <Border x:Name="PerformanceSection" Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="20">
+          <TextBlock x:Name="SettingsPerformanceHeading" Text="性能控制" Style="{StaticResource SettingsHeading}" />
+          <Border x:Name="PerformanceSection" Style="{StaticResource SettingsSection}">
             <StackPanel>
               <TextBlock Text="控制后台自动生成的时机；单张壁纸的播放暂停仍在高级选项中设置。" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,0,0,18" />
               <CheckBox Content="仅接通电源时自动生成" IsChecked="{Binding GenerateOnlyOnAcPower, Mode=TwoWay}" />
@@ -450,8 +460,8 @@
                   Value="{Binding GenerationIdleSeconds, Mode=TwoWay}" IsEnabled="{Binding GenerateOnlyWhenIdle}" Margin="0,20,0,0" MaxWidth="360" HorizontalAlignment="Left" Width="320" ValidationFailed="OnAdvancedValidationFailed" />
             </StackPanel>
           </Border>
-          <TextBlock x:Name="SettingsCacheHeading" Text="缓存管理" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
-          <Border x:Name="CacheSection" Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="20">
+          <TextBlock x:Name="SettingsCacheHeading" Text="缓存管理" Style="{StaticResource SettingsHeading}" />
+          <Border x:Name="CacheSection" Style="{StaticResource SettingsSection}">
             <StackPanel>
               <TextBlock Text="{Binding CacheSummary}" TextWrapping="Wrap" />
               <TextBlock Text="{Binding CacheDirectory}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,10,0,0" />
@@ -467,8 +477,8 @@
               <TextBlock Text="{Binding CacheResult}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,8,0,0" />
             </StackPanel>
           </Border>
-          <TextBlock x:Name="SettingsUpdateHeading" Text="软件更新" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
-          <Border x:Name="UpdateSection" Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="20">
+          <TextBlock x:Name="SettingsUpdateHeading" Text="软件更新" Style="{StaticResource SettingsHeading}" />
+          <Border x:Name="UpdateSection" Style="{StaticResource SettingsSection}">
             <StackPanel>
               <TextBlock Text="{Binding Version}" FontWeight="SemiBold" />
               <CheckBox Content="自动检查 GitHub 正式版本" IsChecked="{Binding AutoCheckUpdates, Mode=TwoWay}" Margin="0,18,0,0" />
@@ -483,24 +493,24 @@
               </WrapPanel>
             </StackPanel>
           </Border>
-          <TextBlock x:Name="SettingsLibraryHeading" Text="壁纸库" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
-          <Border Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="20">
+          <TextBlock x:Name="SettingsLibraryHeading" Text="壁纸库" Style="{StaticResource SettingsHeading}" />
+          <Border Style="{StaticResource SettingsSection}">
             <StackPanel>
               <CheckBox Content="下载后自动加入 Wallpaper Engine 分组" IsChecked="{Binding AutoGroupWallpaperEngine, Mode=TwoWay}" Margin="0,0,0,15" />
               <TextBlock Text="{Binding LibraryPath}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,15" />
               <WrapPanel><Button Content="更换目录" Click="OnChooseLibrary" IsEnabled="{Binding CanEditLibrary}" Margin="0,0,10,0" /><Button Content="打开目录" Click="OnOpenLibrary" /></WrapPanel>
               <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,20,0,0" Padding="0,18,0,0">
-                <Grid><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="170" /></Grid.ColumnDefinitions>
+                <Grid><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="144" /></Grid.ColumnDefinitions>
                   <TextBlock Text="缩略图大小" /><ComboBox x:Name="CardSizeSelector" Grid.Column="1" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedValue="{Binding CardWidth, Mode=TwoWay}" />
                 </Grid>
               </Border>
             </StackPanel>
           </Border>
-          <TextBlock x:Name="SettingsManagerHeading" Text="管理器" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
-          <Border Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="20">
+          <TextBlock x:Name="SettingsManagerHeading" Text="管理器" Style="{StaticResource SettingsHeading}" />
+          <Border Style="{StaticResource SettingsSection}">
             <StackPanel>
               <CheckBox Content="开机启动管理器" IsChecked="{Binding StartWithWindows, Mode=TwoWay}" />
-              <Grid Margin="0,22,0,0"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="170" /></Grid.ColumnDefinitions>
+              <Grid Margin="0,22,0,0"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="144" /></Grid.ColumnDefinitions>
                 <TextBlock Text="关闭主窗口时" /><ComboBox x:Name="CloseBehaviorSelector" Grid.Column="1" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedValue="{Binding CloseToTray, Mode=TwoWay}" />
               </Grid>
               <CheckBox x:Name="SaveParametersCheck" Content="应用后保存每张壁纸的参数"
@@ -513,8 +523,8 @@
               <Button Content="重置三栏比例" HorizontalAlignment="Left" Click="OnResetLayout" Margin="0,22,0,0" />
             </StackPanel>
           </Border>
-          <TextBlock x:Name="SettingsThemesHeading" Text="主题" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
-          <Border x:Name="SavedThemesSection" Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="20"><Button Content="已保存主题" HorizontalAlignment="Left" Click="OnSavedThemes" /></Border>
+          <TextBlock x:Name="SettingsThemesHeading" Text="主题" Style="{StaticResource SettingsHeading}" />
+          <Border x:Name="SavedThemesSection" Style="{StaticResource SettingsSection}"><Button Content="已保存主题" HorizontalAlignment="Left" Click="OnSavedThemes" /></Border>
           <Border x:Name="SettingsEndSpacing" Height="0" IsHitTestVisible="False" />
         </StackPanel>
       </ScrollViewer>

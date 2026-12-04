@@ -582,6 +582,7 @@ internal sealed partial class WallpaperSceneRenderer
   private static async Task SendCommandAsync(EngineInstallation engine, IEnumerable<string> arguments, CancellationToken token)
   {
     using var process = StartVerified(engine, arguments);
+    ManagerResourceProcesses.Track(process);
     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token); timeout.CancelAfter(TimeSpan.FromSeconds(8));
     try { await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false); }
     catch (OperationCanceledException exception) when (!token.IsCancellationRequested)

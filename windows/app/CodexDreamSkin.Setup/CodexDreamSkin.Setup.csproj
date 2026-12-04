@@ -18,6 +18,7 @@
     <ApplicationIcon Condition="Exists('$(BrandIcon)')">$(BrandIcon)</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
+    <Page Include="..\CodexDreamSkin.Manager\ManagerStyles.xaml" Link="ManagerStyles.xaml" />
     <Compile Include="..\CodexDreamSkin.Manager\ModernWindowChrome.cs" Link="Shared\ModernWindowChrome.cs" />
     <Compile Include="..\CodexDreamSkin.Manager\BrandResources.cs" Link="Shared\BrandResources.cs" />
     <Compile Include="..\CodexDreamSkin.Manager\GitHubUpdateVersion.cs" Link="Shared\GitHubUpdateVersion.cs" />

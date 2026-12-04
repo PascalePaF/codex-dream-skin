@@ -6,13 +6,13 @@ Image and video wallpapers for a normally launched official Codex desktop window
 
 [简体中文](README.md) · [Downloads](https://github.com/PascalePaF/codex-dream-skin/releases) · [Changes](CUSTOM_CHANGELOG.md) · [Issues](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). Current product version: **V1.0.0.A14**. It is an independent project, not an official OpenAI product, and does not take over how Codex starts. See [NOTICE](NOTICE.md) for attribution and branding, and [LICENSE](LICENSE) for the MIT software license.
+This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). The published version is **V1.0.0.A14**. This branch contains **V1.0.0.A15** in development. See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
 
 ## Features
 
 - The suit logo follows the light or dark palette. Click the current wallpaper name in the sidebar to copy it.
 - A permanent Favorites group collects existing favorites. Completed Workshop downloads are added automatically by default, with an option in Settings.
-- Group playback in Advanced supports group loop, sequence, shuffle and single repeat at intervals from 30 seconds to seven days.
+- Edit a group in Advanced → Playback, then press Apply to start or update its schedule. Group loop, sequence, shuffle and single repeat support intervals from 30 seconds to seven days. The enlarged preview scales the full client window to fit. The sidebar shows the manager’s CPU, GPU and memory usage.
 - A Workshop card can use a still or moving image. Auto color analyzes the thumbnail, with additional Soft and Vivid looks. Successful manual Apply saves the wallpaper’s parameters by default, with an opt-out in Settings.
 
 - Minimal custom title bar, light/dark themes, consistent dialogs, installer and uninstaller, and a suit-inspired taskbar/tray icon.

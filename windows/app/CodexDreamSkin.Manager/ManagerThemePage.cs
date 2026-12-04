@@ -28,9 +28,9 @@ public sealed class ManagerThemePage : Controls.UserControl
     Wpf.NameScope.SetNameScope(this, new Wpf.NameScope());
     SetResourceReference(ForegroundProperty, "TextBrush");
     SetResourceReference(BackgroundProperty, "CanvasBrush");
-    var content = new Controls.StackPanel { Margin = new Wpf.Thickness(30), MaxWidth = 1120,
+    var content = new Controls.StackPanel { Margin = new Wpf.Thickness(30, 22, 30, 22), MaxWidth = 1120,
       HorizontalAlignment = Wpf.HorizontalAlignment.Stretch };
-    content.Children.Add(Text("主题", 28, "TextBrush", Wpf.FontWeights.SemiBold));
+    content.Children.Add(Text("主题", 24, "TextBrush", Wpf.FontWeights.SemiBold));
     var subtitle = Text("选择喜欢的配色与装饰，深色和浅色模式可分别切换。", 13, "MutedBrush");
     subtitle.Margin = new Wpf.Thickness(0, 8, 0, 24); content.Children.Add(subtitle);
     CardsPanel = new ThemeCardsPanel();

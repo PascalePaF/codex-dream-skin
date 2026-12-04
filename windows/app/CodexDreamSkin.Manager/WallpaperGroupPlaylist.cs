@@ -10,10 +10,24 @@ internal sealed class WallpaperGroupPlaylist
   public const int MaximumSeconds = 7 * 24 * 60 * 60;
   public int IntervalSeconds { get; set; } = 300;
   public PlaylistMode Mode { get; set; }
-  // Null follows the whole group, including later additions. An empty list
-  // is an intentional selection of no wallpapers.
+  // Null includes the whole group when Apply is pressed. A running queue
+  // keeps its submitted membership. An empty list selects no wallpapers.
   public List<string>? Members { get; set; }
   public Dictionary<string, int>? Durations { get; set; }
+
+  internal WallpaperGroupPlaylist Copy() => new() {
+    IntervalSeconds = IntervalSeconds, Mode = Mode,
+    Members = Members?.ToList(),
+    Durations = Durations is null ? null : new(Durations, StringComparer.OrdinalIgnoreCase)
+  };
+
+  internal bool HasSameOptions(WallpaperGroupPlaylist other)
+  {
+    if (Mode != other.Mode || IntervalSeconds != other.IntervalSeconds || (Members is null) != (other.Members is null)) return false;
+    if (Members is not null && !Members.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(other.Members!)) return false;
+    return (Durations?.Count ?? 0) == (other.Durations?.Count ?? 0) &&
+      (Durations is null || Durations.All(pair => other.Durations?.GetValueOrDefault(pair.Key) == pair.Value));
+  }
 
   public static string FormatInterval(int seconds)
   {

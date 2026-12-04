@@ -60,13 +60,28 @@ jobs:
           $output = Join-Path $env:GITHUB_WORKSPACE 'artifacts/manager'
           dotnet publish windows/app/CodexDreamSkin.Manager/CodexDreamSkin.Manager.csproj -c Release -r win-x64 -o $output "-p:NodeExe=$nodeExe" "-p:NodeLicense=$license"
           if ($LASTEXITCODE -ne 0) { throw 'Manager build failed' }
-          $test = Start-Process (Join-Path $output 'CodexDreamSkinManager.exe') -ArgumentList '--self-test' -WindowStyle Hidden -PassThru -Wait
-          if ($test.ExitCode -ne 0) { throw 'Manager self-test failed' }
+          $manager = Join-Path $output 'CodexDreamSkinManager.exe'
+          $hash = (Get-FileHash -LiteralPath $manager -Algorithm SHA256).Hash
+          Write-Output "Manager SHA-256 before testing: $hash"
+          $evidence = Join-Path $env:RUNNER_TEMP ('manager-self-test-' + [guid]::NewGuid().ToString('N'))
+          New-Item -Path $evidence -ItemType Directory | Out-Null
+          $env:TEMP = $evidence
+          $env:TMP = $evidence
+          $test = Start-Process $manager -ArgumentList '--self-test' -WindowStyle Hidden -PassThru -Wait
+          $journal = @(Get-ChildItem -Path (Join-Path $evidence 'codex-manager-self-test-*\steps.log') -File)
+          if ($journal.Count -ne 1) { throw 'Expected one self-test journal' }
+          Get-Content -LiteralPath $journal[0].FullName
+          if ($test.ExitCode -ne 0) {
+            Get-Content -LiteralPath (Join-Path $evidence 'codex-manager-self-test-error.log') -ErrorAction SilentlyContinue
+            throw "Manager self-test failed with exit code $($test.ExitCode)"
+          }
+          if ((Get-FileHash -LiteralPath $manager -Algorithm SHA256).Hash -ne $hash) { throw 'Manager changed during self-test' }
       - name: Build and test modern Setup
         shell: pwsh
         run: |
           ./windows/installer/build-local-release.ps1 -ManagerExe (Join-Path $env:GITHUB_WORKSPACE 'artifacts/manager/CodexDreamSkinManager.exe') -OutputDirectory (Join-Path $env:GITHUB_WORKSPACE 'artifacts/setup') -WorkingDirectory (Join-Path $env:RUNNER_TEMP 'setup-build')
       - name: Retain tested build
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: codex-dream-skin-windows

@@ -75,11 +75,12 @@ internal static class ManagerA14PlaylistSelfTest
       model.SearchText = "霞光"; Pump(model.ReloadLibraryAsync()); Pump(model.PlaylistListingReady);
       Require(model.Wallpapers.Count == 1 && model.PlaylistEntries.Count == 3 &&
         !model.PlaylistEntries.Single(row => row.Key == paths[2]).Included, "Library search changed full-group playlist membership.");
+      Require(!new SettingsStore(store.SettingsPath).Load().GroupPlaylists.ContainsKey(group.Id), "A draft was persisted before Apply.");
+      host.Played.Clear();
+      Pump(model.ApplyAsync());
       var saved = new SettingsStore(store.SettingsPath).Load().GroupPlaylists[group.Id];
       Require(saved.Mode == PlaylistMode.Sequential && saved.IntervalSeconds == 30 && saved.Members!.Count == 2 &&
-        saved.Durations![paths[1]] == 60, "Per-group choices did not survive reloading settings.");
-      host.Played.Clear();
-      Pump(model.StartPlaylistAsync());
+        saved.Durations![paths[1]] == 60, "Applied per-group choices did not survive reloading settings.");
       Require(model.PlaylistRunning && host.Played.SequenceEqual(new[] { paths[0] }) && host.Presentation.Brightness == 19,
         "Playlist did not use the saved profile of its first eligible member.");
       clock.Advance(29); Pump(model.TickPlaylistAsync());
@@ -102,23 +103,26 @@ internal static class ManagerA14PlaylistSelfTest
         "Scheduled playback wrote new profile data for a wallpaper that had never been applied manually.");
       report.Add("PASS actual shared apply path, per-item saved parameters, complete-group selections independent of search, default and per-item duration, pause/resume and untouched editor history");
       model.PlaylistMode = PlaylistMode.Loop;
-      connected = false; model.RefreshStatus(); Pump(model.StartPlaylistAsync());
+      connected = false; model.RefreshStatus(); Pump(model.ApplyAsync());
       clock.Advance(150); Pump(model.TickPlaylistAsync());
       Require(model.PlaylistRunning && host.Played.Count == 2, "Offline client triggered automatic apply.");
       connected = true; model.RefreshStatus(); Pump(model.TickPlaylistAsync());
       Require(host.Played.Count == 3, "Playlist did not resume when the fixture client returned.");
+      window.SetPlaylistOpen(false);
       Pump(model.ApplyAsync()); clock.Advance(90); Pump(model.TickPlaylistAsync());
       Require(!model.PlaylistRunning && host.Played.Last() == paths[2], "Manual apply did not take over.");
-      Pump(model.StartPlaylistAsync()); File.Delete(paths[1]);
+      window.SetPlaylistOpen(true); Pump(model.PlaylistListingReady);
+      Pump(model.ApplyAsync()); File.Delete(paths[1]);
       clock.Advance(30); Pump(model.TickPlaylistAsync());
       Require(host.Played.Last() == paths[0], "A removed source was applied from a stale playlist.");
       model.SelectedGroup = model.Groups.First(item => item.Id == WallpaperLibraryState.AllGroupId);
       Pump(model.ReloadLibraryAsync()); Pump(model.PlaylistListingReady);
-      Require(!model.PlaylistRunning, "Switching group left an old playlist active.");
-      host.Fail = true; Pump(model.StartPlaylistAsync()); host.Fail = false;
+      Require(model.PlaylistRunning, "Browsing another group interrupted the applied playlist.");
+      model.StopPlaylist();
+      host.Fail = true; Pump(model.ApplyAsync()); host.Fail = false;
       Require(!model.PlaylistRunning && model.PlaylistStatus.Contains("fixture failure"), "A failed item kept retrying or hid its diagnostic.");
       host.Hold();
-      var pending = model.StartPlaylistAsync(); Pump(host.Entered);
+      var pending = model.ApplyAsync(); Pump(host.Entered);
       var concurrent = model.TickPlaylistAsync();
       Pump(model.RestoreAsync()); Pump(Task.WhenAll(pending, concurrent));
       Require(!model.PlaylistRunning && !model.IsApplying && !host.IsActive && host.MaxConcurrent == 1,
@@ -182,6 +186,9 @@ internal static class ManagerA14PlaylistSelfTest
       var bounds = panel.TransformToAncestor(view).TransformBounds(new Wpf.Rect(panel.RenderSize));
       Require(panel.Visibility == Wpf.Visibility.Visible && bounds.Width >= 245 && bounds.Right <= size.Width + 1 &&
         panel.MembersList.ActualHeight >= 85 && panel.PlayButton.ActualHeight >= 35, "Playback drawer overflow at " + size);
+      Require(panel.IntervalEditor.ActualWidth is >= 90 and <= 120 && panel.IntervalEditor.ActualHeight is >= 28 and <= 36 &&
+        panel.MemberIntervalEditor.ActualWidth is >= 90 and <= 120 && panel.MemberIntervalEditor.ActualHeight is >= 28 and <= 36,
+        "Group and per-wallpaper duration inputs should stay compact at " + size);
       if (size.Width >= 1280)
       {
         var advancedBounds = window.AdvancedPage.TransformToAncestor(view).TransformBounds(new Wpf.Rect(window.AdvancedPage.RenderSize));
@@ -199,7 +206,7 @@ internal static class ManagerA14PlaylistSelfTest
     Require(window.AdvancedPage.Visibility == Wpf.Visibility.Visible && window.PlaylistColumn.Width.Value == 0, "Close did not restore advanced.");
     window.SetExpandedPreview(false); window.SetPlaylistOpen(true); Pump(window.ViewModel.PlaylistListingReady);
   }
-  private static void WriteImage(string path, int seed)
+  internal static void WriteImage(string path, int seed)
   {
     var colors = new[] { System.Drawing.Color.SteelBlue, System.Drawing.Color.IndianRed, System.Drawing.Color.Teal };
     using var image = new System.Drawing.Bitmap(288, 160);
@@ -211,19 +218,20 @@ internal static class ManagerA14PlaylistSelfTest
     canvas.FillPolygon(mountain, new System.Drawing.Point[] { new(0,132), new(65,70), new(110,104), new(175,55), new(288,123), new(288,160), new(0,160) });
     image.Save(path, System.Drawing.Imaging.ImageFormat.Png);
   }
-  private sealed class FixtureClock : TimeProvider
+  internal sealed class FixtureClock : TimeProvider
   {
     private long _ticks;
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
     public override long GetTimestamp() => _ticks;
     public void Advance(int seconds) => _ticks += TimeSpan.FromSeconds(seconds).Ticks;
   }
-  private sealed class FixtureHost : IWallpaperHost
+  internal sealed class FixtureHost : IWallpaperHost
   {
     public List<string> Played { get; } = new();
     private TaskCompletionSource? _gate;
     private TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public void Hold() { _gate = new(TaskCreationOptions.RunContinuationsAsynchronously); _entered = new(TaskCreationOptions.RunContinuationsAsynchronously); }
+    public void Release() => _gate?.TrySetResult();
     public Task Entered => _entered.Task;
     private int _concurrent;
     public int MaxConcurrent { get; private set; }
@@ -253,16 +261,16 @@ internal static class ManagerA14PlaylistSelfTest
     public void Remove() { IsActive = false; IsPaused = false; }
     public void Dispose() { }
   }
-  private static void Click(Controls.Button button) => button.RaiseEvent(new Wpf.RoutedEventArgs(Controls.Primitives.ButtonBase.ClickEvent));
-  private static void Drain() { var frame = new DispatcherFrame(); Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => frame.Continue = false)); Dispatcher.PushFrame(frame); }
-  private static void Pump(Task task)
+  internal static void Click(Controls.Button button) => button.RaiseEvent(new Wpf.RoutedEventArgs(Controls.Primitives.ButtonBase.ClickEvent));
+  internal static void Drain() { var frame = new DispatcherFrame(); Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => frame.Continue = false)); Dispatcher.PushFrame(frame); }
+  internal static void Pump(Task task)
   {
     var timeout = Stopwatch.StartNew();
     while (!task.IsCompleted) { if (timeout.Elapsed > TimeSpan.FromSeconds(25)) throw new TimeoutException("Playlist fixture timed out."); Drain(); Thread.Sleep(2); }
     task.GetAwaiter().GetResult();
   }
   private static void Require(bool value, string why) { if (!value) throw new InvalidOperationException("A14 playlist: " + why); }
-  private sealed class OffscreenSource : Wpf.PresentationSource, IDisposable
+  internal sealed class OffscreenSource : Wpf.PresentationSource, IDisposable
   {
     private Media.Visual? _root;
     private bool _disposed;

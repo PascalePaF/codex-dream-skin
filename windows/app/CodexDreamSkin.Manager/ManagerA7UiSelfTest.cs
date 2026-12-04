@@ -254,11 +254,10 @@ internal static class ManagerA7UiSelfTest
       fixture.Model.SaveLayout(.4, .3); fixture.Window.RestorePaneLayout();
       fixture.Window.SetAdvancedOpen(true); fixture.Window.SetExpandedPreview(true);
       Layout(fixture.View, new Wpf.Size(1040, 840));
-      var fit = Named<Controls.ComboBox>(fixture.View, "ExpandedFitSelector");
-      var toolbar = Media.VisualTreeHelper.GetParent(fit) as Controls.Grid ?? throw new InvalidOperationException("Missing expanded toolbar.");
+      var toolbar = Named<Controls.Grid>(fixture.View, "ExpandedControls");
       var boundary = Bounds(fixture.View, toolbar);
       var regions = new List<(string Name, Wpf.Rect Rect)>();
-      foreach (var name in new[] { "ExpandedRevealEditor", "ExpandedRevealSlider", "ExpandedFitSelector", "ExpandedPauseButton", "ExpandedApplyButton" })
+      foreach (var name in new[] { "ExpandedRevealEditor", "ExpandedRevealSlider", "ExpandedFitSelector", "ExpandedDisplayModeSelector", "ExpandedPauseButton", "ExpandedApplyButton" })
       {
         var element = Named<Wpf.FrameworkElement>(fixture.View, name); var rect = Bounds(fixture.View, element);
         var readableWidth = rect.Width > 30;

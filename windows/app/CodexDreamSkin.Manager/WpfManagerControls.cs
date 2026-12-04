@@ -229,7 +229,8 @@ public sealed class DraftNumberSlider : System.Windows.Controls.UserControl
       Margin = new Thickness(0, 0, 8, 0) }; label.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
     label.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding(nameof(Label)) { Source = this });
     header.Children.Add(label);
-    _editor = new InlineEditText { Height = 28, IsDoubleClickRequired = false, HorizontalAlignment = System.Windows.HorizontalAlignment.Right, MinWidth = 76 };
+    _editor = new InlineEditText { Height = 28, IsDoubleClickRequired = false, HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
+      TextAlignment = TextAlignment.Right, MinWidth = 76 };
     _editor.SetBinding(InlineEditText.SuffixProperty, new System.Windows.Data.Binding(nameof(Suffix)) { Source = this });
     _editor.TextCommitted += OnCommitted;
     _editor.Editor.TextChanged += (_, _) => UpdateButtonState();
@@ -412,6 +413,8 @@ public sealed class InlineEditText : System.Windows.Controls.UserControl
     typeof(InlineEditText), new PropertyMetadata(string.Empty, DisplayChanged));
   public static readonly DependencyProperty IsEditableProperty = DependencyProperty.Register(nameof(IsEditable), typeof(bool),
     typeof(InlineEditText), new PropertyMetadata(true));
+  public static readonly DependencyProperty TextAlignmentProperty = DependencyProperty.Register(nameof(TextAlignment), typeof(TextAlignment),
+    typeof(InlineEditText), new PropertyMetadata(TextAlignment.Left));
   public static readonly DependencyProperty IsDoubleClickRequiredProperty = DependencyProperty.Register(nameof(IsDoubleClickRequired),
     typeof(bool), typeof(InlineEditText), new PropertyMetadata(true));
   private readonly TextBlock _display;
@@ -422,6 +425,7 @@ public sealed class InlineEditText : System.Windows.Controls.UserControl
   public string Text { get => (string)GetValue(TextProperty); set => SetValue(TextProperty, value); }
   public string Suffix { get => (string)GetValue(SuffixProperty); set => SetValue(SuffixProperty, value); }
   public bool IsEditable { get => (bool)GetValue(IsEditableProperty); set => SetValue(IsEditableProperty, value); }
+  public TextAlignment TextAlignment { get => (TextAlignment)GetValue(TextAlignmentProperty); set => SetValue(TextAlignmentProperty, value); }
   public bool IsDoubleClickRequired { get => (bool)GetValue(IsDoubleClickRequiredProperty); set => SetValue(IsDoubleClickRequiredProperty, value); }
   internal WpfTextBox Editor => _editor;
   public bool IsEditing => _editing;
@@ -434,6 +438,8 @@ public sealed class InlineEditText : System.Windows.Controls.UserControl
     _display = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
     _editor = new WpfTextBox { Visibility = Visibility.Collapsed, VerticalContentAlignment = VerticalAlignment.Center,
       Padding = new Thickness(4, 1, 4, 1), MinWidth = 24 };
+    _display.SetBinding(TextBlock.TextAlignmentProperty, new System.Windows.Data.Binding(nameof(TextAlignment)) { Source = this });
+    _editor.SetBinding(WpfTextBox.TextAlignmentProperty, new System.Windows.Data.Binding(nameof(TextAlignment)) { Source = this });
     _display.SetBinding(TextBlock.ForegroundProperty, new System.Windows.Data.Binding(nameof(Foreground)) { Source = this });
     _display.SetBinding(TextBlock.FontSizeProperty, new System.Windows.Data.Binding(nameof(FontSize)) { Source = this });
     _display.SetBinding(TextBlock.FontWeightProperty, new System.Windows.Data.Binding(nameof(FontWeight)) { Source = this });

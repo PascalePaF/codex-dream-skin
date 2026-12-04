@@ -156,7 +156,7 @@ internal static class ManagerA14LibrarySelfTest
       Render(view, compact, "codex-a14-library-winter-light-compact.png");
       foreach (var width in new double[] { 700, 450, 205, 126 })
       {
-        var toolbar = (LibraryFilterBar)window.FindName("FilterBar");
+        var toolbar = (Controls.Panel)window.FindName("FilterBar");
         toolbar.Measure(new Wpf.Size(width, 500)); toolbar.Arrange(new Wpf.Rect(0, 0, width, toolbar.DesiredSize.Height));
         var rectangles = toolbar.Children.Cast<Wpf.FrameworkElement>().Select(item =>
           item.TransformToAncestor(toolbar).TransformBounds(new Wpf.Rect(item.RenderSize))).ToArray();

@@ -37,11 +37,16 @@ internal sealed class RuntimeProvisioner
 
   private readonly Assembly _assembly = Assembly.GetExecutingAssembly();
 
-  public RuntimeProvisioner()
+  public RuntimeProvisioner() : this(Path.Combine(
+    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CodexDreamSkin"))
   {
-    StateRoot = Path.Combine(
-      Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-      "CodexDreamSkin");
+  }
+
+  internal RuntimeProvisioner(string stateRoot)
+  {
+    if (!Path.IsPathFullyQualified(stateRoot))
+      throw new ArgumentException("运行时目录必须是绝对路径。", nameof(stateRoot));
+    StateRoot = Path.GetFullPath(stateRoot);
     var version = _assembly.GetName().Version?.ToString(3) ?? "1.0.0";
     RuntimeRoot = Path.Combine(StateRoot, "manager-runtime", version);
     PayloadRoot = Path.Combine(RuntimeRoot, "payload");
@@ -78,6 +83,7 @@ internal sealed class RuntimeProvisioner
     foreach (var relativePath in ResourceMap.Values)
     {
       var path = Path.Combine(RuntimeRoot, relativePath);
+      RejectReparsePoint(path);
       if (!File.Exists(path) || new FileInfo(path).Length == 0)
       {
         throw new InvalidOperationException($"嵌入运行时文件缺失：{relativePath}");
@@ -93,6 +99,7 @@ internal sealed class RuntimeProvisioner
     var directory = Path.GetDirectoryName(destination)
       ?? throw new InvalidOperationException("嵌入资源目标目录无效。");
     EnsureSafeDirectory(directory, StateRoot);
+    RejectReparsePoint(destination);
 
     if (File.Exists(destination) && StreamsMatch(resource, destination))
     {
@@ -160,14 +167,7 @@ internal sealed class RuntimeProvisioner
     var current = fullPath;
     while (!string.IsNullOrEmpty(current))
     {
-      if (Directory.Exists(current))
-      {
-        var attributes = File.GetAttributes(current);
-        if ((attributes & FileAttributes.ReparsePoint) != 0)
-        {
-          throw new InvalidOperationException($"运行时目录包含重解析点：{current}");
-        }
-      }
+      RejectReparsePoint(current);
 
       if (current.Equals(fullRoot, StringComparison.OrdinalIgnoreCase))
       {
@@ -178,5 +178,16 @@ internal sealed class RuntimeProvisioner
     }
 
     Directory.CreateDirectory(fullPath);
+  }
+
+  private static void RejectReparsePoint(string path)
+  {
+    try
+    {
+      if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+        throw new InvalidOperationException($"运行时路径包含重解析点：{path}");
+    }
+    catch (FileNotFoundException) { }
+    catch (DirectoryNotFoundException) { }
   }
 }

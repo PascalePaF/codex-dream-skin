@@ -7,7 +7,7 @@
       <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-      <Setter Property="Padding" Value="8,11" />
+      <Setter Property="Padding" Value="6,8" />
       <Setter Property="Cursor" Value="Hand" />
       <Setter Property="Template">
         <Setter.Value>
@@ -16,9 +16,9 @@
               <Grid>
                 <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="20" /></Grid.ColumnDefinitions>
                 <ContentPresenter VerticalAlignment="Center" />
-                <Path x:Name="Chevron" Grid.Column="1" Data="M 1 1 L 5 5 L 9 1" Width="10" Height="6" Stretch="Fill"
+                <Path x:Name="Chevron" Grid.Column="1" Data="M 1 1 L 5 5 L 9 1" Width="10" Height="6" Stretch="None"
                       Stroke="{DynamicResource MutedBrush}" StrokeThickness="1.5" VerticalAlignment="Center"
-                      HorizontalAlignment="Right" RenderTransformOrigin="0.5,0.5" />
+                      HorizontalAlignment="Center" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" RenderTransformOrigin="0.5,0.5" />
               </Grid>
             </Border>
             <ControlTemplate.Triggers>
@@ -43,7 +43,7 @@
                             IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
                 <TextBlock Text="{TemplateBinding Header}" FontWeight="SemiBold" />
               </ToggleButton>
-              <ContentPresenter x:Name="SectionContent" ContentSource="Content" Margin="8,10,8,6" Visibility="Collapsed" />
+              <ContentPresenter x:Name="SectionContent" ContentSource="Content" Margin="6,6,6,2" Visibility="Collapsed" />
               <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1" Margin="0,6,0,0" />
             </StackPanel>
             <ControlTemplate.Triggers>
@@ -61,14 +61,14 @@
     <Grid.RowDefinitions><RowDefinition /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
   <ScrollViewer x:Name="AdvancedScrollViewer" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                 CanContentScroll="False" Padding="0">
-    <StackPanel x:Name="AdvancedSections" Margin="12,20,12,20">
-      <DockPanel Margin="8,0,2,12">
+    <StackPanel x:Name="AdvancedSections" Margin="12,20,12,16">
+      <DockPanel Margin="6,0,6,14">
         <Button x:Name="PlaylistPaneButton" DockPanel.Dock="Right" Content="播放" AutomationProperties.Name="打开分组播放"
-                Click="OnPlaylistRequested" Padding="10,4" MinHeight="30" />
-        <TextBlock Text="高级设置" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" />
+                Click="OnPlaylistRequested" Style="{DynamicResource PanelCommand}" />
+        <TextBlock Text="高级设置" Style="{DynamicResource PanelHeading}" />
       </DockPanel>
-      <StackPanel Margin="8,0,8,14">
-        <TextBlock Text="推荐参数" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,7" />
+      <StackPanel Margin="6,0,6,12">
+        <TextBlock Text="推荐参数" Style="{DynamicResource FieldLabel}" />
         <UniformGrid Columns="3">
           <UniformGrid.Style><Style TargetType="UniformGrid"><Style.Triggers>
             <DataTrigger Binding="{Binding SelectedWallpaper}" Value="{x:Null}"><Setter Property="IsEnabled" Value="False" /></DataTrigger>

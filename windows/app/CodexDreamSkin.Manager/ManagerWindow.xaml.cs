@@ -123,7 +123,17 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     Closing += OnClosing;
     Closed += (_, _) => Dispose();
     LocationChanged += (_, _) => UpdateOfficialPreview();
-    StateChanged += (_, _) => UpdatePreviewVisibility();
+    DpiChanged += (_, _) => Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+    {
+      FitVisibleWindowToWorkArea();
+      UpdateOfficialPreview();
+    }));
+    StateChanged += (_, _) =>
+    {
+      UpdatePreviewVisibility();
+      if (WindowState == WindowState.Normal)
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(FitVisibleWindowToWorkArea));
+    };
     IsVisibleChanged += (_, _) => UpdatePreviewVisibility();
     UpdatePreview();
     UpdateContentVisibility();
@@ -132,6 +142,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
 
   private async void OnLoaded(object sender, RoutedEventArgs args)
   {
+    FitVisibleWindowToWorkArea();
     await _viewModel.InitializeAsync();
     if (_disposed) return;
     if (_enableTray) _statusTimer.Start();
@@ -145,6 +156,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     if (_disposed) return;
     Show();
     if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+    FitVisibleWindowToWorkArea();
     Activate();
     UpdatePreview();
   }
@@ -179,6 +191,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   {
     if (_disposed) return;
     _disposed = true;
+    ResourceStatusCard.Dispose();
     _copyNoticeTimer?.Stop();
     DisposeThumbnailViewport();
     DisposePlaylistPane();
@@ -438,28 +451,40 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     if (open && IsVisible && WindowState == WindowState.Normal)
     {
       _collapsedWindowBounds = new System.Windows.Rect(Left, Top, ActualWidth, ActualHeight);
-      var work = CurrentWorkArea();
-      MinWidth = Math.Min(_collapsedMinWidth, work.Width);
-      MinHeight = Math.Min(_collapsedMinHeight, work.Height);
-      var expanded = ExpandedBounds(_collapsedWindowBounds.Value, work, 328);
-      Left = expanded.Left; Top = expanded.Top; Width = expanded.Width; Height = expanded.Height;
+      ApplyWorkAreaBounds(_collapsedWindowBounds.Value, 328);
     }
     else if (!open)
     {
-      if (_collapsedWindowBounds is { } previous && WindowState != WindowState.Minimized)
-      { Left = previous.Left; Top = previous.Top; Width = previous.Width; Height = previous.Height; }
+      if (_collapsedWindowBounds is { } previous && WindowState == WindowState.Normal)
+        ApplyWorkAreaBounds(previous);
       _collapsedWindowBounds = null;
-      MinWidth = _collapsedMinWidth;
-      MinHeight = _collapsedMinHeight;
     }
     UpdateOfficialPreview();
   }
-  internal static System.Windows.Rect ExpandedBounds(System.Windows.Rect original, System.Windows.Rect workArea, double extraWidth)
+  private void FitVisibleWindowToWorkArea()
   {
-    var width = Math.Min(workArea.Width, original.Width + Math.Max(0, extraWidth));
-    var height = Math.Min(workArea.Height, original.Height);
-    return new System.Windows.Rect(Math.Clamp(original.Left, workArea.Left, workArea.Right - width),
-      Math.Clamp(original.Top, workArea.Top, workArea.Bottom - height), width, height);
+    if (_disposed || !IsVisible || WindowState != WindowState.Normal) return;
+    ApplyWorkAreaBounds(new System.Windows.Rect(Left, Top, ActualWidth, ActualHeight));
+  }
+  private void ApplyWorkAreaBounds(System.Windows.Rect requested, double extraWidth = 0)
+  {
+    var work = CurrentWorkArea();
+    MinWidth = Math.Min(_collapsedMinWidth, work.Width);
+    MinHeight = Math.Min(_collapsedMinHeight, work.Height);
+    var bounds = ExpandedBounds(requested, work, extraWidth, new System.Windows.Size(MinWidth, MinHeight));
+    Left = bounds.X; Top = bounds.Y; Width = bounds.Width; Height = bounds.Height;
+  }
+  internal static System.Windows.Rect ExpandedBounds(System.Windows.Rect original, System.Windows.Rect workArea,
+    double extraWidth, System.Windows.Size minimum = default)
+  {
+    var width = Math.Min(workArea.Width, Math.Max(minimum.Width, original.Width + Math.Max(0, extraWidth)));
+    var height = Math.Min(workArea.Height, Math.Max(minimum.Height, original.Height));
+    var left = double.IsFinite(original.Left) ? original.Left : workArea.Left + (workArea.Width - width) / 2;
+    var top = double.IsFinite(original.Top) ? original.Top : workArea.Top + (workArea.Height - height) / 2;
+    var horizontalRoom = workArea.Width - width;
+    var verticalRoom = workArea.Height - height;
+    return new System.Windows.Rect(Math.Clamp(left, workArea.Left, workArea.Left + horizontalRoom),
+      Math.Clamp(top, workArea.Top, workArea.Top + verticalRoom), width, height);
   }
   private System.Windows.Rect CurrentWorkArea()
   {
@@ -532,9 +557,16 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     (expanded ? ExpandedPreviewHost : SmallPreviewHost).Content = _previewSurface;
     (expanded ? ExpandedProgressHost : LibraryProgressHost).Content = ApplyProgressArea;
     UpdateContentVisibility();
-    if (expanded && IsVisible) _ = ConnectOfficialPreviewAsync();
-    else HideOfficialPreview();
-    if (!expanded) _previewSurface.ReferencePixelSize = System.Drawing.Size.Empty;
+    if (expanded)
+    {
+      UpdateOfficialPreview();
+      if (IsVisible) _ = ConnectOfficialPreviewAsync();
+    }
+    else
+    {
+      HideOfficialPreview();
+      _previewSurface.ReferencePixelSize = System.Drawing.Size.Empty;
+    }
   }
   private void UpdateContentVisibility()
   {
@@ -577,35 +609,47 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   { _previewTimer.Stop(); _officialPreview.Hide(); }
   private void UpdateOfficialPreview()
   {
-    if (_disposed || !_expandedPreview || !IsVisible || WindowState == WindowState.Minimized || _viewModel.IsSettingsPage ||
-        ExpandedPreviewStage.ActualWidth < 1 || ExpandedPreviewStage.ActualHeight < 1) { HideOfficialPreview(); return; }
-    var handle = new WindowInteropHelper(this).Handle;
-    if (handle == IntPtr.Zero) return;
-    var bounds = ExpandedPreviewStage.TransformToAncestor(this).TransformBounds(new System.Windows.Rect(ExpandedPreviewStage.RenderSize));
-    var dpi = VisualTreeHelper.GetDpi(this);
-    var pixels = System.Drawing.Rectangle.FromLTRB((int)Math.Round(bounds.Left * dpi.DpiScaleX), (int)Math.Round(bounds.Top * dpi.DpiScaleY),
-      (int)Math.Round(bounds.Right * dpi.DpiScaleX), (int)Math.Round(bounds.Bottom * dpi.DpiScaleY));
-    var status = _officialPreview.Update(handle, pixels, _viewModel.RevealPercent, _officialPreviewExecutables);
-    OfficialPreviewMessage = status.Available ? "" : status.Message;
-    OfficialPreviewNoticePanel.Visibility = status.Available ? Visibility.Collapsed : Visibility.Visible;
-    if (status.Available)
+    if (_disposed || !_expandedPreview || _viewModel.IsSettingsPage) return;
+    var dpi = VisualTreeHelper.GetDpi(ExpandedPreviewStage);
+    var stage = ExpandedPreviewStage.RenderSize;
+    var pixels = new System.Drawing.Rectangle(0, 0, (int)Math.Round(stage.Width * dpi.DpiScaleX), (int)Math.Round(stage.Height * dpi.DpiScaleY));
+    var status = OfficialWindowPreviewStatus.Hidden;
+    if (IsVisible && WindowState != WindowState.Minimized &&
+        PresentationSource.FromVisual(ExpandedPreviewStage) is HwndSource source && source.Handle != IntPtr.Zero)
     {
-      _previewSurface.ReferencePixelSize = status.SourceSize;
-      ExpandedPreviewHost.HorizontalAlignment = System.Windows.HorizontalAlignment.Left;
-      ExpandedPreviewHost.VerticalAlignment = VerticalAlignment.Top;
-      ExpandedPreviewHost.Width = status.DestinationBounds.Width / dpi.DpiScaleX;
-      ExpandedPreviewHost.Height = status.DestinationBounds.Height / dpi.DpiScaleY;
-      ExpandedPreviewHost.Margin = new Thickness((status.DestinationBounds.Left - pixels.Left) / dpi.DpiScaleX,
-        (status.DestinationBounds.Top - pixels.Top) / dpi.DpiScaleY, 0, 0);
+      // WindowChrome and per-monitor scaling can put the client origin at a
+      // different location from the WPF window bounds. DWM uses client pixels.
+      var origin = System.Drawing.Point.Empty;
+      if (NativeWallpaperWindows.ClientToScreen(source.Handle, ref origin))
+      {
+        var topLeft = ExpandedPreviewStage.PointToScreen(new System.Windows.Point());
+        var bottomRight = ExpandedPreviewStage.PointToScreen(new System.Windows.Point(stage.Width, stage.Height));
+        pixels = System.Drawing.Rectangle.FromLTRB((int)Math.Round(topLeft.X) - origin.X, (int)Math.Round(topLeft.Y) - origin.Y,
+          (int)Math.Round(bottomRight.X) - origin.X, (int)Math.Round(bottomRight.Y) - origin.Y);
+        status = _officialPreview.Update(source.Handle, pixels, _viewModel.RevealPercent, _officialPreviewExecutables);
+      }
+      else
+      {
+        _officialPreview.Hide();
+        status = status with { Message = "预览区域当前不可见。" };
+      }
+      OfficialPreviewMessage = status.Message;
+      OfficialPreviewNoticePanel.Visibility = status.Available ? Visibility.Collapsed : Visibility.Visible;
     }
-    else
-    {
-      _previewSurface.ReferencePixelSize = System.Drawing.Size.Empty;
-      ExpandedPreviewHost.Width = ExpandedPreviewHost.Height = double.NaN;
-      ExpandedPreviewHost.Margin = new Thickness(0);
-      ExpandedPreviewHost.HorizontalAlignment = System.Windows.HorizontalAlignment.Stretch;
-      ExpandedPreviewHost.VerticalAlignment = VerticalAlignment.Stretch;
-    }
+    else HideOfficialPreview();
+    ArrangeExpandedPreview(status, pixels, dpi);
+  }
+  internal void ArrangeExpandedPreview(OfficialWindowPreviewStatus status, System.Drawing.Rectangle viewport, DpiScale dpi)
+  {
+    // The native overlay and its wallpaper share one physical rectangle. With
+    // no official window, show the wallpaper on a canvas of its own aspect.
+    var reference = status.Available ? status.SourceSize : _previewSurface.SourcePixelSize;
+    var frame = status.Available ? status.DestinationBounds : OfficialWindowPreview.FitBounds(viewport, reference);
+    _previewSurface.ReferencePixelSize = reference;
+    System.Windows.Controls.Canvas.SetLeft(ExpandedPreviewHost, frame.IsEmpty ? 0 : (frame.Left - viewport.Left) / dpi.DpiScaleX);
+    System.Windows.Controls.Canvas.SetTop(ExpandedPreviewHost, frame.IsEmpty ? 0 : (frame.Top - viewport.Top) / dpi.DpiScaleY);
+    ExpandedPreviewHost.Width = frame.Width / dpi.DpiScaleX;
+    ExpandedPreviewHost.Height = frame.Height / dpi.DpiScaleY;
   }
 
   internal void RestorePaneLayout()
@@ -649,7 +693,9 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   private void OnDismissMessage(object sender, RoutedEventArgs args) => _viewModel.ClearMessage();
   private async void OnApply(object sender, RoutedEventArgs args)
   {
-    if (RevealEditor.CommitEdit() && ExpandedRevealEditor.CommitEdit() && AdvancedPanel.CommitEdits()) await _viewModel.ApplyAsync();
+    var valid = _playlistOpen ? PlaylistPanel.CommitEdits() :
+      RevealEditor.CommitEdit() && ExpandedRevealEditor.CommitEdit() && AdvancedPanel.CommitEdits();
+    if (valid) await _viewModel.ApplyAsync();
   }
   private async void OnTogglePause(object sender, RoutedEventArgs args) => await _viewModel.TogglePauseAsync();
   private async void OnRemove(object sender, RoutedEventArgs args) => await _viewModel.RemoveAsync();

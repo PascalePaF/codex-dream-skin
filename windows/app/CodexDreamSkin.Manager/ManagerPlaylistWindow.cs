@@ -14,12 +14,14 @@ public partial class ManagerWindow
   {
     _playlistTimer.Tick += OnPlaylistTime;
     RootGrid.SizeChanged += OnPlaylistWindowSizeChanged;
+    PlaylistPanel.ApplyRequested += OnApply;
   }
   private void DisposePlaylistPane()
   {
     _playlistTimer.Stop();
     _playlistTimer.Tick -= OnPlaylistTime;
     RootGrid.SizeChanged -= OnPlaylistWindowSizeChanged;
+    PlaylistPanel.ApplyRequested -= OnApply;
     _viewModel.SetPlaylistPanelOpen(false);
     _viewModel.StopPlaylist();
   }
@@ -37,16 +39,16 @@ public partial class ManagerWindow
     if (open && IsVisible && WindowState == WindowState.Normal)
     {
       _beforePlaylistBounds = new Rect(Left, Top, ActualWidth, ActualHeight);
-      var bounds = ExpandedBounds(_beforePlaylistBounds.Value, CurrentWorkArea(), 284);
-      Left = bounds.X; Top = bounds.Y; Width = bounds.Width; Height = bounds.Height;
+      ApplyWorkAreaBounds(_beforePlaylistBounds.Value, 284);
     }
     else if (!open && _beforePlaylistBounds is { } previous)
     {
       if (WindowState == WindowState.Normal)
-      { Left = previous.X; Top = previous.Y; Width = previous.Width; Height = previous.Height; }
+        ApplyWorkAreaBounds(previous);
       _beforePlaylistBounds = null;
     }
     _viewModel.SetPlaylistPanelOpen(open);
+    ApplyButton.ToolTip = ExpandedApplyButton.ToolTip = open ? "应用当前分组的播放设置" : "应用所选壁纸";
     ArrangePlaylistPane();
     UpdateOfficialPreview();
   }
