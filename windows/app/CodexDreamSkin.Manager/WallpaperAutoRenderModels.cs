@@ -8,7 +8,9 @@ internal sealed record WallpaperAutoRenderOptions(
   bool OnlyOnAcPower = false,
   bool OnlyWhenIdle = false,
   bool PauseWhenFullscreen = false,
-  int IdleSeconds = 60)
+  int IdleSeconds = 60,
+  bool AutoCatalog = false,
+  bool RecordWebWallpapers = true)
 {
   public void Validate()
   {

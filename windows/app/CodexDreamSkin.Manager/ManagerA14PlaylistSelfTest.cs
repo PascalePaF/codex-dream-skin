@@ -1,0 +1,275 @@
+using System.Diagnostics;
+using System.Text.Json;
+using System.Windows.Threading;
+using Wpf = System.Windows;
+using Controls = System.Windows.Controls;
+using Media = System.Windows.Media;
+using Imaging = System.Windows.Media.Imaging;
+
+namespace CodexDreamSkin.Manager;
+
+internal static class ManagerA14PlaylistSelfTest
+{
+  internal static void Run(RuntimeProvisioner runtime)
+  {
+    var root = Path.Combine(Path.GetTempPath(), "codex-a14-playlist-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(root);
+    var previous = SynchronizationContext.Current;
+    var report = new List<string>();
+    try
+    {
+      SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+      ValidateOrderAndTimes();
+      report.Add("PASS inclusive 30 seconds / 7 days, exact fractional units, loop, sequential stop, shuffle without boundary repeats, and one-item loop");
+      var library = Path.Combine(root, "media");
+      Directory.CreateDirectory(library);
+      var paths = new[] { "A · 雪原", "B · 霞光", "C · 深海" }.Select(name => Path.Combine(library, name + ".png")).ToArray();
+      for (var i = 0; i < paths.Length; i++) WriteImage(paths[i], i);
+      var store = new SettingsStore(Path.Combine(root, "settings.json"));
+      var settings = new AppSettings { LibraryPath = library };
+      var group = WallpaperLibraryState.CreateGroup(settings, "冬日轮播");
+      group.WallpaperKeys.AddRange(paths);
+      store.Save(settings);
+      var host = new FixtureHost();
+      var connected = true;
+      Task<ProcessResult> Execute(string _, IReadOnlyList<string> args, CancellationToken token)
+      {
+        token.ThrowIfCancellationRequested();
+        var action = args[args.ToList().IndexOf("-Action") + 1];
+        object response = action switch {
+          "NativeClientInfo" => new { codexRunning = connected, executables = new[] { Path.Combine(root, "official-fixture.exe") } },
+          "SetWallpaper" => new { themeId = "private", name = "Private", mediaType = "image", mediaPath = args[args.ToList().IndexOf("-Path") + 1] },
+          "Pause" => new { paused = true },
+          _ => throw new InvalidOperationException("Unexpected playlist fixture command: " + action)
+        };
+        return Task.FromResult(new ProcessResult(0, JsonSerializer.Serialize(response), ""));
+      }
+      using var model = new ManagerViewModel(new DreamSkinService(runtime, Execute, host, Path.Combine(root, "native"), () => connected), store, false);
+      var clock = new FixtureClock();
+      model.PlaylistClock = clock;
+      Pump(model.InitializeAsync());
+      model.SelectedGroup = model.Groups.Single(item => item.Id == group.Id);
+      Pump(model.ReloadLibraryAsync()); Pump(model.ThumbnailsReady);
+      model.SelectedWallpaper = model.Wallpapers.Single(card => card.Item.Path == paths[0]);
+      model.Brightness = 19;
+      Pump(model.ApplyAsync());
+      Require(host.Played.Count == 1, "Private manual apply did not complete.");
+      var profilesPath = Path.Combine(root, "native", "wallpaper-presentations.json");
+      var manuallySaved = File.ReadAllBytes(profilesPath);
+      var draftCard = model.Wallpapers.Single(card => card.Item.Path == paths[2]);
+      model.SelectedWallpaper = draftCard; model.Exposure = .7;
+      var draft = model.DraftPresentation;
+      using var window = new ManagerWindow(model, enableTray: false, previewCacheRoot: Path.Combine(root, "preview"));
+      var view = window.RootView; window.Content = null; view.DataContext = model;
+      using var visual = new OffscreenSource(view);
+      window.SetAdvancedOpen(true);
+      Click(window.AdvancedPanel.PlaylistPaneButton);
+      Pump(model.PlaylistListingReady);
+      model.PlaylistMode = PlaylistMode.Sequential;
+      Require(model.CommitPlaylistInterval("30 秒") && !model.CommitPlaylistInterval("29 秒") &&
+        model.CommitMemberInterval(model.PlaylistEntries[1], "1 分钟"), "Interval validation or per-item override failed.");
+      model.PlaylistEntries[2].Included = false;
+      model.PlaylistDetail = model.PlaylistEntries[1];
+      CheckLayout(window, view);
+      report.Add("PASS real wide and compact WPF playback controls, closed drawer restoration, and offscreen preview with advanced settings");
+      model.SearchText = "霞光"; Pump(model.ReloadLibraryAsync()); Pump(model.PlaylistListingReady);
+      Require(model.Wallpapers.Count == 1 && model.PlaylistEntries.Count == 3 &&
+        !model.PlaylistEntries.Single(row => row.Key == paths[2]).Included, "Library search changed full-group playlist membership.");
+      var saved = new SettingsStore(store.SettingsPath).Load().GroupPlaylists[group.Id];
+      Require(saved.Mode == PlaylistMode.Sequential && saved.IntervalSeconds == 30 && saved.Members!.Count == 2 &&
+        saved.Durations![paths[1]] == 60, "Per-group choices did not survive reloading settings.");
+      host.Played.Clear();
+      Pump(model.StartPlaylistAsync());
+      Require(model.PlaylistRunning && host.Played.SequenceEqual(new[] { paths[0] }) && host.Presentation.Brightness == 19,
+        "Playlist did not use the saved profile of its first eligible member.");
+      clock.Advance(29); Pump(model.TickPlaylistAsync());
+      Require(host.Played.Count == 1, "Interval switched early.");
+      Pump(model.TogglePauseAsync()); Pump(model.TickPlaylistAsync());
+      clock.Advance(100); Pump(model.TickPlaylistAsync());
+      Pump(model.TogglePauseAsync()); Pump(model.TickPlaylistAsync());
+      host.AutomaticPauseReason = "电池供电"; model.RefreshStatus(); Pump(model.TickPlaylistAsync());
+      clock.Advance(600); Pump(model.TickPlaylistAsync());
+      host.AutomaticPauseReason = null; model.RefreshStatus(); Pump(model.TickPlaylistAsync());
+      Require(host.Played.Count == 1, "Pause consumed playback time or changed media.");
+      clock.Advance(1); Pump(model.TickPlaylistAsync());
+      Require(host.Played.SequenceEqual(paths.Take(2)), "Sequential playback did not advance after the remaining second.");
+      clock.Advance(59); Pump(model.TickPlaylistAsync());
+      Require(model.PlaylistRunning && host.Played.Count == 2, "Single-item interval override was ignored.");
+      clock.Advance(1); Pump(model.TickPlaylistAsync());
+      Require(!model.PlaylistRunning && host.Played.Count == 2 && ReferenceEquals(draftCard, model.SelectedWallpaper) &&
+        model.DraftPresentation == draft && model.CanUndo, "Sequence wrapped or disturbed the active editor.");
+      Require(File.ReadAllBytes(profilesPath).SequenceEqual(manuallySaved),
+        "Scheduled playback wrote new profile data for a wallpaper that had never been applied manually.");
+      report.Add("PASS actual shared apply path, per-item saved parameters, complete-group selections independent of search, default and per-item duration, pause/resume and untouched editor history");
+      model.PlaylistMode = PlaylistMode.Loop;
+      connected = false; model.RefreshStatus(); Pump(model.StartPlaylistAsync());
+      clock.Advance(150); Pump(model.TickPlaylistAsync());
+      Require(model.PlaylistRunning && host.Played.Count == 2, "Offline client triggered automatic apply.");
+      connected = true; model.RefreshStatus(); Pump(model.TickPlaylistAsync());
+      Require(host.Played.Count == 3, "Playlist did not resume when the fixture client returned.");
+      Pump(model.ApplyAsync()); clock.Advance(90); Pump(model.TickPlaylistAsync());
+      Require(!model.PlaylistRunning && host.Played.Last() == paths[2], "Manual apply did not take over.");
+      Pump(model.StartPlaylistAsync()); File.Delete(paths[1]);
+      clock.Advance(30); Pump(model.TickPlaylistAsync());
+      Require(host.Played.Last() == paths[0], "A removed source was applied from a stale playlist.");
+      model.SelectedGroup = model.Groups.First(item => item.Id == WallpaperLibraryState.AllGroupId);
+      Pump(model.ReloadLibraryAsync()); Pump(model.PlaylistListingReady);
+      Require(!model.PlaylistRunning, "Switching group left an old playlist active.");
+      host.Fail = true; Pump(model.StartPlaylistAsync()); host.Fail = false;
+      Require(!model.PlaylistRunning && model.PlaylistStatus.Contains("fixture failure"), "A failed item kept retrying or hid its diagnostic.");
+      host.Hold();
+      var pending = model.StartPlaylistAsync(); Pump(host.Entered);
+      var concurrent = model.TickPlaylistAsync();
+      Pump(model.RestoreAsync()); Pump(Task.WhenAll(pending, concurrent));
+      Require(!model.PlaylistRunning && !model.IsApplying && !host.IsActive && host.MaxConcurrent == 1,
+        "Restore left an overlapping or uncancelled playlist transaction.");
+      report.Add("PASS manual apply, missing file, group change, offline/resume, failed media, restore/cancel and overlap prevention with a private host");
+      ValidateLargeCatalog(root, paths[0]);
+      report.Add("PASS a 505-file physical group can include members beyond the 500 visible-card bound; no official process, real input or desktop HWND");
+      Require(!window.IsVisible && new System.Windows.Interop.WindowInteropHelper(window).Handle == IntPtr.Zero,
+        "Playlist test created a real window.");
+    }
+    catch (Exception error) { report.Add("FAIL " + error); throw; }
+    finally
+    {
+      File.WriteAllLines(Path.Combine(Path.GetTempPath(), "codex-a14-playlist-self-test.log"), report);
+      SynchronizationContext.SetSynchronizationContext(previous);
+      var expected = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+      Require(Path.GetFullPath(root).StartsWith(expected, StringComparison.OrdinalIgnoreCase) &&
+        Path.GetFileName(root).StartsWith("codex-a14-playlist-", StringComparison.Ordinal), "Unexpected fixture cleanup path.");
+      SettingsStore.EnsureNoReparsePoints(root);
+      foreach (var file in Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories)) SettingsStore.EnsureNoReparsePoints(file);
+      Directory.Delete(root, recursive: true);
+    }
+  }
+  private static void ValidateOrderAndTimes()
+  {
+    foreach (var (input, expected) in new[] { ("30", 30), ("0.5 分钟", 30), ("1.5h", 5400), ("7 天", 604800), ("168小时", 604800) })
+      Require(WallpaperGroupPlaylist.TryParseInterval(input, out var value) && value == expected &&
+        WallpaperGroupPlaylist.TryParseInterval(WallpaperGroupPlaylist.FormatInterval(value), out var roundTrip) && roundTrip == value, "Interval: " + input);
+    foreach (var invalid in new[] { "29", "7.1d", "-50", "1e8", "0.51分钟", "Infinity", "1.5", "", "31 秒 rubbish" })
+      Require(!WallpaperGroupPlaylist.TryParseInterval(invalid, out _), "Invalid interval accepted: " + invalid);
+    string[] keys = ["a", "b", "c"];
+    var loop = new PlaylistOrder(PlaylistMode.Loop, null, new Random(2));
+    Require(Enumerable.Range(0, 6).Select(_ => loop.Next(keys)).SequenceEqual(keys.Concat(keys)), "Loop did not wrap.");
+    var once = new PlaylistOrder(PlaylistMode.Sequential, null, new Random(2));
+    Require(Enumerable.Range(0, 3).Select(_ => once.Next(keys)).SequenceEqual(keys) && once.Next(keys) is null, "Sequence did not finish.");
+    var shuffle = new PlaylistOrder(PlaylistMode.Shuffle, null, new Random(42));
+    string? previous = null;
+    for (var i = 0; i < 30; i++)
+    {
+      var round = Enumerable.Range(0, 3).Select(_ => shuffle.Next(keys)).ToArray();
+      Require(round.Distinct().Count() == 3 && round[0] != previous, "Random repeated an entry too soon.");
+      previous = round[^1];
+    }
+    var single = new PlaylistOrder(PlaylistMode.RepeatOne, "b", new Random(2));
+    Require(single.Next(keys) == "b" && single.Next(keys) == "b" && single.Next(["a","c"]) is null, "Single loop failed to pin current selection.");
+  }
+  private static void ValidateLargeCatalog(string root, string source)
+  {
+    var big = Path.Combine(root, "large"); Directory.CreateDirectory(big);
+    for (var i = 0; i < 505; i++) File.Copy(source, Path.Combine(big, i + ".png"));
+    var catalog = new WallpaperCatalog();
+    var normal = catalog.LoadAsync(big, null); var complete = catalog.LoadForPlaylistAsync(big, null, default);
+    Pump(Task.WhenAll(normal, complete)); Require(normal.Result.Count == 500 && complete.Result.Count == 505, "Playlist inherited the card cap.");
+  }
+  private static void CheckLayout(ManagerWindow window, Wpf.FrameworkElement view)
+  {
+    foreach (var size in new[] { new Wpf.Size(1700, 850), new Wpf.Size(1040, 680) })
+    {
+      for (var pass = 0; pass < 3; pass++) { view.Measure(size); view.Arrange(new Wpf.Rect(size)); view.UpdateLayout(); Drain(); }
+      var panel = window.PlaylistPanel;
+      var bounds = panel.TransformToAncestor(view).TransformBounds(new Wpf.Rect(panel.RenderSize));
+      Require(panel.Visibility == Wpf.Visibility.Visible && bounds.Width >= 245 && bounds.Right <= size.Width + 1 &&
+        panel.MembersList.ActualHeight >= 85 && panel.PlayButton.ActualHeight >= 35, "Playback drawer overflow at " + size);
+      if (size.Width >= 1280)
+      {
+        var advancedBounds = window.AdvancedPage.TransformToAncestor(view).TransformBounds(new Wpf.Rect(window.AdvancedPage.RenderSize));
+        Require(window.AdvancedPage.Visibility == Wpf.Visibility.Visible && advancedBounds.Right + 4 <= bounds.Left, "Wide drawer did not open to the right of advanced settings.");
+      }
+      else Require(window.AdvancedPage.Visibility == Wpf.Visibility.Collapsed, "Compact drawer obscured the advanced controls.");
+      var bitmap = new Imaging.RenderTargetBitmap((int)size.Width, (int)size.Height, 96, 96, Media.PixelFormats.Pbgra32);
+      bitmap.Render(view); var encoder = new Imaging.PngBitmapEncoder(); encoder.Frames.Add(Imaging.BitmapFrame.Create(bitmap));
+      using var output = File.Create(Path.Combine(Path.GetTempPath(), $"codex-a14-playlist-{size.Width}.png")); encoder.Save(output);
+    }
+    window.SetExpandedPreview(true);
+    Require(window.ExpandedPreviewPage.Visibility == Wpf.Visibility.Visible && window.PlaylistPanel.Visibility == Wpf.Visibility.Visible,
+      "Expanded preview hid playback choices.");
+    Click(window.PlaylistPanel.ClosePlaylistButton);
+    Require(window.AdvancedPage.Visibility == Wpf.Visibility.Visible && window.PlaylistColumn.Width.Value == 0, "Close did not restore advanced.");
+    window.SetExpandedPreview(false); window.SetPlaylistOpen(true); Pump(window.ViewModel.PlaylistListingReady);
+  }
+  private static void WriteImage(string path, int seed)
+  {
+    var colors = new[] { System.Drawing.Color.SteelBlue, System.Drawing.Color.IndianRed, System.Drawing.Color.Teal };
+    using var image = new System.Drawing.Bitmap(288, 160);
+    using var canvas = System.Drawing.Graphics.FromImage(image);
+    using var sky = new System.Drawing.Drawing2D.LinearGradientBrush(new System.Drawing.Point(0,0), new System.Drawing.Point(288,160),
+      colors[seed], System.Drawing.Color.FromArgb(216, 233, 244));
+    canvas.FillRectangle(sky, 0, 0, 288, 160);
+    using var mountain = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(160, 32, 69, 104));
+    canvas.FillPolygon(mountain, new System.Drawing.Point[] { new(0,132), new(65,70), new(110,104), new(175,55), new(288,123), new(288,160), new(0,160) });
+    image.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+  }
+  private sealed class FixtureClock : TimeProvider
+  {
+    private long _ticks;
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+    public override long GetTimestamp() => _ticks;
+    public void Advance(int seconds) => _ticks += TimeSpan.FromSeconds(seconds).Ticks;
+  }
+  private sealed class FixtureHost : IWallpaperHost
+  {
+    public List<string> Played { get; } = new();
+    private TaskCompletionSource? _gate;
+    private TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public void Hold() { _gate = new(TaskCreationOptions.RunContinuationsAsynchronously); _entered = new(TaskCreationOptions.RunContinuationsAsynchronously); }
+    public Task Entered => _entered.Task;
+    private int _concurrent;
+    public int MaxConcurrent { get; private set; }
+    public bool Fail { get; set; }
+    public bool IsActive { get; private set; }
+    public bool IsPaused { get; private set; }
+    public long ActiveGeneration { get; private set; }
+    public string? AutomaticPauseReason { get; set; }
+    public WallpaperPresentation Presentation { get; private set; } = WallpaperPresentation.Default;
+    public int RevealPercent => Presentation.RevealPercent;
+    public async Task ApplyAsync(string path, WallpaperKind kind, IReadOnlyCollection<string> clients, CancellationToken token, WallpaperPresentation? presentation = null)
+    {
+      MaxConcurrent = Math.Max(MaxConcurrent, ++_concurrent);
+      try
+      {
+        token.ThrowIfCancellationRequested();
+        if (Fail) throw new IOException("fixture failure");
+        _entered.TrySetResult(); if (_gate is not null) await _gate.Task.WaitAsync(token);
+        token.ThrowIfCancellationRequested(); Played.Add(path); Presentation = presentation!;
+        IsActive = true; IsPaused = false; ActiveGeneration++;
+      }
+      finally { _gate = null; _concurrent--; }
+    }
+    public void Pause() { IsPaused = IsActive; IsActive = false; }
+    public void Resume() { IsActive = IsPaused; IsPaused = false; }
+    public void SetReveal(int value) => Presentation = Presentation with { RevealPercent = value };
+    public void Remove() { IsActive = false; IsPaused = false; }
+    public void Dispose() { }
+  }
+  private static void Click(Controls.Button button) => button.RaiseEvent(new Wpf.RoutedEventArgs(Controls.Primitives.ButtonBase.ClickEvent));
+  private static void Drain() { var frame = new DispatcherFrame(); Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => frame.Continue = false)); Dispatcher.PushFrame(frame); }
+  private static void Pump(Task task)
+  {
+    var timeout = Stopwatch.StartNew();
+    while (!task.IsCompleted) { if (timeout.Elapsed > TimeSpan.FromSeconds(25)) throw new TimeoutException("Playlist fixture timed out."); Drain(); Thread.Sleep(2); }
+    task.GetAwaiter().GetResult();
+  }
+  private static void Require(bool value, string why) { if (!value) throw new InvalidOperationException("A14 playlist: " + why); }
+  private sealed class OffscreenSource : Wpf.PresentationSource, IDisposable
+  {
+    private Media.Visual? _root;
+    private bool _disposed;
+    internal OffscreenSource(Media.Visual root) { AddSource(); RootVisual = root; }
+    public override Media.Visual RootVisual { get => _root!; set { var previous = _root; _root = value; RootChanged(previous, value); } }
+    protected override Media.CompositionTarget? GetCompositionTargetCore() => null;
+    public override bool IsDisposed => _disposed;
+    public void Dispose() { RootVisual = null!; RemoveSource(); _disposed = true; }
+  }
+}

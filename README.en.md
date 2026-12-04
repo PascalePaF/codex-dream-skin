@@ -6,9 +6,14 @@ Image and video wallpapers for a normally launched official Codex desktop window
 
 [简体中文](README.md) · [Downloads](https://github.com/PascalePaF/codex-dream-skin/releases) · [Changes](CUSTOM_CHANGELOG.md) · [Issues](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). Current product version: **V1.0.0.A13**. It is an independent project, not an official OpenAI product, and does not take over how Codex starts. See [NOTICE](NOTICE.md) for attribution and branding, and [LICENSE](LICENSE) for the MIT software license.
+This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). Current product version: **V1.0.0.A14**. It is an independent project, not an official OpenAI product, and does not take over how Codex starts. See [NOTICE](NOTICE.md) for attribution and branding, and [LICENSE](LICENSE) for the MIT software license.
 
 ## Features
+
+- The suit logo follows the light or dark palette. Click the current wallpaper name in the sidebar to copy it.
+- A permanent Favorites group collects existing favorites. Completed Workshop downloads are added automatically by default, with an option in Settings.
+- Group playback in Advanced supports group loop, sequence, shuffle and single repeat at intervals from 30 seconds to seven days.
+- A Workshop card can use a still or moving image. Auto color analyzes the thumbnail, with additional Soft and Vivid looks. Successful manual Apply saves the wallpaper’s parameters by default, with an opt-out in Settings.
 
 - Minimal custom title bar, light/dark themes, consistent dialogs, installer and uninstaller, and a suit-inspired taskbar/tray icon.
 - Local images, videos and downloaded Wallpaper Engine projects, with groups, reordering, rename and search.
@@ -46,7 +51,9 @@ This mode adjusts opacity for the **whole official window, including text and bu
 
 Scene imports produce a **static PNG of the composed scene**, retaining its original canvas dimensions. While running, the manager monitors downloaded projects, including existing downloads on its first scan, and processes stable files one at a time into PNGs and **10-second, 30 fps 4K MP4s**. Settings can disable monitoring or videos, change clip duration and pause the queue. Completed work survives restarts; changes to sources or video parameters trigger regeneration. Original video files are preserved byte for byte.
 
-Initial generation requires a locally installed official Wallpaper Engine and complete downloaded project assets. The manager starts the engine if necessary, uses a dedicated temporary render window and closes that window on completion or cancellation; it does not switch desktop wallpapers or capture the desktop/chat window. Video capture retains aspect ratio and real-time speed without recording system audio. Output is 30 fps, while actual animation smoothness depends on Wallpaper Engine's source playback rate. 4K output cannot create detail absent from the source, and fixed-duration clips are not guaranteed to loop seamlessly. Saved media works without keeping Wallpaper Engine running. A scene's context menu can add its generated video to the library; Apply remains explicit. Web/application projects are unsupported; missing Workshop assets must finish downloading through Steam first.
+Initial generation requires a locally installed official Wallpaper Engine and complete downloaded project assets. When Wallpaper Engine is running, background generation uses a dedicated temporary render window and closes it on completion or cancellation; it does not switch desktop wallpapers or capture the desktop/chat window. Video capture retains aspect ratio and real-time speed without recording system audio. Output is 30 fps, while actual animation smoothness depends on Wallpaper Engine's source playback rate. 4K output cannot create detail absent from the source, and fixed-duration clips are not guaranteed to loop seamlessly. Saved media works without keeping Wallpaper Engine running. Each scene card offers Auto, Still and Motion below playback speed. Select the format and press Apply. A Workshop cover is labeled if it is the only preview available. Wait for Steam to finish downloading each project before importing it.
+
+Web wallpapers keep their Workshop cover. While Wallpaper Engine is running, the manager records the Web wallpaper in a dedicated window using the configured video settings. The card can then show the original cover or play the saved MP4. The clip records the window at its capture size and preserves the visual changes seen during recording. Large native Workshop movies play directly from their Steam project directory. Application projects offer their Workshop cover only.
 
 Scene capture requires Windows 10 1903 or newer. PNGs are limited to 64 MiB, 16384 pixels per side and 50 million pixels overall. Unsupported sizes fail explicitly instead of being silently downscaled. Portable theme ZIPs retain their existing 10 MiB background-image limit.
 

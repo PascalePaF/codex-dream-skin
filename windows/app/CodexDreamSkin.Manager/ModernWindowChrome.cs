@@ -91,10 +91,14 @@ internal static class ModernWindowChrome
     bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
     var logo = new WpfImage
     {
-      Name = "BrandLogo", Source = BrandResources.Logo, Width = 26, Height = 26,
+      Name = "BrandLogo", Width = 26, Height = 26,
       Margin = new Thickness(16, 0, 11, 0), VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false,
     };
-    if (showBrand) bar.Children.Add(logo);
+    if (showBrand)
+    {
+      logo.SetResourceReference(WpfImage.SourceProperty, "CaptionLogo");
+      bar.Children.Add(logo);
+    }
     var label = new TextBlock
     {
       Name = "CaptionText", FontSize = 13, FontWeight = FontWeights.SemiBold,
@@ -177,6 +181,7 @@ internal static class ModernWindowChrome
 
   private static void EnsurePalette(WpfWindow window)
   {
+    if (window.TryFindResource("CaptionLogo") is null) window.Resources["CaptionLogo"] = BrandResources.CaptionLogo(isLight: false);
     foreach (var (key, value) in new[]
     {
       ("SurfaceBrush", "#171A20"), ("TextBrush", "#F4F6FA"), ("MutedBrush", "#A5ADBC"),

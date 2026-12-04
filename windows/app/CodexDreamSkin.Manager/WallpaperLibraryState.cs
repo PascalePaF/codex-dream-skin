@@ -6,7 +6,11 @@ internal static class WallpaperLibraryState
 {
   public const string AllGroupId = "all";
   public const string UngroupedGroupId = "ungrouped";
+  // A colon was never allowed in custom IDs, so an older custom group cannot
+  // collide with this view even if it was named "收藏" or had ID "favorites".
+  public const string FavoritesGroupId = "builtin:favorites";
   public const string WallpaperEngineGroupId = "wallpaper-engine";
+  private static readonly string[] BuiltInGroupIds = { AllGroupId, FavoritesGroupId, UngroupedGroupId };
   public const int CurrentSchemaVersion = 1;
   public const int MaximumGroups = 128;
   public const int MaximumItems = 10000;
@@ -77,8 +81,8 @@ internal static class WallpaperLibraryState
     CheckLimit(settings.LibraryGroups.Count, MaximumGroups);
     CheckLimit(settings.ExcludedWallpaperKeys.Count, MaximumItems);
     CheckLimit(settings.LocalWallpaperPaths.Count, MaximumItems);
-    CheckLimit(settings.LibraryGroupOrder.Count, MaximumGroups + 2);
-    CheckLimit(settings.BuiltInGroupNames.Count, 2);
+    CheckLimit(settings.LibraryGroupOrder.Count, MaximumGroups + BuiltInGroupIds.Length);
+    CheckLimit(settings.BuiltInGroupNames.Count, BuiltInGroupIds.Length);
     foreach (var reference in settings.WallpaperEngineImports)
     {
       if (reference is null || reference.WorkshopId is null || reference.WorkshopRoot is null ||
@@ -128,6 +132,7 @@ internal static class WallpaperLibraryState
       changed = true;
     }
     changed |= NormalizeGroupPresentation(settings);
+    changed |= NormalizePlaylists(settings);
     if (settings.LibrarySchemaVersion != CurrentSchemaVersion)
     {
       settings.LibrarySchemaVersion = CurrentSchemaVersion;
@@ -143,13 +148,59 @@ internal static class WallpaperLibraryState
       id, DisplayNameCore(settings, id), IsBuiltInGroup(id))).ToArray();
   }
 
+  private static bool NormalizePlaylists(AppSettings settings)
+  {
+    if (settings.GroupPlaylists is null)
+    {
+      settings.GroupPlaylists = new(StringComparer.Ordinal);
+      return true;
+    }
+    CheckLimit(settings.GroupPlaylists.Count, MaximumGroups + 4);
+    var changed = false;
+    var membershipCount = 0;
+    foreach (var entry in settings.GroupPlaylists.ToArray())
+    {
+      if (!settings.LibraryGroupOrder.Contains(entry.Key, StringComparer.Ordinal))
+      {
+        settings.GroupPlaylists.Remove(entry.Key);
+        changed = true;
+        continue;
+      }
+      var playlist = entry.Value;
+      if (playlist is null || !Enum.IsDefined(playlist.Mode) ||
+          playlist.IntervalSeconds is < WallpaperGroupPlaylist.MinimumSeconds or > WallpaperGroupPlaylist.MaximumSeconds)
+        throw new InvalidDataException("分组播放设置无效。");
+      if (playlist.Durations is { } intervals)
+      {
+        CheckLimit(intervals.Count, MaximumItems);
+        var normalized = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, seconds) in intervals)
+        {
+          var path = NormalizePath(key);
+          if (seconds is < WallpaperGroupPlaylist.MinimumSeconds or > WallpaperGroupPlaylist.MaximumSeconds ||
+              !normalized.TryAdd(path, seconds)) throw new InvalidDataException("单张播放时长设置无效。");
+          changed |= path != key;
+        }
+        playlist.Durations = normalized;
+        membershipCount += intervals.Count;
+        CheckLimit(membershipCount, 100000);
+      }
+      if (playlist.Members is not { } members) continue;
+      CheckLimit(members.Count, MaximumItems);
+      membershipCount += members.Count;
+      CheckLimit(membershipCount, 100000);
+      changed |= NormalizePaths(members);
+    }
+    return changed;
+  }
+
   public static string DisplayName(AppSettings settings, string groupId)
   {
     Normalize(settings);
     return DisplayNameCore(settings, groupId);
   }
 
-  public static bool IsBuiltInGroup(string groupId) => groupId is AllGroupId or UngroupedGroupId;
+  public static bool IsBuiltInGroup(string groupId) => groupId is AllGroupId or FavoritesGroupId or UngroupedGroupId;
 
   public static bool ReorderGroup(AppSettings settings, string sourceId, string targetId, bool after)
   {
@@ -176,6 +227,7 @@ internal static class WallpaperLibraryState
     HashSet<string>? members = groupId switch
     {
       AllGroupId => null,
+      FavoritesGroupId => new(settings.FavoriteWallpaperKeys, KeyComparer),
       UngroupedGroupId => new(settings.LibraryGroups.SelectMany(group => group.WallpaperKeys), KeyComparer),
       _ => new(FindGroup(settings, groupId).WallpaperKeys, KeyComparer),
     };
@@ -209,7 +261,13 @@ internal static class WallpaperLibraryState
     name = ValidateName(name);
     EnsureUniqueName(settings, name, groupId);
     if (IsBuiltInGroup(groupId)) settings.BuiltInGroupNames[groupId] = name;
-    else FindGroup(settings, groupId).Name = name;
+    else
+    {
+      var group = FindGroup(settings, groupId);
+      if (settings.WallpaperEngineAutoGroupId is null && group.Name.Equals("Wallpaper Engine", StringComparison.OrdinalIgnoreCase))
+        settings.WallpaperEngineAutoGroupId = group.Id;
+      group.Name = name;
+    }
   }
 
   public static bool DeleteGroup(AppSettings settings, string groupId)
@@ -227,8 +285,16 @@ internal static class WallpaperLibraryState
   public static bool AddToGroup(AppSettings settings, string groupId, IEnumerable<WallpaperItem> items)
   {
     Normalize(settings);
-    var group = FindGroup(settings, groupId);
     var batch = PrepareItems(items);
+    if (groupId == FavoritesGroupId)
+    {
+      var saved = new HashSet<string>(settings.FavoriteWallpaperKeys, KeyComparer);
+      var additions = batch.Select(KeyFor).Where(saved.Add).ToList();
+      CheckLimit(saved.Count, MaximumItems);
+      settings.FavoriteWallpaperKeys.AddRange(additions);
+      return additions.Count > 0;
+    }
+    var group = FindGroup(settings, groupId);
     var finalCount = group.WallpaperKeys.Union(batch.Select(KeyFor), KeyComparer).Count();
     CheckLimit(finalCount, MaximumItems);
     CheckLimit(settings.LibraryGroups.Sum(candidate => candidate.WallpaperKeys.Count) +
@@ -250,9 +316,9 @@ internal static class WallpaperLibraryState
   public static bool RemoveFromGroup(AppSettings settings, string groupId, IEnumerable<WallpaperItem> items)
   {
     Normalize(settings);
-    var group = FindGroup(settings, groupId);
     var keys = new HashSet<string>(PrepareItems(items).Select(KeyFor), KeyComparer);
-    return group.WallpaperKeys.RemoveAll(keys.Contains) > 0;
+    var members = groupId == FavoritesGroupId ? settings.FavoriteWallpaperKeys : FindGroup(settings, groupId).WallpaperKeys;
+    return members.RemoveAll(keys.Contains) > 0;
   }
 
   public static bool RemoveFromLibrary(AppSettings settings, WallpaperItem item) =>
@@ -303,10 +369,18 @@ internal static class WallpaperLibraryState
         var reference = item.WallpaperEngineReference!;
         if (!importedKeys.Add(key))
         {
+          var existing = settings.WallpaperEngineImports.First(candidate =>
+            TryKeyForReference(candidate, out var candidateKey) && KeyComparer.Equals(candidateKey, key));
+          if (reference.ProjectType is { } type && existing.ProjectType != type)
+          { existing.ProjectType = type; changed = true; }
+          if (WorkshopMediaFiles.HasVideo(reference) && existing.RenderedVideoSha256 != reference.RenderedVideoSha256)
+          {
+            existing.RenderedVideoPath = reference.RenderedVideoPath;
+            existing.RenderedVideoSha256 = reference.RenderedVideoSha256;
+            changed = true;
+          }
           if (RenderedSceneFiles.HasReference(reference))
           {
-            var existing = settings.WallpaperEngineImports.First(candidate =>
-              TryKeyForReference(candidate, out var candidateKey) && KeyComparer.Equals(candidateKey, key));
             existing.RenderedImagePath = reference.RenderedImagePath;
             existing.RenderedImageSha256 = reference.RenderedImageSha256;
             existing.RenderedWidth = reference.RenderedWidth;
@@ -318,9 +392,10 @@ internal static class WallpaperLibraryState
         settings.WallpaperEngineImports.Add(new WallpaperEngineReference
         {
           WorkshopId = reference.WorkshopId, WorkshopRoot = reference.WorkshopRoot,
-          RelativePath = reference.RelativePath, Name = reference.Name,
+          RelativePath = reference.RelativePath, Name = reference.Name, ProjectType = reference.ProjectType,
           RenderedImagePath = reference.RenderedImagePath, RenderedImageSha256 = reference.RenderedImageSha256,
           RenderedWidth = reference.RenderedWidth, RenderedHeight = reference.RenderedHeight,
+          RenderedVideoPath = reference.RenderedVideoPath, RenderedVideoSha256 = reference.RenderedVideoSha256,
           ExtensionData = reference.ExtensionData is null ? null : new(reference.ExtensionData),
         });
         changed = true;
@@ -461,7 +536,7 @@ internal static class WallpaperLibraryState
   {
     if (settings.LibraryGroups.Any(group => group.Id != exceptId &&
         group.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) ||
-        new[] { AllGroupId, UngroupedGroupId }.Any(id => id != exceptId &&
+        BuiltInGroupIds.Any(id => id != exceptId &&
           DisplayNameCore(settings, id).Equals(name, StringComparison.OrdinalIgnoreCase)))
       throw new ArgumentException("已有同名分组，请使用其他名称。");
   }
@@ -469,6 +544,7 @@ internal static class WallpaperLibraryState
   private static string DisplayNameCore(AppSettings settings, string groupId) => groupId switch
   {
     AllGroupId => settings.BuiltInGroupNames.GetValueOrDefault(AllGroupId, "全部壁纸"),
+    FavoritesGroupId => settings.BuiltInGroupNames.GetValueOrDefault(FavoritesGroupId, "收藏"),
     UngroupedGroupId => settings.BuiltInGroupNames.GetValueOrDefault(UngroupedGroupId, "未分组"),
     _ => FindGroup(settings, groupId).Name,
   };
@@ -484,12 +560,12 @@ internal static class WallpaperLibraryState
       if (!names.Add(name)) throw new InvalidDataException("壁纸分组名称重复。");
       if (entry.Value != name) { settings.BuiltInGroupNames[entry.Key] = name; changed = true; }
     }
-    // A5 permitted custom groups called "全部壁纸" or "未分组". Keep those
-    // names intact, and disambiguate only the formerly implicit system label.
-    foreach (var id in new[] { AllGroupId, UngroupedGroupId })
+    // Preserve user labels during upgrades. Only disambiguate an implicit
+    // system name when it collides with a name the user already chose.
+    foreach (var id in BuiltInGroupIds)
     {
       if (settings.BuiltInGroupNames.ContainsKey(id)) continue;
-      var name = id == AllGroupId ? "全部壁纸" : "未分组";
+      var name = DisplayNameCore(settings, id);
       if (names.Add(name)) continue;
       var suffix = 1;
       string unique;
@@ -497,13 +573,18 @@ internal static class WallpaperLibraryState
       settings.BuiltInGroupNames[id] = unique;
       changed = true;
     }
-    var available = new[] { AllGroupId, UngroupedGroupId }
+    var available = BuiltInGroupIds
       .Concat(settings.LibraryGroups.Select(group => group.Id)).ToArray();
     var validIds = new HashSet<string>(available, StringComparer.Ordinal);
     if (settings.LibraryGroupOrder.Any(id => id is null || id.Length > 80))
       throw new InvalidDataException("分组排序包含无效标识。");
     var order = settings.LibraryGroupOrder.Where(validIds.Contains).Distinct(StringComparer.Ordinal)
       .Concat(available).Distinct(StringComparer.Ordinal).ToList();
+    if (!settings.LibraryGroupOrder.Contains(FavoritesGroupId))
+    {
+      order.Remove(FavoritesGroupId);
+      order.Insert(order.IndexOf(AllGroupId) + 1, FavoritesGroupId);
+    }
     if (!settings.LibraryGroupOrder.SequenceEqual(order, StringComparer.Ordinal))
     {
       settings.LibraryGroupOrder = order;

@@ -7,7 +7,8 @@ using WpfImaging = System.Windows.Media.Imaging;
 namespace CodexDreamSkin.Manager;
 
 // Reusable in the manager and in the native underlay's ElementHost. It owns
-// one player, one drawing, and its own disposable copy of each video. Updating
+// one player, one drawing, and either a disposable cache copy or a validated
+// local Workshop video source. Updating
 // presentation never reopens the source or resets playback position.
 internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, IDisposable
 {
@@ -103,7 +104,7 @@ internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, ID
     var expectedRevision = _sourceRevision + 1;
     try
     {
-      await LoadAsync(item.Path, item.Kind, token);
+      await LoadAsync(item.Path, item.Kind, token, item.OriginalStream);
       if (!_disposed && _sourceRevision == expectedRevision) Play();
     }
     catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
@@ -119,7 +120,7 @@ internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, ID
 
   // The native host uses this lower-level operation so preparation failure
   // cannot be mistaken for a successful thumbnail fallback.
-  public async Task LoadAsync(string path, WallpaperKind kind, CancellationToken token = default)
+  public async Task LoadAsync(string path, WallpaperKind kind, CancellationToken token = default, WorkshopOriginalStream? original = null)
   {
     VerifyAccess();
     if (kind is not (WallpaperKind.Image or WallpaperKind.Video))
@@ -141,8 +142,15 @@ internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, ID
       }
       else
       {
-        var cached = await CopyVideoAsync(full, cancellation);
-        candidate = new MediaContent { CachePath = cached };
+        candidate = new MediaContent();
+        string playbackPath;
+        if (original is null) playbackPath = candidate.CachePath = await CopyVideoAsync(full, cancellation);
+        else
+        {
+          if (!string.Equals(original.MediaPath, full, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("工坊视频预览路径无效。");
+          candidate.OriginalLease = await Task.Run(original.OpenRead, cancellation);
+          playbackPath = full;
+        }
         var player = new WpfMedia.MediaPlayer();
         candidate.Player = player;
         candidate.Drawing = new WpfMedia.VideoDrawing { Player = player };
@@ -174,7 +182,7 @@ internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, ID
           try { player.Position = TimeSpan.Zero; player.Play(); }
           catch (Exception exception) { Fail(video, exception); }
         };
-        player.Open(new Uri(cached, UriKind.Absolute));
+        player.Open(new Uri(playbackPath, UriKind.Absolute));
         try { await opened.Task.WaitAsync(TimeSpan.FromSeconds(12), cancellation); }
         catch (TimeoutException exception) { throw new InvalidOperationException("视频加载超时。", exception); }
       }
@@ -396,6 +404,7 @@ internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, ID
     public WpfMedia.Drawing? Drawing;
     public Size SourceSize;
     public string? CachePath;
+    public FileStream? OriginalLease;
     public Exception? Failure;
     public bool Disposed, Playing, AudioAllowed;
     public static MediaContent FromImage(WpfImaging.BitmapSource source) => new()
@@ -413,6 +422,8 @@ internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, ID
       if (Drawing is WpfMedia.ImageDrawing image) image.ImageSource = null;
       Player = null;
       Drawing = null;
+      OriginalLease?.Dispose();
+      OriginalLease = null;
       if (CachePath is not null) DeleteCache(CachePath);
       CachePath = null;
     }

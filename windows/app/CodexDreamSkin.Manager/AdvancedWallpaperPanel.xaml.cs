@@ -6,6 +6,7 @@ public partial class AdvancedWallpaperPanel : System.Windows.Controls.UserContro
 {
   private readonly DraftNumberSlider[] _editors;
   public event EventHandler? ResetRequested;
+  public event EventHandler? PlaylistRequested;
   public event EventHandler? UndoRequested;
   public event EventHandler? RedoRequested;
   public event EventHandler? SettingsEditStarted;
@@ -29,8 +30,16 @@ public partial class AdvancedWallpaperPanel : System.Windows.Controls.UserContro
   internal bool CommitEdits() => _editors.All(editor => editor.CommitEdit());
   internal void CancelEdits() { foreach (var editor in _editors) editor.CancelEdit(); }
   internal void EndEditingGestures() { foreach (var editor in _editors) editor.CompleteEditingGesture(); }
+  private async void OnColorPreset(object sender, RoutedEventArgs args)
+  {
+    if (sender is not FrameworkElement { Tag: WallpaperColorPreset preset } ||
+        DataContext is not ManagerViewModel model || !CommitEdits()) return;
+    EndEditingGestures();
+    await model.RecommendColorsAsync(preset);
+  }
   private void OnReset(object sender, RoutedEventArgs args)
   { CancelEdits(); ResetRequested?.Invoke(this, EventArgs.Empty); }
+  private void OnPlaylistRequested(object sender, RoutedEventArgs args) => PlaylistRequested?.Invoke(this, EventArgs.Empty);
   private void OnUndo(object sender, RoutedEventArgs args)
   { if (UndoSettingsButton.IsEnabled) UndoRequested?.Invoke(this, EventArgs.Empty); }
   private void OnRedo(object sender, RoutedEventArgs args)

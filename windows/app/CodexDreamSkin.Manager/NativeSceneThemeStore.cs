@@ -63,9 +63,10 @@ internal static class RenderedSceneFiles
   internal static WallpaperEngineReference Attach(WallpaperEngineReference reference, WallpaperRenderedScene scene) => new()
   {
     WorkshopId = reference.WorkshopId, WorkshopRoot = reference.WorkshopRoot,
-    RelativePath = reference.RelativePath, Name = reference.Name,
+    RelativePath = reference.RelativePath, Name = reference.Name, ProjectType = reference.ProjectType,
     RenderedImagePath = scene.Path, RenderedImageSha256 = scene.Sha256,
     RenderedWidth = scene.PixelWidth, RenderedHeight = scene.PixelHeight,
+    RenderedVideoPath = reference.RenderedVideoPath, RenderedVideoSha256 = reference.RenderedVideoSha256,
     ExtensionData = reference.ExtensionData is null ? null : new(reference.ExtensionData),
   };
 

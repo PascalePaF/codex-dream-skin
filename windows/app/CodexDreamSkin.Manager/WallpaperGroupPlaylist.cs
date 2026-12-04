@@ -1,0 +1,76 @@
+using System.Globalization;
+
+namespace CodexDreamSkin.Manager;
+
+internal enum PlaylistMode { Loop, Sequential, Shuffle, RepeatOne }
+
+internal sealed class WallpaperGroupPlaylist
+{
+  public const int MinimumSeconds = 30;
+  public const int MaximumSeconds = 7 * 24 * 60 * 60;
+  public int IntervalSeconds { get; set; } = 300;
+  public PlaylistMode Mode { get; set; }
+  // Null follows the whole group, including later additions. An empty list
+  // is an intentional selection of no wallpapers.
+  public List<string>? Members { get; set; }
+  public Dictionary<string, int>? Durations { get; set; }
+
+  public static string FormatInterval(int seconds)
+  {
+    if (seconds % 86400 == 0) return $"{seconds / 86400} 天";
+    if (seconds % 3600 == 0) return $"{seconds / 3600} 小时";
+    if (seconds % 60 == 0) return $"{seconds / 60} 分钟";
+    return $"{seconds} 秒";
+  }
+  public static bool TryParseInterval(string? text, out int seconds)
+  {
+    seconds = 0;
+    var value = text?.Trim() ?? "";
+    if (value.Length is 0 or > 32) return false;
+    var unitStart = 0;
+    while (unitStart < value.Length && (char.IsAsciiDigit(value[unitStart]) || value[unitStart] == '.')) unitStart++;
+    if (!decimal.TryParse(value.AsSpan(0, unitStart), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var count) ||
+        count <= 0 || count > MaximumSeconds) return false;
+    var multiplier = value[unitStart..].Trim().ToLowerInvariant() switch {
+      "" or "秒" or "s" => 1, "分" or "分钟" or "m" => 60,
+      "时" or "小时" or "h" => 3600, "天" or "d" => 86400, _ => 0
+    };
+    var total = count * multiplier;
+    if (total is < MinimumSeconds or > MaximumSeconds || total != decimal.Truncate(total)) return false;
+    seconds = (int)total;
+    return true;
+  }
+}
+
+// Each traversal visits a wallpaper at most once. Items removed from the
+// group are skipped, and a new loop takes a fresh list of eligible members.
+internal sealed class PlaylistOrder(PlaylistMode mode, string? preferredSingle, Random random)
+{
+  private readonly Queue<string> _remaining = new();
+  private string? _last;
+  private bool _started;
+
+  public string? Next(IReadOnlyList<string> keys)
+  {
+    if (keys.Count == 0) return null;
+    var eligible = keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+    if (mode == PlaylistMode.RepeatOne)
+    {
+      _last ??= preferredSingle is not null && eligible.Contains(preferredSingle) ? preferredSingle : keys[0];
+      return eligible.Contains(_last) ? _last : null;
+    }
+    while (_remaining.TryDequeue(out var next))
+      if (eligible.Contains(next)) return _last = next;
+    if (_started && mode == PlaylistMode.Sequential) return null;
+    _started = true;
+    var ordered = keys.ToArray();
+    if (mode == PlaylistMode.Shuffle)
+    {
+      random.Shuffle(ordered);
+      if (ordered.Length > 1 && string.Equals(ordered[0], _last, StringComparison.OrdinalIgnoreCase))
+        (ordered[0], ordered[1]) = (ordered[1], ordered[0]);
+    }
+    foreach (var key in ordered) _remaining.Enqueue(key);
+    return _last = _remaining.Dequeue();
+  }
+}

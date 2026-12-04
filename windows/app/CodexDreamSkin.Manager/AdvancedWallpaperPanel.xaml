@@ -62,7 +62,23 @@
   <ScrollViewer x:Name="AdvancedScrollViewer" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                 CanContentScroll="False" Padding="0">
     <StackPanel x:Name="AdvancedSections" Margin="12,20,12,20">
-      <TextBlock Text="高级设置" FontSize="18" FontWeight="SemiBold" Margin="8,0,8,16" />
+      <DockPanel Margin="8,0,2,12">
+        <Button x:Name="PlaylistPaneButton" DockPanel.Dock="Right" Content="播放" AutomationProperties.Name="打开分组播放"
+                Click="OnPlaylistRequested" Padding="10,4" MinHeight="30" />
+        <TextBlock Text="高级设置" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" />
+      </DockPanel>
+      <StackPanel Margin="8,0,8,14">
+        <TextBlock Text="推荐参数" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,7" />
+        <UniformGrid Columns="3">
+          <UniformGrid.Style><Style TargetType="UniformGrid"><Style.Triggers>
+            <DataTrigger Binding="{Binding SelectedWallpaper}" Value="{x:Null}"><Setter Property="IsEnabled" Value="False" /></DataTrigger>
+          </Style.Triggers></Style></UniformGrid.Style>
+          <Button x:Name="AutoColorsButton" Content="自动调色" Tag="{x:Static local:WallpaperColorPreset.Auto}"
+                  Padding="3,7" Margin="0,0,4,0" Click="OnColorPreset" ToolTip="根据这张壁纸的明暗和色彩调整" />
+          <Button Content="柔和" Tag="{x:Static local:WallpaperColorPreset.Soft}" Padding="3,7" Margin="2,0" Click="OnColorPreset" />
+          <Button Content="鲜明" Tag="{x:Static local:WallpaperColorPreset.Vivid}" Padding="3,7" Margin="4,0,0,0" Click="OnColorPreset" />
+        </UniformGrid>
+      </StackPanel>
       <Expander x:Name="WhiteBalanceSection" Header="白平衡" Style="{StaticResource AdvancedSection}">
         <StackPanel>
           <local:DraftNumberSlider x:Name="TemperatureEditor" Label="色温" Minimum="-100" Maximum="100" Step="1" DecimalPlaces="0"
@@ -115,6 +131,10 @@
         <StackPanel>
           <local:DraftNumberSlider x:Name="SpeedEditor" Label="播放速度" Minimum="0.25" Maximum="3" Step="0.01" DecimalPlaces="2" Suffix="×"
                                   Value="{Binding PlaybackSpeed, Mode=TwoWay}" />
+          <TextBlock Text="壁纸形式" Margin="0,0,0,6" />
+          <ComboBox x:Name="MediaModeSelector" IsEnabled="{Binding MediaModeAvailable}" ItemsSource="{Binding MediaModeChoices}"
+                    SelectedValuePath="Value" DisplayMemberPath="Label" SelectedValue="{Binding MediaMode, Mode=TwoWay}" />
+          <TextBlock Text="{Binding MediaModeHint}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,4,0,12" />
           <CheckBox Content="静音" IsChecked="{Binding IsMuted, Mode=TwoWay}" Margin="0,4,0,16" />
           <CheckBox Content="其他应用全屏时暂停" IsChecked="{Binding PauseWhenFullscreen, Mode=TwoWay}" Margin="0,0,0,16" />
           <CheckBox Content="使用电池时暂停" IsChecked="{Binding PauseOnBattery, Mode=TwoWay}" Margin="0,0,0,8" />

@@ -13,23 +13,27 @@ using System.Text.RegularExpressions;
 
 namespace CodexDreamSkin.Manager;
 
+internal sealed class WallpaperEngineNotRunningException() : InvalidOperationException("等待打开 Wallpaper Engine，随后自动完成场景渲染。");
+
 internal sealed record WallpaperRenderedScene(string Path, int PixelWidth, int PixelHeight, string Sha256);
 
 // The official engine performs the full scene composition. Only our uniquely
 // named pop-out window is captured; no monitor/desktop capture or global
 // Wallpaper Engine control command is used. The immutable PNG is independent
 // of the original project after a successful import.
-internal sealed class WallpaperSceneRenderer
+internal sealed partial class WallpaperSceneRenderer
 {
   private readonly string _cacheRoot;
+  internal Func<bool> IsEngineRunning { get; }
   private const int ManifestLimit = 16384;
   private const int ProjectLimit = 4 * 1024 * 1024;
   private const string WindowPrefix = "codex-dream-skin-render-";
   private static readonly TimeSpan OperationTimeout = TimeSpan.FromSeconds(120);
   internal WallpaperVideoInfo? LastVideoRecordingInfo { get; private set; }
 
-  public WallpaperSceneRenderer(string cacheRoot)
+  public WallpaperSceneRenderer(string cacheRoot, Func<bool>? engineRunning = null)
   {
+    IsEngineRunning = engineRunning ?? MayBeRunning;
     if (string.IsNullOrWhiteSpace(cacheRoot) || !Path.IsPathFullyQualified(cacheRoot))
       throw new ArgumentException("场景成品缓存需要完整目录路径。", nameof(cacheRoot));
     _cacheRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(cacheRoot));
@@ -80,22 +84,23 @@ internal sealed class WallpaperSceneRenderer
   }
 
   public WallpaperRenderedVideo? TryReadCachedVideo(string scenePkg, int seconds = 10, bool requireCurrentSource = false,
-    string? expectedSourceFingerprint = null)
+    string? expectedSourceFingerprint = null, CancellationToken token = default, IReadOnlySet<string>? matchingFiles = null)
   {
+    token.ThrowIfCancellationRequested();
     try
     {
       WallpaperVideoEncoder.ValidateSeconds(seconds); ValidateFingerprint(expectedSourceFingerprint);
       var path = ValidateScenePath(scenePkg); var manifest = ReadVideoManifest(path, seconds);
-      if (manifest is null) return null;
+      if (manifest is null || (matchingFiles is not null && !matchingFiles.Contains(Path.Combine(_cacheRoot, manifest.VideoSha256 + ".mp4")))) return null;
       if (expectedSourceFingerprint is not null && !string.Equals(manifest.SourceFingerprint, expectedSourceFingerprint, StringComparison.OrdinalIgnoreCase)) return null;
       if (requireCurrentSource)
       {
-        using var source = SceneInput.Open(path, CancellationToken.None);
+        using var source = SceneInput.Open(path, token);
         if (!manifest.Matches(source, expectedSourceFingerprint)) return null;
       }
       var video = new WallpaperRenderedVideo(Path.Combine(_cacheRoot, manifest.VideoSha256 + ".mp4"),
         manifest.Width, manifest.Height, manifest.Seconds, manifest.Fps, manifest.VideoSha256);
-      WallpaperVideoEncoder.Validate(video); return video;
+      WallpaperVideoEncoder.Validate(video, token); return video;
     }
     catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException or
       InvalidOperationException or JsonException or NotSupportedException or CryptographicException or FormatException or COMException)
@@ -132,20 +137,25 @@ internal sealed class WallpaperSceneRenderer
       try { WallpaperVideoEncoder.Validate(video, token); return video; }
       catch (Exception exception) when (exception is InvalidDataException or IOException or InvalidOperationException or ArgumentException or NotSupportedException or FormatException or COMException) { }
     }
-    if (_cacheRoot.Equals(source.WorkshopRoot, StringComparison.OrdinalIgnoreCase) ||
-        _cacheRoot.StartsWith(source.WorkshopRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-      throw new InvalidDataException("场景视频缓存不能放在 Wallpaper Engine 源项目中。");
+    var layout = WallpaperVideoEncoder.Layout(source.Width, source.Height);
+    var output = new VideoCacheManifest(1, source.Path, source.PackageSha256, source.ProjectSha256,
+      source.Width, source.Height, layout.Width, layout.Height, seconds, WallpaperVideoEncoder.FramesPerSecond,
+      WallpaperVideoEncoder.Bitrate, WallpaperVideoEncoder.FormatVersion, "") { SourceFingerprint = expectedSourceFingerprint };
+    return await RecordWindowMovieAsync(source.ProjectPath, source.WorkshopRoot, output, layout, progress, token).ConfigureAwait(false);
+  }
+
+  private async Task<WallpaperRenderedVideo> RecordWindowMovieAsync(string projectPath, string workshopRoot, VideoCacheManifest output,
+    WallpaperVideoLayout layout, IProgress<string>? progress, CancellationToken token, Action? verifyWebSource = null)
+  {
+    if (_cacheRoot.Equals(workshopRoot, StringComparison.OrdinalIgnoreCase) ||
+        _cacheRoot.StartsWith(workshopRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+      throw new InvalidDataException("视频缓存不能放在 Wallpaper Engine 源项目中。");
     SettingsStore.EnsureNoReparsePoints(_cacheRoot); Directory.CreateDirectory(_cacheRoot);
     SettingsStore.EnsureNoReparsePoints(_cacheRoot);
-    var layout = WallpaperVideoEncoder.Layout(source.Width, source.Height);
+    if (!IsEngineRunning()) throw new WallpaperEngineNotRunningException();
     using var engine = await Task.Run(() => EngineInstallation.Find(token), token).ConfigureAwait(false);
     var process = FindRunningEngine(engine.Executable);
-    if (process is null)
-    {
-      progress?.Report("正在启动已安装的 Wallpaper Engine…");
-      using var started = StartVerified(engine, Array.Empty<string>());
-      process = await WaitForEngineAsync(engine.Executable, token).ConfigureAwait(false);
-    }
+    if (process is null) throw new WallpaperEngineNotRunningException();
     var ownedName = WindowPrefix + Guid.NewGuid().ToString("N");
     var position = Native.RenderPosition(layout.CaptureWidth, layout.CaptureHeight);
     var temporary = Path.Combine(_cacheRoot, ".video-" + Guid.NewGuid().ToString("N") + ".tmp.mp4");
@@ -154,19 +164,25 @@ internal sealed class WallpaperSceneRenderer
     try
     {
       process.Verify(engine.Executable); opened = true;
-      await SendCommandAsync(engine, OpenArguments(source.ProjectPath, ownedName, layout.CaptureWidth,
+      await SendCommandAsync(engine, OpenArguments(projectPath, ownedName, layout.CaptureWidth,
         layout.CaptureHeight, position.X, position.Y), token).ConfigureAwait(false);
       target = await WaitForWindowAsync(process, engine.Executable, ownedName, token).ConfigureAwait(false);
       PrepareOwnedWindow(target, process, engine.Executable, ownedName, layout.CaptureWidth, layout.CaptureHeight, position);
       progress?.Report("正在准备场景动画与系统 4K 编码器…");
       await Task.Delay(2200, token).ConfigureAwait(false);
-      void Verify() => VerifyOwnedWindow(target, process, engine.Executable, ownedName);
+      using var web = verifyWebSource is null ? null : await Native.WebSurface.OpenAsync(target, process, engine.Executable,
+        layout.CaptureWidth, layout.CaptureHeight, ownedName, token).ConfigureAwait(false);
+      void Verify()
+      {
+        VerifyOwnedWindow(target, process, engine.Executable, ownedName);
+        web?.Verify();
+      }
       Verify();
-      LastVideoRecordingInfo = await WallpaperVideoEncoder.RecordAsync(target, temporary, layout, seconds, Verify, token, progress).ConfigureAwait(false);
+      LastVideoRecordingInfo = await WallpaperVideoEncoder.RecordAsync(target, temporary, layout, output.Seconds, Verify, token, progress).ConfigureAwait(false);
       token.ThrowIfCancellationRequested();
       var digest = HashFile(temporary, WallpaperVideoEncoder.MaximumBytes, token);
       result = new WallpaperRenderedVideo(Path.Combine(_cacheRoot, digest + ".mp4"), layout.Width, layout.Height,
-        seconds, WallpaperVideoEncoder.FramesPerSecond, digest);
+        output.Seconds, WallpaperVideoEncoder.FramesPerSecond, digest);
       SettingsStore.EnsureNoReparsePoints(result.Path);
       if (File.Exists(result.Path)) WallpaperVideoEncoder.Validate(result, token);
       else
@@ -175,10 +191,10 @@ internal sealed class WallpaperSceneRenderer
         catch (IOException) when (File.Exists(result.Path)) { WallpaperVideoEncoder.Validate(result, token); }
       }
       WallpaperVideoEncoder.Validate(result, token); token.ThrowIfCancellationRequested();
-      WriteVideoManifest(new VideoCacheManifest(1, source.Path, source.PackageSha256, source.ProjectSha256,
-        source.Width, source.Height, layout.Width, layout.Height, seconds, WallpaperVideoEncoder.FramesPerSecond,
-        WallpaperVideoEncoder.Bitrate, WallpaperVideoEncoder.FormatVersion, digest)
-        { SourceFingerprint = expectedSourceFingerprint }, token);
+      await CloseOwnedWindowAsync(engine, process, ownedName, target).ConfigureAwait(false);
+      opened = false;
+      verifyWebSource?.Invoke();
+      WriteVideoManifest(output with { VideoSha256 = digest }, token);
       committed = true;
     }
     catch (Exception exception) { failure = exception; }
@@ -205,8 +221,11 @@ internal sealed class WallpaperSceneRenderer
   internal static string VideoSourceKey(string sourcePath, int seconds)
   {
     WallpaperVideoEncoder.ValidateSeconds(seconds);
+    var key = Path.GetFileName(sourcePath).Equals("project.json", StringComparison.OrdinalIgnoreCase)
+      ? "web-window-3840x2160-v1:" + ValidateWorkshopPath(sourcePath, "project.json").ToUpperInvariant()
+      : SourceKey(sourcePath);
     return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-      WallpaperVideoEncoder.FormatVersion + "\n" + SourceKey(sourcePath) + "\n" + seconds.ToString(CultureInfo.InvariantCulture)))).ToLowerInvariant();
+      WallpaperVideoEncoder.FormatVersion + "\n" + key + "\n" + seconds.ToString(CultureInfo.InvariantCulture)))).ToLowerInvariant();
   }
   private VideoCacheManifest? ReadVideoManifest(string sourcePath, int seconds)
   {
@@ -273,14 +292,10 @@ internal sealed class WallpaperSceneRenderer
     SettingsStore.EnsureNoReparsePoints(_cacheRoot); Directory.CreateDirectory(_cacheRoot);
     SettingsStore.EnsureNoReparsePoints(_cacheRoot);
     progress?.Report("正在准备 Wallpaper Engine 场景渲染…");
+    if (!IsEngineRunning()) throw new WallpaperEngineNotRunningException();
     using var engine = await Task.Run(() => EngineInstallation.Find(token), token).ConfigureAwait(false);
     var process = FindRunningEngine(engine.Executable);
-    if (process is null)
-    {
-      progress?.Report("正在启动已安装的 Wallpaper Engine…");
-      using var started = StartVerified(engine, Array.Empty<string>());
-      process = await WaitForEngineAsync(engine.Executable, token).ConfigureAwait(false);
-    }
+    if (process is null) throw new WallpaperEngineNotRunningException();
     var ownedName = WindowPrefix + Guid.NewGuid().ToString("N");
     var geometry = Native.RenderPosition(source.Width, source.Height);
     var opened = false;
@@ -416,16 +431,17 @@ internal sealed class WallpaperSceneRenderer
   private static bool IsHash(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
   private static void ValidateFingerprint(string? value)
   { if (value is not null && !IsHash(value)) throw new ArgumentException("场景来源指纹必须是 64 位 SHA-256。"); }
-  private static string ValidateScenePath(string path)
+  private static string ValidateScenePath(string path) => ValidateWorkshopPath(path, "scene.pkg");
+  private static string ValidateWorkshopPath(string path, string fileName)
   {
     if (string.IsNullOrWhiteSpace(path) || path.Length > 4096 || !Path.IsPathFullyQualified(path))
       throw new InvalidDataException("Wallpaper Engine 场景路径无效。");
     var full = Path.GetFullPath(path); var directory = Path.GetDirectoryName(full);
     var root = directory is null ? null : Path.GetDirectoryName(directory); var id = directory is null ? "" : Path.GetFileName(directory);
-    if (!Path.GetFileName(full).Equals("scene.pkg", StringComparison.OrdinalIgnoreCase) || id.Length is < 1 or > 20 ||
+    if (full.StartsWith(@"\\", StringComparison.Ordinal) || !Path.GetFileName(full).Equals(fileName, StringComparison.OrdinalIgnoreCase) || id.Length is < 1 or > 20 ||
         !id.All(char.IsAsciiDigit) || root is null || !root.EndsWith(Path.DirectorySeparatorChar +
           Path.Combine("steamapps", "workshop", "content", "431960"), StringComparison.OrdinalIgnoreCase))
-      throw new InvalidDataException("仅接受 Wallpaper Engine Workshop 数字项目目录中的 scene.pkg。");
+      throw new InvalidDataException("仅接受 Wallpaper Engine Workshop 数字项目目录中的指定入口。");
     SettingsStore.EnsureNoReparsePoints(full);
     return full;
   }
@@ -544,17 +560,17 @@ internal sealed class WallpaperSceneRenderer
       }
     return null;
   }
-  private static async Task<EngineProcess> WaitForEngineAsync(string executable, CancellationToken token)
+  internal static bool MayBeRunning()
   {
-    var deadline = Stopwatch.StartNew();
-    while (deadline.Elapsed < TimeSpan.FromSeconds(20))
+    foreach (var name in new[] { "wallpaper32", "wallpaper64" })
     {
-      token.ThrowIfCancellationRequested(); var process = FindRunningEngine(executable);
-      if (process is not null) { await Task.Delay(1000, token).ConfigureAwait(false); process.Verify(executable); return process; }
-      await Task.Delay(200, token).ConfigureAwait(false);
+      var processes = Process.GetProcessesByName(name);
+      try { if (processes.Length > 0) return true; }
+      finally { foreach (var process in processes) process.Dispose(); }
     }
-    throw new TimeoutException("Wallpaper Engine 未能完成启动，请先打开它后再试。");
+    return false;
   }
+
   private static Process StartVerified(EngineInstallation engine, IEnumerable<string> arguments)
   {
     engine.VerifyUnchanged();
@@ -680,7 +696,7 @@ internal sealed class WallpaperSceneRenderer
     { SettingsStore.EnsureNoReparsePoints(Executable); if (_lockedExecutable.SafeFileHandle.IsClosed) throw new ObjectDisposedException(nameof(EngineInstallation)); }
     public void Dispose() => _lockedExecutable.Dispose();
   }
-  private static IReadOnlyCollection<string> SteamLibraries()
+  internal static IReadOnlyCollection<string> SteamLibraries()
   {
     var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     void Add(string? path)
@@ -763,7 +779,7 @@ internal sealed class WallpaperSceneRenderer
     finally { Marshal.DestroyStructure<Native.TrustFile>(pointer); Marshal.FreeHGlobal(pointer); }
   }
 
-  private static class Native
+  private static partial class Native
   {
     private delegate bool EnumProc(IntPtr window, IntPtr parameter);
     public static int ProcessId(IntPtr window) { _ = GetWindowThreadProcessId(window, out var process); return checked((int)process); }
@@ -823,6 +839,9 @@ internal sealed class WallpaperSceneRenderer
     [DllImport("wintrust.dll", ExactSpelling = true, PreserveSig = true)] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     internal static extern int WinVerifyTrust(IntPtr window, ref Guid action, ref TrustData data);
     [DllImport("user32.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] private static extern bool EnumWindows(EnumProc callback, IntPtr parameter);
+    [DllImport("user32.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] private static extern IntPtr GetParent(IntPtr child);
+    [DllImport("user32.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] private static extern bool EnumChildWindows(IntPtr parent, EnumProc callback, IntPtr parameter);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] private static extern int GetClassName(IntPtr window, StringBuilder name, int maximum);
     [DllImport("user32.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] private static extern int GetWindowText(IntPtr window, StringBuilder text, int maximum);
     [DllImport("user32.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] internal static extern bool IsWindow(IntPtr window);

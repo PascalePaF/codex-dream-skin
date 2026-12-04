@@ -94,7 +94,7 @@ internal static class ManagerA6LibrarySelfTest
     Require(settings.LibrarySchemaVersion == 1 && settings.WallpaperEngineImports.Count == 49 && !settings.IsLightTheme,
       "A5 migration changed its schema, references, or default manager theme.");
     Require(WallpaperLibraryState.GetOrderedGroups(settings).Select(group => group.Id)
-      .SequenceEqual(new[] { "all", "ungrouped", "wallpaper-engine", "my-group" }), "Legacy group ordering changed.");
+      .SequenceEqual(new[] { "all", WallpaperLibraryState.FavoritesGroupId, "ungrouped", "wallpaper-engine", "my-group" }), "Legacy group order was not preserved when adding the favorites view.");
     WallpaperLibraryState.RenameGroup(settings, "all", "Every wallpaper");
     WallpaperLibraryState.RenameGroup(settings, "ungrouped", "No category");
     WallpaperLibraryState.RenameGroup(settings, "wallpaper-engine", "Workshop");
@@ -106,10 +106,10 @@ internal static class ManagerA6LibrarySelfTest
     store.Save(settings);
     var restarted = new SettingsStore(path).Load();
     Require(restarted.IsLightTheme && restarted.WallpaperEngineImports.Count == 49 &&
-      restarted.LibraryGroupOrder.SequenceEqual(new[] { "wallpaper-engine", "ungrouped", "my-group", "all" }),
+      restarted.LibraryGroupOrder.SequenceEqual(new[] { "wallpaper-engine", WallpaperLibraryState.FavoritesGroupId, "ungrouped", "my-group", "all" }),
       "Group order/theme/imports were not persisted.");
     Require(WallpaperLibraryState.GetOrderedGroups(restarted).Select(group => group.Name)
-      .SequenceEqual(new[] { "Workshop", "No category", "Favorites", "Every wallpaper" }), "Display names were not persisted.");
+      .SequenceEqual(new[] { "Workshop", "收藏", "No category", "Favorites", "Every wallpaper" }), "Display names were not persisted.");
     Require(restarted.ExtensionData!["FutureField"].GetProperty("untouched").GetInt32() == 42, "Unknown settings were lost.");
     Throws<ArgumentException>(() => WallpaperLibraryState.DeleteGroup(restarted, "all"));
     Throws<ArgumentException>(() => WallpaperLibraryState.DeleteGroup(restarted, "ungrouped"));
@@ -124,11 +124,11 @@ internal static class ManagerA6LibrarySelfTest
     WallpaperLibraryState.Normalize(collision);
     Require(collision.LibraryGroups[0].Name == "全部壁纸" && collision.LibraryGroups[1].Name == "未分组" &&
       WallpaperLibraryState.DisplayName(collision, "all") != "全部壁纸" &&
-      WallpaperLibraryState.GetOrderedGroups(collision).Select(group => group.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 4,
+      WallpaperLibraryState.GetOrderedGroups(collision).Select(group => group.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 5,
       "Legacy custom names colliding with built-ins were not preserved uniquely.");
     collision.LibraryGroupOrder = new() { "all", "all", "missing", "legacy-all" };
     WallpaperLibraryState.Normalize(collision);
-    Require(collision.LibraryGroupOrder.SequenceEqual(new[] { "all", "legacy-all", "ungrouped", "legacy-ungrouped" }),
+    Require(collision.LibraryGroupOrder.SequenceEqual(new[] { "all", WallpaperLibraryState.FavoritesGroupId, "legacy-all", "ungrouped", "legacy-ungrouped" }),
       "Stale or repeated order entries were not normalized.");
   }
 
@@ -141,7 +141,7 @@ internal static class ManagerA6LibrarySelfTest
       Throws<ArgumentException>(() => WallpaperLibraryState.RenameGroup(settings, "all", invalid));
     Throws<ArgumentException>(() => WallpaperLibraryState.ReorderGroup(settings, "missing", "all", false));
     var invalidOrder = Clone(settings);
-    invalidOrder.LibraryGroupOrder = Enumerable.Repeat("all", WallpaperLibraryState.MaximumGroups + 3).ToList();
+    invalidOrder.LibraryGroupOrder = Enumerable.Repeat("all", WallpaperLibraryState.MaximumGroups + 4).ToList();
     Throws<InvalidDataException>(() => WallpaperLibraryState.Normalize(invalidOrder));
     var invalidNames = Clone(settings);
     invalidNames.BuiltInGroupNames["unknown"] = "Cannot rename an unknown system view";

@@ -43,7 +43,7 @@ internal sealed partial class ManagerViewModel : IWallpaperImportQueue
     try
     {
       if (!CanEnqueueImports) throw new InvalidOperationException("正在准备更新或退出，暂时无法添加导入任务。");
-      var groupId = SelectedGroup?.IsCustom == true ? SelectedGroup.Id : null;
+      var groupId = SelectedGroup is { CanEditMembers: true } target ? target.Id : null;
       var queue = await GetImportQueueAsync();
       if (!CanEnqueueImports) throw new InvalidOperationException("正在准备更新或退出，暂时无法添加导入任务。");
       return (await queue.EnqueueAsync(items, groupId, cancellationToken)).Enqueued;
@@ -62,7 +62,7 @@ internal sealed partial class ManagerViewModel : IWallpaperImportQueue
   public async Task<WallpaperImportResult> ImportWallpaperEngineAsync(IReadOnlyList<WallpaperEngineItem> imported,
     IProgress<WallpaperImportProgress>? progress, CancellationToken cancellationToken)
   {
-    var groupId = SelectedGroup?.IsCustom == true ? SelectedGroup.Id : null;
+    var groupId = SelectedGroup is { CanEditMembers: true } target ? target.Id : null;
     var queue = await GetImportQueueAsync();
     var keys = imported.Select(ManagerImportQueue.KeyFor).ToHashSet(StringComparer.OrdinalIgnoreCase);
     var startCompleted = queue.Snapshot.CompletedCount;
@@ -88,7 +88,7 @@ internal sealed partial class ManagerViewModel : IWallpaperImportQueue
     var token = cancellation.Token;
     if (IsCacheBusy) progress.Report("等待缓存整理完成");
     await WaitForCacheMaintenanceAsync(token).ConfigureAwait(false);
-    var item = await _service.PrepareWallpaperEngineImportAsync(request.Item, token, progress).ConfigureAwait(false);
+    var item = await _service.PrepareWallpaperEngineImportAsync(request.Item, token, progress, AutoGenerateVideoSeconds).ConfigureAwait(false);
     token.ThrowIfCancellationRequested();
     await CommitImportOnUiAsync(() =>
     {
@@ -96,23 +96,17 @@ internal sealed partial class ManagerViewModel : IWallpaperImportQueue
       if (_recyclingProjects.Contains(request.Item.ProjectDirectory)) throw new OperationCanceledException("这个工坊项目正在移入回收站。", token);
       SaveSettings(settings =>
       {
-        var group = settings.LibraryGroups.FirstOrDefault(group => group.Id == WallpaperLibraryState.WallpaperEngineGroupId)
-          ?? settings.LibraryGroups.FirstOrDefault(group => group.Name.Equals("Wallpaper Engine", StringComparison.OrdinalIgnoreCase))
-          ?? WallpaperLibraryState.CreateGroup(settings, "Wallpaper Engine");
-        WallpaperLibraryState.AddToGroup(settings, group.Id, item);
-        if (request.TargetGroupId is { } groupId && groupId != group.Id && settings.LibraryGroups.Any(candidate => candidate.Id == groupId))
+        if (settings.AutoGroupWallpaperEngine) WallpaperLibraryState.AddToGroup(settings, FindEngineGroup(settings).Id, item);
+        else WallpaperLibraryState.RestoreToLibrary(settings, item);
+        if (request.TargetGroupId is { } groupId && (groupId == WallpaperLibraryState.FavoritesGroupId || settings.LibraryGroups.Any(candidate => candidate.Id == groupId)))
           WallpaperLibraryState.AddToGroup(settings, groupId, item);
       });
       // Add a newly created import group without replacing the selected group
       // object or notifying a page switch. Existing cards are reconciled by
       // ReloadLibraryAsync, including an active user search.
-      var desired = WallpaperLibraryState.GetOrderedGroups(_settings).ToArray();
-      for (var index = 0; index < desired.Length; index++)
-      {
-        var group = desired[index]; var existing = Groups.FirstOrDefault(candidate => candidate.Id == group.Id);
-        if (existing is null) Groups.Insert(Math.Min(index, Groups.Count), new LibraryGroup(group.Id, group.Name));
-      }
+      AppendMissingGroups();
       _ = ReloadLibraryAsync();
+      AttachPreviouslyCompletedDownload(request.Item);
     }, token).ConfigureAwait(false);
     progress.Report("已保存到壁纸库");
   }

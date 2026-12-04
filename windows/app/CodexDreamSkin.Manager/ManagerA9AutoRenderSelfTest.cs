@@ -16,6 +16,7 @@ internal static class ManagerA9AutoRenderSelfTest
     SynchronizationContext.SetSynchronizationContext(null);
     try
     {
+      Test("A14 stable auto-grouping while disabled/paused; no closed-engine render; native videos and later motion recovery", () => CatalogAndEngineAsync(root));
       Test("stable observations, durable completion, source change and cache repair", () => DurabilityAsync(root));
       Test("restart content verification with preserved source size/mtime and no extra stability delay", () => RestartFingerprintAsync(root));
       Test("serial queue, monotonic progress and isolated completion callbacks", () => SerialAsync(root));
@@ -36,6 +37,37 @@ internal static class ManagerA9AutoRenderSelfTest
     }
     void Test(string name, Func<Task> action)
     { action().GetAwaiter().GetResult(); report.Add("PASS " + name); }
+  }
+
+  private static async Task CatalogAndEngineAsync(string root)
+  {
+    await using var fixture = new Fixture(root, "a14-downloads");
+    var scene = fixture.AddScene("1901"); var nativeVideo = fixture.AddVideo("1902");
+    var running = false;
+    var options = new WallpaperAutoRenderOptions(Enabled: false, AutoCatalog: true);
+    var monitor = fixture.Monitor(options, () => running);
+    var catalog = new List<string>();
+    monitor.DownloadsReady += items => catalog.AddRange(items.Select(item => item.MediaPath));
+    await monitor.PollOnceAsync();
+    Require(catalog.Count == 0 && fixture.Requests.Count == 0, "Catalog accepted an unstable Steam download.");
+    fixture.Clock.Advance(25); await monitor.PollOnceAsync();
+    Require(catalog.Contains(scene.MediaPath) && catalog.Contains(nativeVideo.MediaPath) && fixture.Requests.Count == 0,
+      "Stable downloads were not cataloged independently from generation.");
+    monitor.UpdateOptions(options with { Enabled = true });
+    await monitor.PollOnceAsync(); await monitor.PollOnceAsync();
+    Require(fixture.Requests.Count == 1 && fixture.Requests[0].Item == nativeVideo &&
+      monitor.Snapshot.Phase == WallpaperAutoRenderPhase.WaitingConditions, "Closed WE started a scene job or blocked an original video.");
+    monitor.SetPaused(true); running = true; await monitor.PollOnceAsync();
+    Require(fixture.Requests.Count == 1, "Paused generation started a scene.");
+    monitor.SetPaused(false); await monitor.PollOnceAsync(); await monitor.PollOnceAsync();
+    Require(fixture.Requests.Count == 2 && fixture.Requests[1].Item == scene && fixture.LastResult?.Artifacts.Count == 2,
+      "Opening WE did not produce a full still and movie for the existing source.");
+    running = false; fixture.RewriteSource(scene, "changed scene"); await monitor.PollOnceAsync();
+    fixture.Clock.Advance(25); await monitor.PollOnceAsync();
+    Require(fixture.Requests.Count == 2, "A changed source launched the closed engine.");
+    running = true; await monitor.PollOnceAsync();
+    Require(fixture.Requests.Count == 3 && fixture.Requests.Last().SourceFingerprint != fixture.Requests[1].SourceFingerprint,
+      "Changed Workshop content reused its previous output.");
   }
 
   private static async Task DurabilityAsync(string root)
@@ -421,7 +453,7 @@ internal static class ManagerA9AutoRenderSelfTest
       File.WriteAllText(SteamPath, $"\"AppWorkshop\" {{ \"WorkshopItemsInstalled\" {{ \"{item.WorkshopId}\" {{ \"manifest\" \"{installed}\" }} {extra} }} " +
         $"\"WorkshopItemDetails\" {{ \"{item.WorkshopId}\" {{ \"manifest\" \"{desired}\" {last} }} {extra} }} }}");
     }
-    public WallpaperAutoRenderMonitor Monitor(WallpaperAutoRenderOptions? options = null)
+    public WallpaperAutoRenderMonitor Monitor(WallpaperAutoRenderOptions? options = null, Func<bool>? engineRunning = null)
     {
       var monitor = new WallpaperAutoRenderMonitor(Cache, token =>
       { token.ThrowIfCancellationRequested(); DiscoveryCalls++; return Task.FromResult<IReadOnlyList<WallpaperEngineItem>>(Items.ToArray()); },
@@ -430,7 +462,7 @@ internal static class ManagerA9AutoRenderSelfTest
         Requests.Add(request); MaximumConcurrent = Math.Max(MaximumConcurrent, Interlocked.Increment(ref _active));
         try { return Handler is { } handler ? await handler(request, progress, token).ConfigureAwait(false) : WriteProducts(request); }
         finally { Interlocked.Decrement(ref _active); }
-      }, options, Clock);
+      }, options, Clock, engineRunning: engineRunning);
       _monitors.Add(monitor); return monitor;
     }
     public WallpaperAutoRenderResult WriteProducts(WallpaperAutoRenderRequest request)

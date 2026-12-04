@@ -1,11 +1,58 @@
 using System.Windows;
 using Controls = System.Windows.Controls;
 using Input = System.Windows.Input;
+using System.Windows.Media.Animation;
+using System.Windows.Threading;
 
 namespace CodexDreamSkin.Manager;
 
 public partial class ManagerWindow
 {
+  private readonly Action<string> _writeClipboardText;
+  private DispatcherTimer? _copyNoticeTimer;
+
+  private void OnCopyWallpaperName(object sender, RoutedEventArgs args)
+  {
+    if (!_viewModel.CanCopyActiveWallpaperName) return;
+    try
+    {
+      _writeClipboardText(_viewModel.ActiveWallpaperName);
+      ShowCopyNotice("已复制壁纸名称");
+    }
+    catch (System.Runtime.InteropServices.ExternalException)
+    {
+      ShowCopyNotice("剪贴板暂时不可用，请重试");
+    }
+  }
+
+  private void ShowCopyNotice(string text)
+  {
+    var duration = TimeSpan.FromMilliseconds(1700);
+    if (_copyNoticeTimer is null)
+    {
+      _copyNoticeTimer = new DispatcherTimer { Interval = duration };
+      _copyNoticeTimer.Tick += (_, _) =>
+      {
+        _copyNoticeTimer.Stop();
+        CopyNotice.Visibility = Visibility.Collapsed;
+        CopyNotice.BeginAnimation(OpacityProperty, null);
+      };
+    }
+    _copyNoticeTimer.Stop();
+    CopyNoticeLabel.Text = text;
+    CopyNotice.Visibility = Visibility.Visible;
+    if (SystemParameters.ClientAreaAnimation)
+    {
+      var animation = new DoubleAnimationUsingKeyFrames { Duration = duration };
+      animation.KeyFrames.Add(new LinearDoubleKeyFrame(0, TimeSpan.Zero));
+      animation.KeyFrames.Add(new LinearDoubleKeyFrame(.94, TimeSpan.FromMilliseconds(120)));
+      animation.KeyFrames.Add(new LinearDoubleKeyFrame(.94, TimeSpan.FromMilliseconds(1300)));
+      animation.KeyFrames.Add(new LinearDoubleKeyFrame(0, duration));
+      CopyNotice.BeginAnimation(OpacityProperty, animation);
+    }
+    _copyNoticeTimer.Start();
+  }
+
   private void InitializeLibraryFilters()
   {
     KindFilterSelector.ItemsSource = new[] { new UiChoice<LibraryKindFilter>(LibraryKindFilter.All, "全部类型"),
@@ -37,7 +84,7 @@ public partial class ManagerWindow
   private void OnBatchAddGroup(object sender, RoutedEventArgs args)
   {
     var menu = PrepareContextMenu(new Controls.ContextMenu());
-    foreach (var group in _viewModel.Groups.Where(group => group.IsCustom))
+    foreach (var group in _viewModel.Groups.Where(group => group.CanEditMembers))
       AddMenuItem(menu, group.Name, () => _viewModel.AddBatchToGroupAsync(group));
     if (menu.Items.Count == 0) menu.Items.Add(new Controls.MenuItem { Header = "请先新建分组", IsEnabled = false });
     menu.PlacementTarget = BatchAddGroupButton; menu.IsOpen = true;

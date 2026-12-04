@@ -3,6 +3,7 @@ using System.Text.Json;
 namespace CodexDreamSkin.Manager;
 
 internal enum WallpaperFitMode { Fill = 0, Fit = 1, Stretch = 2, Center = 3, Tile = 4 }
+internal enum WallpaperMediaMode { Auto, Still, Motion }
 internal enum WallpaperDisplayMode
 {
   Original = 0, DarkWallpaperPriority = 1, LightWallpaperPriority = 2,
@@ -30,6 +31,7 @@ internal sealed record WallpaperPresentation(int RevealPercent, WallpaperFitMode
   public int Saturation { get; init; }
   public int Hue { get; init; }
   public double Gamma { get; init; } = 1;
+  public WallpaperMediaMode MediaMode { get; init; } = WallpaperMediaMode.Auto;
   public double PlaybackSpeed { get; init; } = 1;
   public bool IsMuted { get; init; } = true;
   public bool PauseWhenFullscreen { get; init; }
@@ -40,6 +42,7 @@ internal sealed record WallpaperPresentation(int RevealPercent, WallpaperFitMode
   {
     if (RevealPercent is < 0 or > 100) throw new ArgumentOutOfRangeException(nameof(RevealPercent));
     if (!Enum.IsDefined(Fit)) throw new ArgumentOutOfRangeException(nameof(Fit));
+    if (!Enum.IsDefined(MediaMode)) throw new ArgumentOutOfRangeException(nameof(MediaMode));
     if (!Enum.IsDefined(DisplayMode)) throw new ArgumentOutOfRangeException(nameof(DisplayMode));
     Range(ZoomPercent, 25, 300, nameof(ZoomPercent));
     Range(OffsetXPercent, -100, 100, nameof(OffsetXPercent));

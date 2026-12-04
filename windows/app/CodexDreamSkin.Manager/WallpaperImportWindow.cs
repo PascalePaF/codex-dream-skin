@@ -19,9 +19,9 @@ internal sealed class WallpaperImportCard(WallpaperEngineItem item) : INotifyPro
   private bool loading = true;
   public WallpaperEngineItem Item { get; } = item;
   public string Name => Item.Name;
-  public string MediaLabel => Item.Kind == WallpaperKind.Scene ? "场景壁纸" : Item.Kind == WallpaperKind.Video ? "视频壁纸" : "静态壁纸";
+  public string MediaLabel => Item.ProjectType is { } type ? WorkshopProjectedCover.Label(type) : Item.Kind == WallpaperKind.Scene ? "场景壁纸" : Item.Kind == WallpaperKind.Video ? "视频壁纸" : "静态壁纸";
   public string Detail => HasCompletePreview ? MediaLabel + " · 完整预览" : previewKind == WallpaperImportPreviewKind.WorkshopCover
-    ? Item.Kind == WallpaperKind.Scene ? "工坊封面 · 完整预览待生成" : "工坊封面"
+    ? Item.Kind == WallpaperKind.Scene ? "工坊封面 · 完整预览待生成" : MediaLabel + " · 工坊封面"
     : previewKind == WallpaperImportPreviewKind.VideoThumbnail ? "视频缩略预览" : MediaLabel + " · 暂无预览";
   public string PreviewLabel => previewKind switch
   {
@@ -116,7 +116,7 @@ internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
         var bitmap = await loadPreview(item, cancellation);
         return new WallpaperImportPreviewResult(bitmap, bitmap is null ? WallpaperImportPreviewKind.Unavailable :
           item.Kind == WallpaperKind.Video ? WallpaperImportPreviewKind.VideoThumbnail :
-          item.Kind == WallpaperKind.Image ? WallpaperImportPreviewKind.OriginalImage : WallpaperImportPreviewKind.WorkshopCover);
+          item.Kind == WallpaperKind.Image && !WorkshopProjectedCover.IsProject(item) ? WallpaperImportPreviewKind.OriginalImage : WallpaperImportPreviewKind.WorkshopCover);
       };
     previewRefreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
     previewRefreshTimer.Tick += (_, _) => { if (IsVisible) _ = RefreshCompletedPreviewsAsync(); };
@@ -299,7 +299,8 @@ internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
   {
     if (closed || !cards.Contains(card)) return;
     active = card; largePreview.Source = card.Thumbnail;
-    previewName.Text = card.Name; previewKind.Text = card.MediaLabel + " · " + card.Item.SizeLabel; previewHint.Text = card.PreviewLabel;
+    previewName.Text = card.Name; previewKind.Text = card.Item.ProjectType is null ? card.MediaLabel + " · " + card.Item.SizeLabel : card.MediaLabel;
+    previewHint.Text = card.PreviewLabel;
     previewEmpty.Text = card.Placeholder; previewEmpty.Visibility = card.PlaceholderVisibility;
   }
   internal void RefreshFilter()

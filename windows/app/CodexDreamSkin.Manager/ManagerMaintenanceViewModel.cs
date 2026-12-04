@@ -58,6 +58,7 @@ internal sealed partial class ManagerViewModel
     var settings = CloneSettings();
     var items = await _loadLibrary(settings.LibraryPath, "", token);
     return settings.LocalWallpaperPaths.Concat(settings.WallpaperEngineImports.Select(reference => reference.RenderedImagePath ?? ""))
+      .Concat(settings.WallpaperEngineImports.Select(reference => reference.RenderedVideoPath ?? ""))
       .Concat(items.Select(item => item.Path)).Concat(Wallpapers.Select(card => card.Item.Path))
       .Append(SelectedWallpaper?.Item.Path ?? "").Where(path => !string.IsNullOrWhiteSpace(path)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
   }

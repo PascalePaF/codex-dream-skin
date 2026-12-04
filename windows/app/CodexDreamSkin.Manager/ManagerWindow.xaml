@@ -23,12 +23,14 @@
       <ColumnDefinition x:Name="PreviewColumn" Width="330" MinWidth="285" />
       <ColumnDefinition x:Name="AdvancedGutterColumn" Width="0" />
       <ColumnDefinition x:Name="AdvancedColumn" Width="0" />
+      <ColumnDefinition x:Name="PlaylistGutterColumn" Width="0" />
+      <ColumnDefinition x:Name="PlaylistColumn" Width="0" />
     </Grid.ColumnDefinitions>
 
-    <Border x:Name="TitleBarFrame" Grid.ColumnSpan="7" Background="{DynamicResource CaptionBrush}">
+    <Border x:Name="TitleBarFrame" Grid.ColumnSpan="9" Background="{DynamicResource CaptionBrush}">
       <ContentControl x:Name="TitleBarHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
     </Border>
-    <Border Grid.ColumnSpan="7" Height="1" Background="{DynamicResource LineBrush}" VerticalAlignment="Bottom" IsHitTestVisible="False" />
+    <Border Grid.ColumnSpan="9" Height="1" Background="{DynamicResource LineBrush}" VerticalAlignment="Bottom" IsHitTestVisible="False" />
 
     <Border x:Name="SidebarPage" Grid.Row="1" Grid.Column="0" Grid.RowSpan="2" Background="{DynamicResource SurfaceBrush}"
             BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,1,0">
@@ -119,7 +121,7 @@
                   <DataTrigger Binding="{Binding WallpaperHasError}" Value="True"><Setter Property="Fill" Value="{DynamicResource StatusErrorDotBrush}" /></DataTrigger>
                 </Style.Triggers></Style></Ellipse.Style>
               </Ellipse>
-              <TextBlock Grid.Column="1" Text="{Binding WallpaperStatus}" FontSize="12" TextWrapping="Wrap">
+              <TextBlock x:Name="WallpaperStatusLabel" Grid.Column="1" Text="{Binding WallpaperStatus}" FontSize="12" TextWrapping="Wrap">
                 <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}"><Setter Property="Foreground" Value="{DynamicResource StatusInactiveTextBrush}" /><Style.Triggers>
                   <DataTrigger Binding="{Binding WallpaperRunning}" Value="True"><Setter Property="Foreground" Value="{DynamicResource StatusSuccessTextBrush}" /></DataTrigger>
                   <DataTrigger Binding="{Binding IsPaused}" Value="True"><Setter Property="Foreground" Value="{DynamicResource StatusPausedTextBrush}" /></DataTrigger>
@@ -128,7 +130,17 @@
                 </Style.Triggers></Style></TextBlock.Style>
               </TextBlock></Grid>
             </Border>
-            <TextBlock Text="{Binding ActiveWallpaperName}" FontSize="12" TextTrimming="CharacterEllipsis" Margin="10,8,0,0" ToolTip="{Binding ActiveWallpaperName}" />
+            <Border x:Name="WallpaperNameCard" Margin="0,7,0,0" CornerRadius="5" Background="{Binding Background, ElementName=WallpaperStatusCard}">
+              <Button x:Name="CopyWallpaperNameButton" Click="OnCopyWallpaperName" IsEnabled="{Binding CanCopyActiveWallpaperName}"
+                      Style="{StaticResource StatusNameAction}" HorizontalContentAlignment="Stretch" Padding="9,7"
+                      ToolTip="{Binding ActiveWallpaperName}" AutomationProperties.Name="{Binding ActiveWallpaperName, StringFormat=复制壁纸名称 {0}}">
+                <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="18" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                  <Ellipse x:Name="WallpaperNameDot" Width="8" Height="8" HorizontalAlignment="Left" Fill="{Binding Fill, ElementName=WallpaperStatusDot}" />
+                  <TextBlock Grid.Column="1" Text="{Binding ActiveWallpaperName}" FontSize="12" TextTrimming="CharacterEllipsis"
+                             Foreground="{Binding Foreground, ElementName=WallpaperStatusLabel}" />
+                </Grid>
+              </Button>
+            </Border>
           </StackPanel>
         </Border>
       </Grid>
@@ -142,34 +154,39 @@
           DragEnter="OnLibraryDragOver" DragOver="OnLibraryDragOver" DragLeave="OnLibraryDragLeave" Drop="OnLibraryDrop">
       <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
       <Grid x:Name="LibraryToolbar" Margin="0,0,0,20">
-        <Grid.RowDefinitions><RowDefinition Height="42" /><RowDefinition Height="45" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="42" /><RowDefinition Height="52" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
         <Grid>
           <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
           <Button x:Name="ImportButton" Content="添加本地壁纸" Style="{StaticResource LocalImportButton}" Margin="0,0,5,0" Click="OnAddLocalFiles" IsEnabled="{Binding CanEditLibrary}" />
           <Button x:Name="WallpaperEngineButton" Grid.Column="1" Content="Wallpaper Engine" Style="{StaticResource WorkshopImportButton}" Margin="5,0,0,0" Click="OnImportWallpaperEngine" />
         </Grid>
         <Grid Grid.Row="1" Margin="0,10,0,0">
-          <TextBox x:Name="SearchBox" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" Padding="34,6,36,6" ToolTip="搜索壁纸 (Ctrl+F)" AutomationProperties.Name="搜索壁纸" />
-          <Grid Width="14" Height="14" Margin="12,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False">
-            <Ellipse Width="9" Height="9" Stroke="{DynamicResource MutedBrush}" StrokeThickness="1.3" HorizontalAlignment="Left" VerticalAlignment="Top" />
-            <Path Data="M 8 8 L 13 13" Stroke="{DynamicResource MutedBrush}" StrokeThickness="1.3" />
+          <TextBox x:Name="SearchBox" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource LibrarySearchField}"
+                   Padding="40,6,36,6" ToolTip="搜索壁纸 (Ctrl+F)" AutomationProperties.Name="搜索壁纸" />
+          <Grid Width="16" Height="16" Margin="14,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False">
+            <Ellipse Width="10" Height="10" Stroke="{DynamicResource MutedBrush}" StrokeThickness="1.5" HorizontalAlignment="Left" VerticalAlignment="Top" />
+            <Path Data="M 9 9 L 14 14" Stroke="{DynamicResource MutedBrush}" StrokeThickness="1.5" StrokeEndLineCap="Round" />
           </Grid>
-          <TextBlock Text="搜索壁纸" Foreground="{DynamicResource MutedBrush}" Margin="35,0,0,0" IsHitTestVisible="False">
+          <TextBlock x:Name="SearchHint" Text="搜索壁纸" Foreground="{DynamicResource MutedBrush}" Margin="41,0,68,0" TextTrimming="CharacterEllipsis" IsHitTestVisible="False">
             <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
               <Setter Property="Visibility" Value="Collapsed" />
               <Style.Triggers><DataTrigger Binding="{Binding SearchText}" Value=""><Setter Property="Visibility" Value="Visible" /></DataTrigger></Style.Triggers>
             </Style></TextBlock.Style>
           </TextBlock>
+          <Border Margin="0,0,12,0" Padding="6,2" CornerRadius="4" BorderThickness="1" HorizontalAlignment="Right" VerticalAlignment="Center"
+                  BorderBrush="{DynamicResource LineBrush}" Visibility="{Binding Visibility, ElementName=SearchHint}" IsHitTestVisible="False">
+            <TextBlock Text="Ctrl F" FontSize="11" Foreground="{DynamicResource MutedBrush}" />
+          </Border>
           <Button x:Name="ClearSearchButton" Content="×" Width="30" Padding="0" HorizontalAlignment="Right" Margin="0,3,4,3"
                   FontSize="18" Style="{StaticResource QuietButton}" ToolTip="清空搜索" AutomationProperties.Name="清空搜索" Click="OnClearSearch" Visibility="Collapsed" />
         </Grid>
-        <WrapPanel Grid.Row="2" Margin="0,10,0,0">
-          <ComboBox x:Name="KindFilterSelector" Width="112" Margin="0,0,8,6" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedValue="{Binding KindFilter}" AutomationProperties.Name="壁纸类型" />
-          <ComboBox x:Name="OriginFilterSelector" Width="130" Margin="0,0,8,6" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedValue="{Binding OriginFilter}" AutomationProperties.Name="壁纸来源" />
-          <ComboBox x:Name="LibrarySortSelector" Width="114" Margin="0,0,8,6" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedValue="{Binding SortOrder}" AutomationProperties.Name="壁纸排序" />
-          <CheckBox Content="仅收藏" IsChecked="{Binding FavoritesOnly}" VerticalAlignment="Center" Margin="0,0,12,6" />
-          <CheckBox x:Name="BatchModeCheckBox" Content="批量" IsChecked="{Binding IsBatchMode}" VerticalAlignment="Center" Margin="0,0,0,6" />
-        </WrapPanel>
+        <local:LibraryFilterBar x:Name="FilterBar" Grid.Row="2" Margin="0,8,0,0">
+          <ComboBox x:Name="KindFilterSelector" MaxWidth="98" Style="{StaticResource LibraryFilterSelector}" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedValue="{Binding KindFilter}" AutomationProperties.Name="壁纸类型" />
+          <ComboBox x:Name="OriginFilterSelector" MaxWidth="145" Style="{StaticResource LibraryFilterSelector}" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedValue="{Binding OriginFilter}" AutomationProperties.Name="壁纸来源" />
+          <ComboBox x:Name="LibrarySortSelector" MaxWidth="98" Style="{StaticResource LibraryFilterSelector}" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedValue="{Binding SortOrder}" AutomationProperties.Name="壁纸排序" />
+          <CheckBox x:Name="OnlyFavoritesCheckBox" Content="仅收藏" Tag="&#xE734;" IsChecked="{Binding FavoritesOnly}" Style="{StaticResource LibraryFilterChip}" Margin="0,0,6,4" />
+          <CheckBox x:Name="BatchModeCheckBox" Content="批量" Tag="&#xE762;" IsChecked="{Binding IsBatchMode}" Style="{StaticResource LibraryFilterChip}" Margin="0,0,0,4" />
+        </local:LibraryFilterBar>
         <WrapPanel x:Name="LibraryBatchToolbar" Grid.Row="3" Margin="0,4,0,4" Visibility="{Binding IsBatchMode, Converter={StaticResource BoolVisibility}}">
           <TextBlock Text="{Binding BatchSelectionLabel}" VerticalAlignment="Center" Margin="0,0,12,6" />
           <Button Content="全选当前结果" Click="OnBatchSelectAll" Margin="0,0,6,6" Padding="8,5" />
@@ -358,10 +375,13 @@
     <Border x:Name="AdvancedDivider" Grid.Row="1" Grid.Column="5" Background="{DynamicResource CanvasBrush}" Visibility="Collapsed" />
     <Border x:Name="AdvancedPage" Grid.Row="1" Grid.Column="6" Grid.RowSpan="2" Background="{DynamicResource SurfaceBrush}" Visibility="Collapsed"
             BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0">
-      <local:AdvancedWallpaperPanel x:Name="AdvancedPanel" ResetRequested="OnResetAdvanced" ValidationFailed="OnAdvancedValidationFailed"
+      <local:AdvancedWallpaperPanel x:Name="AdvancedPanel" PlaylistRequested="OnPlaylistRequested" ResetRequested="OnResetAdvanced" ValidationFailed="OnAdvancedValidationFailed"
           UndoRequested="OnUndoSettings" RedoRequested="OnRedoSettings"
           SettingsEditStarted="OnSettingsEditStarted" SettingsEditCompleted="OnSettingsEditCompleted" />
     </Border>
+
+    <local:WallpaperPlaylistPanel x:Name="PlaylistPanel" Grid.Row="1" Grid.Column="8" Grid.RowSpan="2" Visibility="Collapsed"
+                              CloseRequested="OnClosePlaylist" />
 
     <Border x:Name="SettingsPage" Grid.Row="1" Grid.Column="2" Grid.ColumnSpan="3" Background="{DynamicResource CanvasBrush}"
             Visibility="Collapsed" SizeChanged="OnSettingsPageSizeChanged">
@@ -394,6 +414,8 @@
                 <ComboBox x:Name="GenerationDurationSelector" Grid.Column="1" DisplayMemberPath="Label" SelectedValuePath="Value"
                           SelectedValue="{Binding AutoGenerateVideoSeconds, Mode=TwoWay}" IsEnabled="{Binding AutoGenerateVideo}" AutomationProperties.Name="视频时长" />
               </Grid>
+              <CheckBox x:Name="RecordWebWallpapersCheckBox" Content="录制网页壁纸并保留原封面"
+                        IsChecked="{Binding RecordWebWallpapers, Mode=TwoWay}" IsEnabled="{Binding AutoGenerateVideo}" Margin="0,12,0,0" />
               <TextBlock Text="首次开启会处理已有下载；4K 录制会占用显卡与磁盘。" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,13,0,0" />
               <Border Background="{DynamicResource RaisedBrush}" CornerRadius="7" Padding="14,12" Margin="0,18,0,0">
                 <StackPanel>
@@ -464,6 +486,7 @@
           <TextBlock x:Name="SettingsLibraryHeading" Text="壁纸库" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
           <Border Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="20">
             <StackPanel>
+              <CheckBox Content="下载后自动加入 Wallpaper Engine 分组" IsChecked="{Binding AutoGroupWallpaperEngine, Mode=TwoWay}" Margin="0,0,0,15" />
               <TextBlock Text="{Binding LibraryPath}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,15" />
               <WrapPanel><Button Content="更换目录" Click="OnChooseLibrary" IsEnabled="{Binding CanEditLibrary}" Margin="0,0,10,0" /><Button Content="打开目录" Click="OnOpenLibrary" /></WrapPanel>
               <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,20,0,0" Padding="0,18,0,0">
@@ -480,6 +503,8 @@
               <Grid Margin="0,22,0,0"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="170" /></Grid.ColumnDefinitions>
                 <TextBlock Text="关闭主窗口时" /><ComboBox x:Name="CloseBehaviorSelector" Grid.Column="1" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedValue="{Binding CloseToTray, Mode=TwoWay}" />
               </Grid>
+              <CheckBox x:Name="SaveParametersCheck" Content="应用后保存每张壁纸的参数"
+                        IsChecked="{Binding SaveParametersOnApply, Mode=TwoWay}" Margin="0,16,0,0" />
               <local:DraftNumberSlider x:Name="UndoHistoryLimitEditor" Label="历史记录上限" Minimum="1" Maximum="100"
                   Step="1" DecimalPlaces="0" Suffix=" 步" Value="{Binding UndoHistoryLimit, Mode=TwoWay}"
                   Margin="0,24,0,0" MaxWidth="340" HorizontalAlignment="Stretch" ValidationFailed="OnAdvancedValidationFailed" />
@@ -519,6 +544,11 @@
         </TextBlock>
         <Button Grid.Column="1" Content="×" Style="{StaticResource QuietButton}" Padding="3" Click="OnDismissMessage" />
       </Grid>
+    </Border>
+    <Border x:Name="CopyNotice" Grid.RowSpan="3" Grid.ColumnSpan="{Binding ColumnDefinitions.Count, ElementName=RootGrid}"
+            Panel.ZIndex="20" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"
+            IsHitTestVisible="False" CornerRadius="12" Padding="20,11" Background="{DynamicResource RaisedBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
+      <TextBlock x:Name="CopyNoticeLabel" FontSize="13" AutomationProperties.LiveSetting="Polite" />
     </Border>
   </Grid>
 </Window>

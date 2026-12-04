@@ -15,9 +15,12 @@ internal static class BrandResources
   private static readonly Lazy<byte[]?> IconBytes = new(() => ReadAsset(IconResource, 2 * 1024 * 1024));
   private static readonly Lazy<ImageSource> LogoImage = new(() => Decode(LogoBytes.Value) ?? FallbackLogo());
   private static readonly Lazy<ImageSource> IconImage = new(() => Decode(IconBytes.Value) ?? Logo);
+  private static readonly Lazy<ImageSource> LightCaption = new(() => CreateCaptionLogo(isLight: true));
+  private static readonly Lazy<ImageSource> DarkCaption = new(() => CreateCaptionLogo(isLight: false));
 
   public static ImageSource Logo => LogoImage.Value;
   public static ImageSource WindowIcon => IconImage.Value;
+  public static ImageSource CaptionLogo(bool isLight) => (isLight ? LightCaption : DarkCaption).Value;
   public static string Title(string? subtitle = null) => string.IsNullOrWhiteSpace(subtitle)
     ? Name : Name + " · " + subtitle.Trim();
 
@@ -63,6 +66,26 @@ internal static class BrandResources
       throw new InvalidDataException("Embedded brand image dimensions are invalid.");
     frame.Freeze();
     return frame;
+  }
+
+  // Use the same graphite artwork in both palettes. Map the source ink and
+  // paper to the two endpoints, retaining the antialiased edges at title size.
+  private static ImageSource CreateCaptionLogo(bool isLight)
+  {
+    if (Logo is not BitmapSource source) return Logo;
+    var scale = Math.Min(1, 156d / Math.Max(source.PixelWidth, source.PixelHeight));
+    var scaled = new TransformedBitmap(source, new ScaleTransform(scale, scale));
+    var gray = new FormatConvertedBitmap(scaled, PixelFormats.Gray8, null, 0);
+    var pixels = new byte[gray.PixelWidth * gray.PixelHeight];
+    gray.CopyPixels(pixels, gray.PixelWidth, 0);
+    for (var i = 0; i < pixels.Length; i++)
+    {
+      var value = Math.Clamp((pixels[i] - 40) * 255 / (250 - 40), 0, 255);
+      pixels[i] = (byte)(isLight ? value : 255 - value);
+    }
+    var result = BitmapSource.Create(gray.PixelWidth, gray.PixelHeight, 96, 96, PixelFormats.Gray8, null, pixels, gray.PixelWidth);
+    result.Freeze();
+    return result;
   }
 
   // Only used to keep a packaging/startup error readable if an asset is absent.

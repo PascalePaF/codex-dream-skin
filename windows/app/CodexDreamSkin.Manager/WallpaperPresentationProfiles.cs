@@ -126,12 +126,11 @@ internal sealed class WallpaperPresentationProfiles
     var value = WallpaperPresentationStorage.Read(element); value.Validate();
     using var canonical = JsonDocument.Parse(WallpaperPresentationStorage.Serialize(value));
     var expected = Properties(canonical.RootElement);
-    // A11 records predate displayMode. Only that known extension may be
-    // absent and then means Original; every original field remains mandatory.
-    // Present but invalid new fields are rejected rather than defaulted.
-    var missingDisplayMode = !fields.ContainsKey("displayMode");
-    if (fields.Count != expected.Count - (missingDisplayMode ? 1 : 0) ||
-        expected.Where(pair => pair.Key != "displayMode" || !missingDisplayMode)
+    // Profiles from before A12 and A14 lack these optional enum fields. All
+    // original fields and every present enum must still match a canonical value.
+    var optionalMissing = new[] { "displayMode", "mediaMode" }.Where(key => !fields.ContainsKey(key)).ToHashSet();
+    if (fields.Count != expected.Count - optionalMissing.Count ||
+        expected.Where(pair => !optionalMissing.Contains(pair.Key))
           .Any(pair => !fields.TryGetValue(pair.Key, out var actual) || !SameScalar(actual, pair.Value)))
       throw new InvalidDataException("壁纸参数记录损坏，已保留原文件。");
     return value;

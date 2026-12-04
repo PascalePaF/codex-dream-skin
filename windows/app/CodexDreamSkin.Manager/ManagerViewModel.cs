@@ -26,6 +26,7 @@ internal readonly record struct WallpaperThumbnailSource(string Path, long Lengt
 {
   public static WallpaperThumbnailSource Read(WallpaperItem item)
   {
+    if (WorkshopProjectedCover.IsProject(item) && item.ProjectCoverPath is null) return new(item.Path, -1, default);
     var path = WallpaperEngineReferenceCatalog.GetPreviewPath(item);
     try
     {
@@ -61,7 +62,12 @@ internal sealed class WallpaperCard : ObservableState
   { _item = item; ThumbnailSource = source; }
   public WallpaperItem Item => _item;
   public string Name => Item.Name;
-  public string Detail => Item.WallpaperEngineReference is { RenderedWidth: > 0, RenderedHeight: > 0 } reference
+  public string Detail => Item.ProjectType is { } type ? "Wallpaper Engine · " + WorkshopProjectedCover.Label(type) + " · " +
+    (type == WorkshopProjectType.Web && Item.WallpaperEngineReference?.RenderedVideoPath is not null ? "已录制视频" :
+      Item.ProjectCoverPath is null ? "暂无封面" : "工坊封面")
+    : Item.WallpaperEngineReference?.RenderedVideoPath is not null && Item.Kind == WallpaperKind.Scene
+    ? $"Wallpaper Engine · 静态图与动态视频 · {Item.WallpaperEngineReference.RenderedWidth} × {Item.WallpaperEngineReference.RenderedHeight}"
+    : Item.WallpaperEngineReference is { RenderedWidth: > 0, RenderedHeight: > 0 } reference
     ? $"Wallpaper Engine · 场景静态图 · {reference.RenderedWidth} × {reference.RenderedHeight}"
     : Item.Kind == WallpaperKind.Scene ? "Wallpaper Engine · 封面 · 完整预览待生成"
     : $"{Item.SourceLabel} · {Item.SizeLabel}";
@@ -80,15 +86,18 @@ internal sealed class WallpaperCard : ObservableState
     if (!string.Equals(before.Path, item.Path, StringComparison.OrdinalIgnoreCase) || before.Name != item.Name ||
         before.Extension != item.Extension || before.Kind != item.Kind || before.Source != item.Source ||
         before.Length != item.Length || before.LastWriteTime != item.LastWriteTime ||
+        before.ProjectType != item.ProjectType || before.ProjectCoverPath != item.ProjectCoverPath ||
         oldReference?.WorkshopId != newReference?.WorkshopId || oldReference?.WorkshopRoot != newReference?.WorkshopRoot ||
         oldReference?.RelativePath != newReference?.RelativePath || oldReference?.Name != newReference?.Name ||
         oldReference?.RenderedImagePath != newReference?.RenderedImagePath ||
-        oldReference?.RenderedImageSha256 != newReference?.RenderedImageSha256)
+        oldReference?.RenderedImageSha256 != newReference?.RenderedImageSha256 || oldReference?.RenderedVideoPath != newReference?.RenderedVideoPath ||
+        oldReference?.RenderedVideoSha256 != newReference?.RenderedVideoSha256)
     {
       _item = item; Changed(nameof(Item));
       if (before.Name != item.Name) Changed(nameof(Name));
-      if (before.SourceLabel != item.SourceLabel || before.SizeLabel != item.SizeLabel ||
+      if (before.SourceLabel != item.SourceLabel || before.SizeLabel != item.SizeLabel || before.ProjectCoverPath != item.ProjectCoverPath ||
           oldReference?.RenderedImageSha256 != newReference?.RenderedImageSha256 ||
+          oldReference?.RenderedVideoSha256 != newReference?.RenderedVideoSha256 ||
           oldReference?.RenderedWidth != newReference?.RenderedWidth || oldReference?.RenderedHeight != newReference?.RenderedHeight)
         Changed(nameof(Detail));
     }
@@ -96,13 +105,14 @@ internal sealed class WallpaperCard : ObservableState
     {
       ThumbnailSource = source; ThumbnailRevision++; Thumbnail = null;
     }
-    return mediaChanged;
+    return mediaChanged || before.WallpaperEngineReference?.RenderedVideoSha256 != item.WallpaperEngineReference?.RenderedVideoSha256;
   }
 }
 
 internal sealed record LibraryGroup(string Id, string Name)
 {
-  public bool IsCustom => Id is not (WallpaperLibraryState.AllGroupId or WallpaperLibraryState.UngroupedGroupId);
+  public bool IsCustom => !WallpaperLibraryState.IsBuiltInGroup(Id);
+  public bool CanEditMembers => IsCustom || Id == WallpaperLibraryState.FavoritesGroupId;
 }
 
 internal sealed record FitChoice(WallpaperFitMode Value, string Label);
@@ -119,7 +129,6 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   private string? _presentationKey;
   private Exception? _presentationLoadError;
   private long _presentationRevision, _savedPresentationRevision;
-  private CancellationTokenSource? _presentationSaveDelay;
   private readonly Func<string, string?, CancellationToken, Task<IReadOnlyList<WallpaperItem>>> _loadLibrary;
   private readonly Dictionary<WallpaperCard, (long Revision, Task Task)> _thumbnailLoads = new();
   private readonly object _thumbnailLoadGate = new();
@@ -169,7 +178,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   private string? _shownHostError;
   private string _clientStatus = "";
   private string _wallpaperStatus = "";
-  private string _activeWallpaperName = "";
+  private string? _activeWallpaperName;
 
   public ManagerViewModel(DreamSkinService service, SettingsStore store, bool enableStartupIntegration = true,
     WallpaperFileRemoval? fileRemoval = null,
@@ -179,6 +188,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     _service = service; _store = store; _enableStartupIntegration = enableStartupIntegration;
     _enableAutoRender = enableAutoRender; _enableImportQueue = enableImportQueue; _uiContext = SynchronizationContext.Current;
     _loadLibrary = loadLibrary ?? new WallpaperCatalog().LoadAsync;
+    _loadPlaylistLibrary = loadLibrary ?? new WallpaperCatalog().LoadForPlaylistAsync;
     _thumbnailCache = thumbnailCache ?? new WallpaperThumbnailCache();
     _fileRemoval = fileRemoval ?? new WallpaperFileRemoval(Path.Combine(service.NativeDataRoot, "file-removal-journal"));
     _settings = store.Load();
@@ -214,7 +224,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     set
     {
       if (value is null || _selectedGroup?.Id == value.Id) return;
-      _selectedGroup = value; Changed(); IsSettingsPage = false;
+      _selectedGroup = value; PlaylistGroupChanged(); Changed(); IsSettingsPage = false;
       Changed(nameof(BatchCanRemoveFromGroup));
       _ = ReloadLibraryAsync();
     }
@@ -362,7 +372,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     CurrentSettingsHistory?.Set(next);
     _draft = next;
     if (notifyAll) NotifyPresentationProperties(); else Changed(property);
-    DraftChanged(); RememberDraft(); NotifySettingsHistory(); SchedulePresentationSave();
+    DraftChanged(); NotifySettingsHistory();
   }
   public void ResetAdvancedSettings()
   {
@@ -394,7 +404,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   public void BeginSettingsEdit()
   {
     if (_disposed) return;
-    CancelPresentationSave(); CurrentSettingsHistory?.BeginEdit(); NotifySettingsHistory();
+    CurrentSettingsHistory?.BeginEdit(); NotifySettingsHistory();
   }
   public void EndSettingsEdit()
   {
@@ -412,54 +422,41 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     FinishSettingsEdit();
     if (!(redo ? history.Redo() : history.Undo())) return;
     _draft = history.Current; NotifyPresentationProperties(); DraftChanged();
-    RememberDraft(); NotifySettingsHistory(); SchedulePresentationSave();
+    NotifySettingsHistory();
   }
   private void NotifySettingsHistory() { Changed(nameof(CanUndo)); Changed(nameof(CanRedo)); }
-  private void RememberDraft()
+  public bool SaveParametersOnApply
   {
-    if (_presentationKey is not { } key) return;
+    get => _settings.SaveParametersOnApply;
+    set
+    {
+      if (value != _settings.SaveParametersOnApply && !_disposed)
+        ChangeSettings(settings => settings.SaveParametersOnApply = value, nameof(SaveParametersOnApply));
+    }
+  }
+  private void SaveAppliedPresentation(WallpaperItem item, WallpaperPresentation presentation)
+  {
+    if (!SaveParametersOnApply || _disposed) return;
+    var key = WallpaperLibraryState.KeyFor(item);
     lock (_presentationGate)
     {
-      if (_presentations.TryGetValue(key, out var previous) && previous == _draft) return;
-      _presentations[key] = _draft; _presentationRevision++;
-    }
-  }
-  private void CancelPresentationSave()
-  {
-    try { _presentationSaveDelay?.Cancel(); } catch (ObjectDisposedException) { }
-    _presentationSaveDelay?.Dispose(); _presentationSaveDelay = null;
-  }
-  private void SchedulePresentationSave()
-  {
-    CancelPresentationSave();
-    if (_disposed || _presentationKey is null || CurrentSettingsHistory?.IsEditing == true) return;
-    var delay = _presentationSaveDelay = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-    _ = SavePresentationAfterDelayAsync(delay.Token);
-  }
-  private async Task SavePresentationAfterDelayAsync(CancellationToken token)
-  {
-    try { await Task.Delay(500, token).ConfigureAwait(false); token.ThrowIfCancellationRequested(); PersistPresentationProfiles(); }
-    catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-    catch (Exception error)
-    {
-      void Report()
+      if (!_presentations.TryGetValue(key, out var saved) || saved != presentation)
       {
-        lock (_presentationGate)
-          if (_disposed || _presentationRevision == _savedPresentationRevision) return;
-        ReportError(error);
+        _presentations[key] = presentation;
+        _presentationRevision++;
       }
-      if (_uiContext is null) Report(); else _uiContext.Post(_ => Report(), null);
     }
+    if (FlushPresentationProfiles() is { } error)
+      SetMessage("壁纸已应用，但参数未保存。当前会话仍保留这些设置。\n" + error.Message, true);
   }
   private Exception? FlushPresentationProfiles()
   {
-    CancelPresentationSave();
     try { PersistPresentationProfiles(); return null; } catch (Exception error) { return error; }
   }
   private void PersistPresentationProfiles()
   {
-    // Serialize flushes with the background debounce. Snapshot under a separate
-    // short lock so dragging never waits for a complete disk write.
+    // The store contains successful Apply snapshots. Unapplied edits live in
+    // the per-wallpaper histories and never enter a retry or shutdown flush.
     lock (_presentationStorageGate)
     {
       Dictionary<string, WallpaperPresentation> snapshot; long revision;
@@ -474,7 +471,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   }
   private void NotifyPresentationProperties()
   {
-    foreach (var name in new[] { nameof(RevealPercent), nameof(FitMode), nameof(DisplayMode), nameof(DisplayExplanation), nameof(RevealWarning), nameof(ZoomPercent),
+    foreach (var name in new[] { nameof(RevealPercent), nameof(FitMode), nameof(DisplayMode), nameof(DisplayExplanation), nameof(RevealWarning), nameof(MediaMode), nameof(MediaModeAvailable), nameof(MediaModeHint), nameof(ZoomPercent),
       nameof(OffsetXPercent), nameof(OffsetYPercent), nameof(Brightness), nameof(Contrast),
       nameof(Exposure), nameof(Temperature), nameof(Tint), nameof(Highlights), nameof(Shadows),
       nameof(Whites), nameof(Blacks), nameof(Vibrance),
@@ -502,7 +499,8 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   public bool CanPause => IsApplying || _hasWallpaper || IsPaused;
   public string ClientStatus { get => _clientStatus; private set => Set(ref _clientStatus, value); }
   public string WallpaperStatus { get => _wallpaperStatus; private set => Set(ref _wallpaperStatus, value); }
-  public string ActiveWallpaperName { get => _activeWallpaperName; private set => Set(ref _activeWallpaperName, value); }
+  public string ActiveWallpaperName => _activeWallpaperName ?? "未设置";
+  public bool CanCopyActiveWallpaperName => _activeWallpaperName is not null;
   public string LibraryCountText => $"{Wallpapers.Count} 个壁纸";
   public bool IsSettingsPage { get => _isSettingsPage; set => Set(ref _isSettingsPage, value); }
   public bool LibraryExpanded { get => _libraryExpanded; set => Set(ref _libraryExpanded, value); }
@@ -594,7 +592,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     GenerationHasError ? "自动生成 · 查看状态" : $"自动生成 · 已完成 {_autoRenderSnapshot.CompletedCount}";
 
   private WallpaperAutoRenderOptions AutoRenderOptions() => new(AutoGenerateEnabled, AutoGenerateVideo, AutoGenerateVideoSeconds,
-    CacheLimitGiB * 1024L * 1024 * 1024, GenerateOnlyOnAcPower, GenerateOnlyWhenIdle, PauseGenerationWhenFullscreen, GenerationIdleSeconds);
+    CacheLimitGiB * 1024L * 1024 * 1024, GenerateOnlyOnAcPower, GenerateOnlyWhenIdle, PauseGenerationWhenFullscreen, GenerationIdleSeconds, AutoGroupWallpaperEngine, RecordWebWallpapers);
   private void ChangeAutoRenderSettings(Action<AppSettings> action, string property)
   {
     ChangeSettings(action, property);
@@ -634,6 +632,8 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   public async Task StopAutoRenderAsync()
   {
     _stoppingGeneration = true; NotifyAutoRenderProperties();
+    StopPlaylist();
+    await _playlistWork;
     var failures = new List<Exception>();
     async Task Stop(Func<Task> action)
     {
@@ -652,8 +652,11 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     if (!_enableAutoRender || _disposed || _stoppingGeneration || _autoRenderMonitor is not null) return;
     _autoRenderMonitor = _service.CreateAutoRenderMonitor(AutoRenderOptions());
     _autoRenderMonitor.StatusChanged += (sender, snapshot) => PostToUi(() => UpdateAutoRenderSnapshot(snapshot));
-    _autoRenderMonitor.ItemCompleted += (item, result) => PostToUi(() => _ = QueueGeneratedSceneSyncAsync(item));
+    _autoRenderMonitor.DownloadsReady += items => PostToUi(() => _ = CatalogDownloadedWallpapersAsync(items));
+    _autoRenderMonitor.ItemCompleted += (item, result) => PostToUi(() => _ = QueueGeneratedSceneSyncAsync(item, result));
+    _service.SceneStillReady += OnSceneStillReady;
     _autoRenderMonitor.Start();
+    _ = RestorePreviousMoviesAsync();
   }
   private void PostToUi(Action action)
   {
@@ -661,10 +664,13 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     if (_uiContext is null) action();
     else _uiContext.Post(_ => { if (!_disposed) action(); }, null);
   }
-  internal Task QueueGeneratedSceneSyncAsync(WallpaperEngineItem item)
+  internal Task QueueGeneratedSceneSyncAsync(WallpaperEngineItem item, WallpaperAutoRenderResult? result = null)
   {
-    if (_disposed || _stoppingGeneration || item.Kind != WallpaperKind.Scene) return Task.CompletedTask;
-    _pendingGeneratedScenes[Path.GetFullPath(item.MediaPath)] = item;
+    if (_disposed || _stoppingGeneration || (item.Kind != WallpaperKind.Scene && result is null)) return Task.CompletedTask;
+    if (result is not null) _pendingWorkshopArtifacts[Path.GetFullPath(item.MediaPath)] = result;
+    // A still-ready event and its later movie completion can share the very
+    // same discovery object. Give each receipt a distinct queue identity.
+    _pendingGeneratedScenes[Path.GetFullPath(item.MediaPath)] = item with { };
     if (_sceneReferenceSync.IsCompleted && DateTime.UtcNow >= _nextSceneReferenceSyncUtc)
       _sceneReferenceSync = SynchronizeGeneratedReferencesAsync();
     return _sceneReferenceSync;
@@ -680,56 +686,97 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     // Yield before invoking completion handlers so the task field is assigned
     // even when the first item was removed and can be discarded synchronously.
     await Task.Yield();
+    var finished = new List<KeyValuePair<string, WallpaperEngineItem>>();
+    void Retry(Exception error)
+    {
+      _sceneReferenceSyncError = "成品已保存，壁纸库预览等待同步：" + error.Message;
+      _nextSceneReferenceSyncUtc = DateTime.UtcNow.AddSeconds(30);
+    }
     foreach (var pending in _pendingGeneratedScenes.ToArray())
     {
       if (_disposed || _stoppingGeneration) return;
-      try
-      {
-        await RememberAutomaticallyGeneratedSceneAsync(pending.Value);
-        if (_pendingGeneratedScenes.TryGetValue(pending.Key, out var current) && ReferenceEquals(current, pending.Value))
-          _pendingGeneratedScenes.Remove(pending.Key);
-      }
+      try { await RememberAutomaticallyGeneratedSceneAsync(pending.Value); finished.Add(pending); }
       catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { return; }
-      catch (Exception error)
-      {
-        _sceneReferenceSyncError = "成品已保存，壁纸库预览等待同步：" + error.Message;
-        _nextSceneReferenceSyncUtc = DateTime.UtcNow.AddSeconds(30);
-      }
+      catch (Exception error) { Retry(error); }
     }
+    // Reconcile the grid once for the entire batch. Keep both the receipts
+    // and the UI-dirty flag if persistence succeeded but a scan was interrupted.
+    if (_workshopGridDirty)
+    {
+      if (!await ReloadLibraryAsync(reportErrors: false))
+      { Retry(new IOException("预览列表稍后刷新。")); NotifyAutoRenderProperties(); return; }
+      _workshopGridDirty = false;
+      if (SelectedWallpaper is { } selected && _updatedWorkshopMedia.Remove(selected.Item.Path))
+      { Changed(nameof(SelectedWallpaper)); Changed(nameof(MediaModeHint)); }
+      _updatedWorkshopMedia.Clear();
+    }
+    foreach (var pending in finished)
+      if (_pendingGeneratedScenes.TryGetValue(pending.Key, out var current) && ReferenceEquals(current, pending.Value))
+      {
+        _pendingGeneratedScenes.Remove(pending.Key);
+        _pendingWorkshopArtifacts.Remove(pending.Key);
+      }
     if (_pendingGeneratedScenes.Count == 0) { _sceneReferenceSyncError = null; _nextSceneReferenceSyncUtc = DateTime.MinValue; }
     NotifyAutoRenderProperties();
   }
   private async Task RememberAutomaticallyGeneratedSceneAsync(WallpaperEngineItem item)
   {
-    if (item.Kind != WallpaperKind.Scene || _disposed) return;
+    if (_disposed) return;
     await WaitForCacheMaintenanceAsync(_lifetime.Token);
     // Check membership again after reading the cache below. This early
     // check also avoids reading large images for an unimported project.
     var key = Path.GetFullPath(item.MediaPath);
-    if (!_settings.WallpaperEngineImports.Any(reference =>
-        WallpaperLibraryState.TryKeyForReference(reference, out var candidate) &&
-        string.Equals(key, candidate, StringComparison.OrdinalIgnoreCase))) return;
-    var scene = await _service.ReadGeneratedImageAsync(item.MediaPath, _lifetime.Token);
+    var before = WorkshopReference(key);
+    _pendingWorkshopArtifacts.TryGetValue(key, out var result);
+    if (before is null)
+    {
+      if (result is not null && !_settings.ExcludedWallpaperKeys.Contains(key, StringComparer.OrdinalIgnoreCase))
+        _unmatchedWorkshopResults[key] = result;
+      return;
+    }
+    var image = result?.Artifacts.FirstOrDefault(artifact => Path.GetExtension(artifact.Path).Equals(".png", StringComparison.OrdinalIgnoreCase));
+    var movie = result?.Artifacts.FirstOrDefault(artifact => WorkshopMediaFiles.IsMovie(artifact.Path));
+    var web = item.ProjectType == WorkshopProjectType.Web;
+    var needsImage = (item.Kind == WallpaperKind.Scene && result is null) || ((item.Kind == WallpaperKind.Scene || web) &&
+      image is not null && (before.RenderedImageSha256 != image.Sha256 || before.RenderedImagePath != image.Path));
+    var scene = !needsImage ? null : web ? await _service.ReadGeneratedWebCoverAsync(image!, _lifetime.Token) :
+      await _service.ReadGeneratedImageAsync(key, _lifetime.Token);
     if (_disposed) return;
-    if (scene is null) throw new IOException("暂时无法读取已生成的图片，将稍后重试。");
-    var current = _settings.WallpaperEngineImports.FirstOrDefault(reference =>
-      WallpaperLibraryState.TryKeyForReference(reference, out var candidate) &&
-      string.Equals(key, candidate, StringComparison.OrdinalIgnoreCase));
+    if (needsImage && scene is null) throw new IOException("暂时无法读取已生成的图片，将稍后重试。");
+    if (movie is not null) WorkshopMediaFiles.CheckLocation(_service.NativeDataRoot, web ? WallpaperKind.Scene : item.Kind, movie);
+    var current = WorkshopReference(key);
     if (current is null) return;
-    var previewChanged = SelectedWallpaper is { } before && string.Equals(before.Item.Path, key, StringComparison.OrdinalIgnoreCase) &&
-      before.Item.WallpaperEngineReference?.RenderedImageSha256 != scene.Sha256;
     // Update only a still-present reference. A concurrent library removal
     // or source recycle must never be undone by background completion.
-    if (current.RenderedImageSha256 != scene.Sha256) SaveSettings(settings =>
+    var needsMerge = false;
+    if (movie is not null && HasLegacyVideoEntry(movie.Path, item.Kind))
+    {
+      var candidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { movie.Path };
+      var matches = await _service.ReadPreviousMoviesAsync(key, AutoGenerateVideoSeconds, candidates, _lifetime.Token);
+      current = WorkshopReference(key);
+      if (current is null) return;
+      needsMerge = matches.Count > 0 && HasLegacyVideoEntry(movie.Path, item.Kind);
+      if (needsMerge) AdoptLegacyVideoProfile(key, movie.Path);
+    }
+    if ((scene is null || (current.RenderedImageSha256 == scene.Sha256 && current.RenderedImagePath == scene.Path)) &&
+        (movie is null || (current.RenderedVideoSha256 == movie.Sha256 && current.RenderedVideoPath == movie.Path)) && !needsMerge) return;
+    SaveSettings(settings =>
     {
       var index = settings.WallpaperEngineImports.FindIndex(reference =>
         WallpaperLibraryState.TryKeyForReference(reference, out var candidate) &&
         string.Equals(key, candidate, StringComparison.OrdinalIgnoreCase));
-      if (index >= 0) settings.WallpaperEngineImports[index] = RenderedSceneFiles.Attach(settings.WallpaperEngineImports[index], scene);
+      if (index < 0) return;
+      var reference = settings.WallpaperEngineImports[index];
+      if (scene is not null) settings.WallpaperEngineImports[index] = reference = RenderedSceneFiles.Attach(reference, scene);
+      if (movie is not null)
+      {
+        reference.RenderedVideoPath = movie.Path;
+        reference.RenderedVideoSha256 = movie.Sha256;
+        if (needsMerge) MergeLegacyVideoEntry(settings, key, movie.Path);
+      }
     });
-    if (!await ReloadLibraryAsync(reportErrors: false)) throw new IOException("成品已保存，预览列表稍后刷新。");
-    if (previewChanged && SelectedWallpaper is { } selected && string.Equals(selected.Item.Path, key, StringComparison.OrdinalIgnoreCase))
-      Changed(nameof(SelectedWallpaper));
+    _workshopGridDirty = true;
+    _updatedWorkshopMedia.Add(key);
   }
   public async Task ImportGeneratedVideoAsync(WallpaperCard card)
   {
@@ -741,16 +788,13 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       var path = await _service.ReadGeneratedVideoPathAsync(card.Item.Path, AutoGenerateVideoSeconds, _lifetime.Token);
       await WaitForCacheMaintenanceAsync(_lifetime.Token);
       if (path is null) { SetMessage("这个场景的视频尚未生成，请在设置中查看后台队列。"); return; }
-      var file = new FileInfo(path);
-      var item = new WallpaperItem(path, card.Item.Name + " · 4K 视频", ".MP4", WallpaperKind.Video, file.Length, file.LastWriteTime);
-      var group = SelectedGroup;
-      SaveSettings(settings =>
-      {
-        WallpaperLibraryState.RestoreToLibrary(settings, item);
-        settings.LocalWallpaperNames[path] = item.Name;
-        if (group?.IsCustom == true) WallpaperLibraryState.AddToGroup(settings, group.Id, item);
-      });
-      ClearSearch(); RefreshGroups(); await ReloadAfterEditAsync("已添加生成的视频。");
+      var movie = new WallpaperAutoRenderArtifact(path, new FileInfo(path).Length, Path.GetFileNameWithoutExtension(path));
+      await QueueGeneratedSceneSyncAsync(ToEngineItem(card.Item), new WallpaperAutoRenderResult(new[] { movie }));
+      if (_pendingGeneratedScenes.ContainsKey(card.Item.Path)) await RetryGeneratedSceneSyncAsync();
+      if (WorkshopReference(card.Item.Path)?.RenderedVideoSha256 != movie.Sha256)
+        throw new IOException("视频已保留，暂时无法关联到这张壁纸。");
+      if (SameItem(SelectedWallpaper?.Item, card.Item)) MediaMode = WallpaperMediaMode.Motion;
+      SetMessage("动态视频已载入这张壁纸。");
     }
     catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
     catch (Exception error) { ReportError(error); }
@@ -779,6 +823,11 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     catch (Exception error) { ReportError(error); }
   }
 
+  private Task<WallpaperItem[]> ReadLibraryReferencesAsync(AppSettings settings, string? search, CancellationToken token) =>
+    Task.Run(() => WallpaperEngineReferenceCatalog.ResolveAndPrune(settings.WallpaperEngineImports, search, out _,
+        _service.WorkshopContentRoots, _service.NativeDataRoot, token)
+      .Concat(WallpaperLibraryState.ResolveLocalReferences(settings, search)).ToArray(), token);
+
   public async Task<bool> ReloadLibraryAsync(bool reportErrors = true)
   {
     if (_disposed) return false;
@@ -794,9 +843,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     {
       var settings = CloneSettings();
       var scanned = _loadLibrary(settings.LibraryPath, query, token);
-      var references = Task.Run(() => WallpaperEngineReferenceCatalog
-        .ResolveAndPrune(settings.WallpaperEngineImports, query, out _)
-        .Concat(WallpaperLibraryState.ResolveLocalReferences(settings, query)).ToArray(), token);
+      var references = ReadLibraryReferencesAsync(settings, query, token);
       await Task.WhenAll(scanned, references);
       token.ThrowIfCancellationRequested();
       var items = await Task.Run(() => LibraryQuery.Apply(WallpaperLibraryState.Filter(settings, scanned.Result.Concat(references.Result), groupId),
@@ -805,6 +852,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       token.ThrowIfCancellationRequested();
       if (_disposed || revision != _libraryRevision) return false;
       ReconcileWallpapers(items);
+      RefreshPlaylistPanelIfNeeded();
       ThumbnailsReady = LoadThumbnailsAsync(Wallpapers.ToArray(), token);
       return true;
     }
@@ -972,10 +1020,16 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   public async Task ApplyAsync()
   {
     if (!CanApply || _disposed) return;
+    StopPlaylist();
     FinishSettingsEdit();
-    var item = SelectedWallpaper!.Item;
-    var presentation = _draft with { };
+    await ApplySnapshotAsync(SelectedWallpaper!.Item, _draft with { }, _lifetime.Token, scheduled: false);
+  }
+
+  private async Task<bool> ApplySnapshotAsync(WallpaperItem item, WallpaperPresentation presentation, CancellationToken token, bool scheduled)
+  {
+    if (_disposed || IsApplying || IsCacheBusy || IsUpdateReserved) return false;
     var revision = _draftRevision;
+    var remember = !scheduled && SaveParametersOnApply;
     IsApplying = true;
     ApplyProgress = 0;
     ApplyState = WallpaperApplyState.Applying;
@@ -983,14 +1037,14 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     ClearMessage();
     try
     {
-      if (FlushPresentationProfiles() is { } saveError) throw saveError;
-      await _service.ApplySelectionAsync(item, presentation, _lifetime.Token,
+      await _service.ApplySelectionAsync(item, presentation, token,
         new InlineProgress<WallpaperApplyProgress>(progress =>
         {
           if (_disposed || ApplyState != WallpaperApplyState.Applying) return;
           ApplyProgress = Math.Max(ApplyProgress, Math.Clamp(progress.Value, 0, 99));
           ApplyStatusText = progress.Message;
         }));
+      if (remember) SaveAppliedPresentation(item, presentation);
       ApplyProgress = 100;
       ApplyState = WallpaperApplyState.Succeeded;
       ApplyStatusText = "应用成功";
@@ -1000,11 +1054,13 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
         catch (OperationCanceledException) { }
         catch (Exception error) { if (!_disposed) SetMessage("壁纸已应用，本地图片记录未保存：" + error.Message, true); }
       }
+      return true;
     }
     catch (OperationCanceledException)
     {
       ApplyState = WallpaperApplyState.Cancelled;
       ApplyStatusText = "已取消应用";
+      return false;
     }
     catch (Exception error)
     {
@@ -1012,6 +1068,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       ApplyStatusText = "应用失败";
       if (!_disposed) SetMessage(_draftRevision == revision
         ? $"应用失败：{error.Message}" : $"上次应用失败：{error.Message} 当前设置已保留。", true);
+      return false;
     }
     finally
     {
@@ -1022,9 +1079,14 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
 
   public Task TogglePauseAsync() => RunOperationAsync(
     () => _service.SetPausedAsync(!IsPaused, _lifetime.Token), IsPaused ? "壁纸已恢复。" : "壁纸已暂停。");
-  public Task RemoveAsync() => RunOperationAsync(() => _service.RemoveWallpaperAsync(_lifetime.Token), "已移除壁纸。", clearApplyFailure: true);
+  public Task RemoveAsync()
+  {
+    StopPlaylist();
+    return RunOperationAsync(() => _service.RemoveWallpaperAsync(_lifetime.Token), "已移除壁纸。", clearApplyFailure: true);
+  }
   public Task RestoreAsync()
   {
+    StopPlaylist();
     var profileFailure = ClearDraft(resetPresentation: true);
     return RunOperationAsync(() => _service.RestoreOriginalAsync(_lifetime.Token), "已恢复原样。", clearApplyFailure: true,
       profileFailure: profileFailure);
@@ -1064,7 +1126,8 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   public void RefreshStatus()
   {
     NotifyMaintenanceAvailability();
-    if (_pendingGeneratedScenes.Count > 0 && _sceneReferenceSync.IsCompleted && DateTime.UtcNow >= _nextSceneReferenceSyncUtc)
+    if (DateTime.UtcNow >= _retryPreviousMoviesUtc) _ = RestorePreviousMoviesAsync();
+    if ((_workshopGridDirty || _pendingGeneratedScenes.Count > 0) && _sceneReferenceSync.IsCompleted && DateTime.UtcNow >= _nextSceneReferenceSyncUtc)
       _ = RetryGeneratedSceneSyncAsync();
     if (_disposed) return;
     var status = _service.GetStatus();
@@ -1076,7 +1139,9 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     WallpaperStatus = WallpaperHasError ? "壁纸异常" : status.Paused ? "壁纸已暂停" :
       WallpaperAutomaticallyPaused ? "自动暂停 · " + status.AutomaticPauseReason :
       status.WatcherRunning ? "壁纸运行中" : "壁纸未应用";
-    ActiveWallpaperName = status.CurrentWallpaperLabel;
+    var hasName = !string.IsNullOrWhiteSpace(status.ActiveTheme) || !string.IsNullOrWhiteSpace(status.MediaPath);
+    if (Set(ref _activeWallpaperName, hasName ? status.CurrentWallpaperLabel : null, nameof(ActiveWallpaperName)))
+      Changed(nameof(CanCopyActiveWallpaperName));
     IsPaused = status.Paused; _hasWallpaper = status.WatcherRunning;
     Changed(nameof(WallpaperRunning));
     ApplyAvailabilityChanged();
@@ -1097,15 +1162,16 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   }
   public async Task<WallpaperRenderedScene?> GetWallpaperEngineFullPreviewAsync(WallpaperEngineItem item, CancellationToken cancellationToken)
   {
-    if (item.Kind != WallpaperKind.Scene) return null;
     using var linked = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, cancellationToken);
+    if (WorkshopOriginalStream.IsLargeVideo(item)) return await _service.ReadWorkshopOriginalFrameAsync(item, linked.Token);
+    if (item.Kind != WallpaperKind.Scene) return null;
     return await _service.ReadGeneratedImageAsync(item.MediaPath, linked.Token);
   }
   public async Task<WallpaperItem> ResolvePreviewSourceAsync(WallpaperItem item, CancellationToken cancellationToken)
   {
     using var linked = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, cancellationToken);
     BeginLibraryOperation();
-    try { await WaitForCacheMaintenanceAsync(linked.Token); return await _service.GetPreviewWallpaperAsync(item, linked.Token); }
+    try { await WaitForCacheMaintenanceAsync(linked.Token); return await _service.GetPreviewWallpaperAsync(item, linked.Token, _draft.MediaMode); }
     finally { EndLibraryOperation(); }
   }
   private async Task RememberRenderedSceneAsync(WallpaperItem item)
@@ -1268,7 +1334,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       SaveSettings(settings =>
       {
         WallpaperLibraryState.RestoreToLibrary(settings, items);
-        if (group?.IsCustom == true) WallpaperLibraryState.AddToGroup(settings, group.Id, items);
+        if (group?.CanEditMembers == true) WallpaperLibraryState.AddToGroup(settings, group.Id, items);
       });
       ClearSearch(); RefreshGroups(); await ReloadAfterEditAsync($"已添加 {items.Length} 个壁纸。");
     }
@@ -1315,6 +1381,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   private void SaveSettings(Action<AppSettings> action)
   {
     var next = CloneSettings(); action(next); _store.Save(next); _settings = next;
+    _playlistSettingsVersion++;
   }
   private void RefreshGroups(string? selectedId = null)
   {
@@ -1322,7 +1389,10 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     Groups.Clear();
     foreach (var group in WallpaperLibraryState.GetOrderedGroups(_settings))
       Groups.Add(new LibraryGroup(group.Id, group.Name));
+    var previousGroup = _selectedGroup?.Id;
     _selectedGroup = Groups.FirstOrDefault(group => group.Id == selectedId) ?? Groups[0];
+    if (previousGroup != _selectedGroup.Id) PlaylistGroupChanged();
+    else Changed(nameof(PlaylistGroupName));
     Changed(nameof(SelectedGroup));
   }
   private void ClearSearch()
@@ -1352,7 +1422,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     }
     return null;
   }
-  private void ApplyAvailabilityChanged() { Changed(nameof(CanApply)); Changed(nameof(CanPause)); }
+  private void ApplyAvailabilityChanged() { Changed(nameof(CanApply)); Changed(nameof(CanPause)); Changed(nameof(CanTogglePlaylist)); }
   private static bool SameItem(WallpaperItem? first, WallpaperItem? second) => first is not null && second is not null &&
     string.Equals(WallpaperLibraryState.KeyFor(first), WallpaperLibraryState.KeyFor(second), StringComparison.OrdinalIgnoreCase);
   public void ReportError(Exception error) { if (!_disposed) SetMessage(error.Message, true); }
@@ -1379,7 +1449,8 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     try { WallpaperSelectionChanging?.Invoke(this, EventArgs.Empty); } catch (Exception error) { Program.AppendErrorLog(error); }
     FinishSettingsEdit();
     if (FlushPresentationProfiles() is { } persistenceError) Program.AppendErrorLog(persistenceError);
-    _disposed = true; _lifetime.Cancel(); _libraryLoad?.Cancel(); _searchDelay?.Cancel();
+    _disposed = true; StopPlaylist(); _playlistScan?.Cancel(); _lifetime.Cancel(); _libraryLoad?.Cancel(); _searchDelay?.Cancel();
+    _service.SceneStillReady -= OnSceneStillReady;
     _thumbnailCache.Dispose();
     DisposeImportQueue();
     DisposeUpdates();

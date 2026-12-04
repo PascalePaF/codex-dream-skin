@@ -20,6 +20,7 @@ internal static class WallpaperImportPreview
   internal static async Task<WallpaperImportPreviewResult> LoadResultAsync(WallpaperEngineItem item, CancellationToken cancellation,
     Func<WallpaperEngineItem, CancellationToken, Task<WallpaperImportPreviewResult?>>? fullPreview = null)
   {
+    if (WorkshopProjectedCover.IsProject(item)) return await Task.Run(() => LoadFallback(item, cancellation), cancellation).ConfigureAwait(false);
     if (await TryFullAsync(item, cancellation, fullPreview).ConfigureAwait(false) is { } full) return full;
     return await Task.Run(() => LoadFallback(item, cancellation), cancellation).ConfigureAwait(false);
   }
@@ -28,7 +29,7 @@ internal static class WallpaperImportPreview
     Func<WallpaperEngineItem, CancellationToken, Task<WallpaperImportPreviewResult?>>? fullPreview)
   {
     cancellation.ThrowIfCancellationRequested();
-    if (fullPreview is null) return null;
+    if (fullPreview is null || WorkshopProjectedCover.IsProject(item)) return null;
     try
     {
       var result = await fullPreview(item, cancellation).ConfigureAwait(false);
@@ -84,6 +85,14 @@ internal static class WallpaperImportPreview
     cancellation.ThrowIfCancellationRequested();
     try
     {
+      if (WorkshopProjectedCover.IsProject(item))
+      {
+        if (WorkshopProjectedCover.TryRead(item.WorkshopRoot, item.WorkshopId, out var project) &&
+            project.CoverPath is { } cover && TryDecode(cover, cancellation) is { } bitmap)
+          return new(bitmap, WallpaperImportPreviewKind.WorkshopCover);
+        return new(null, WallpaperImportPreviewKind.Unavailable);
+      }
+      if (WorkshopOriginalStream.IsLargeVideo(item)) WorkshopOriginalStream.Validate(item);
       // A video asks its original media before its Workshop cover. Explorer
       // may still provide a cropped/padded cached thumbnail, so do not call
       // that a complete original frame. A real frame provider can supersede it.
@@ -95,8 +104,8 @@ internal static class WallpaperImportPreview
         return new(image, WallpaperImportPreviewKind.WorkshopCover);
       return new(null, WallpaperImportPreviewKind.Unavailable);
     }
-    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
-      ArgumentException or System.Runtime.InteropServices.ExternalException or NotSupportedException)
+    catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or
+      ArgumentException or System.Runtime.InteropServices.ExternalException or NotSupportedException or System.Text.Json.JsonException)
     { return new(null, WallpaperImportPreviewKind.Unavailable); }
   }
   private static BitmapSource? TryDecode(string path, CancellationToken cancellation)

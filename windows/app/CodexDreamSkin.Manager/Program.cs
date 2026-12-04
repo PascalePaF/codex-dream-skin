@@ -387,6 +387,13 @@ internal static class SelfTest
       ManagerA13SteamSelfTest.Run();
       ManagerA13SettingsSelfTest.Run(runtime);
       ManagerA13ThumbnailSelfTest.Run(runtime);
+      ManagerA14ParametersSelfTest.Run(runtime);
+      ManagerA14LibrarySelfTest.Run(runtime);
+      ManagerA14PlaylistSelfTest.Run(runtime);
+      ManagerA14WorkshopMediaSelfTest.Run(runtime);
+      ManagerA14DownloadCatalogSelfTest.Run(runtime);
+      ManagerA14OriginalStreamSelfTest.Run(runtime);
+      ManagerA14WebRecordingSelfTest.Run(runtime);
       ManagerA8ChromeSelfTest.Run();
       ManagerA8BorderSelfTest.Run();
       ManagerA8UiSelfTest.Run(runtime);

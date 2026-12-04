@@ -16,7 +16,7 @@ internal static class WallpaperPresentationStorage
       exposure = value.Exposure, temperature = value.Temperature, tint = value.Tint,
       highlights = value.Highlights, shadows = value.Shadows, whites = value.Whites, blacks = value.Blacks, vibrance = value.Vibrance,
       brightness = value.Brightness, contrast = value.Contrast, saturation = value.Saturation, hue = value.Hue,
-      gamma = value.Gamma, playbackSpeed = value.PlaybackSpeed, isMuted = value.IsMuted,
+      gamma = value.Gamma, mediaMode = value.MediaMode.ToString(), playbackSpeed = value.PlaybackSpeed, isMuted = value.IsMuted,
       pauseWhenFullscreen = value.PauseWhenFullscreen, pauseOnBattery = value.PauseOnBattery,
     });
   }
@@ -29,6 +29,9 @@ internal static class WallpaperPresentationStorage
     return new WallpaperPresentation(Integer("revealPercent", 25, 0, 100), WallpaperPresentation.ReadStoredFit(root))
     {
       DisplayMode = ReadDisplayMode(root),
+      MediaMode = root.TryGetProperty("mediaMode", out var media) && media.ValueKind == JsonValueKind.String &&
+        Enum.TryParse<WallpaperMediaMode>(media.GetString(), out var choice) && Enum.IsDefined(choice) && choice.ToString() == media.GetString()
+          ? choice : WallpaperMediaMode.Auto,
       ZoomPercent = Number("zoomPercent", 100, 25, 300),
       OffsetXPercent = Number("offsetXPercent", 0, -100, 100),
       OffsetYPercent = Number("offsetYPercent", 0, -100, 100),

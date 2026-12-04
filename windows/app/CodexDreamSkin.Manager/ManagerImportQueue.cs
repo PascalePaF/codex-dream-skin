@@ -347,7 +347,8 @@ internal sealed class ManagerImportQueue : IAsyncDisposable
   private static WallpaperEngineItem ValidateItem(WallpaperEngineItem item)
   {
     if (item is null || item.WorkshopId is not { Length: >= 1 and <= 32 } || !item.WorkshopId.All(char.IsAsciiDigit) ||
-        string.IsNullOrWhiteSpace(item.Name) || item.Name.Length > 512 || item.Length < 0 || item.Kind is not (WallpaperKind.Scene or WallpaperKind.Video))
+        string.IsNullOrWhiteSpace(item.Name) || item.Name.Length > 512 || item.Length < 0 ||
+        (item.Kind is not (WallpaperKind.Scene or WallpaperKind.Video) && !WorkshopProjectedCover.IsProject(item)))
       throw new InvalidDataException("导入来源元信息无效。");
     static string Full(string value)
     {
@@ -362,8 +363,8 @@ internal sealed class ManagerImportQueue : IAsyncDisposable
         !string.Equals(media, Path.GetFullPath(Path.Combine(project, item.RelativePath)), StringComparison.OrdinalIgnoreCase) ||
         !media.StartsWith(project + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
       throw new InvalidDataException("导入来源不在对应工坊项目目录中。");
-    if (item.Kind == WallpaperKind.Scene ? !Path.GetFileName(media).Equals("scene.pkg", StringComparison.OrdinalIgnoreCase)
-      : !new[] { ".mp4", ".webm" }.Contains(Path.GetExtension(media), StringComparer.OrdinalIgnoreCase))
+    if (!WorkshopProjectedCover.IsProject(item) && (item.Kind == WallpaperKind.Scene ? !Path.GetFileName(media).Equals("scene.pkg", StringComparison.OrdinalIgnoreCase)
+      : !new[] { ".mp4", ".webm" }.Contains(Path.GetExtension(media), StringComparer.OrdinalIgnoreCase)))
       throw new InvalidDataException("导入来源不是支持的场景包或视频文件。");
     return item with { WorkshopRoot = root, ProjectDirectory = project, MediaPath = media };
   }

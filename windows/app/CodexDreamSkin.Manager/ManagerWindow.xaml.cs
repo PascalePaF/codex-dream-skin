@@ -63,9 +63,11 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     typeof(string), typeof(ManagerWindow), new PropertyMetadata(""));
   public string OfficialPreviewMessage { get => (string)GetValue(OfficialPreviewMessageProperty); private set => SetValue(OfficialPreviewMessageProperty, value); }
 
-  internal ManagerWindow(ManagerViewModel viewModel, bool minimized = false, bool enableTray = true, string? previewCacheRoot = null)
+  internal ManagerWindow(ManagerViewModel viewModel, bool minimized = false, bool enableTray = true, string? previewCacheRoot = null,
+    Action<string>? clipboardWriter = null)
   {
     _viewModel = viewModel; _minimized = minimized; _enableTray = enableTray;
+    _writeClipboardText = clipboardWriter ?? System.Windows.Clipboard.SetText;
     _theme = new ManagerTheme(viewModel.IsLightTheme, viewModel.AppearanceThemeId);
     _previewSurface = previewCacheRoot is null ? new WallpaperPreviewSurface() : new WallpaperPreviewSurface(previewCacheRoot);
     _previewSurface.AllowAudio = false;
@@ -103,6 +105,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     InitializeLibraryFilters();
     InitializeSettingsNavigation();
     InitializeThumbnailViewport();
+    InitializePlaylistPane();
     CardSizeSelector.ItemsSource = new[] { new UiChoice<int>(180, "小"), new UiChoice<int>(226, "中"), new UiChoice<int>(300, "大") };
     CloseBehaviorSelector.ItemsSource = new[] { new UiChoice<bool>(true, "隐藏到托盘"), new UiChoice<bool>(false, "退出管理器") };
     GenerationDurationSelector.ItemsSource = new[] { new UiChoice<int>(5, "5 秒"), new UiChoice<int>(10, "10 秒"),
@@ -176,7 +179,9 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   {
     if (_disposed) return;
     _disposed = true;
+    _copyNoticeTimer?.Stop();
     DisposeThumbnailViewport();
+    DisposePlaylistPane();
     _previewRequest++;
     _previewCancellation?.Cancel();
     _statusTimer.Stop();
@@ -222,11 +227,16 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
 
   private void ViewModelChanged(object? sender, PropertyChangedEventArgs args)
   {
+    if (args.PropertyName == nameof(ManagerViewModel.PlaylistRunning)) _playlistTimer.IsEnabled = _viewModel.PlaylistRunning;
     if (args.PropertyName == nameof(ManagerViewModel.IsApplying) && _viewModel.IsApplying) ApplicationProgress.ResetForApplication();
     if (args.PropertyName == nameof(ManagerViewModel.SelectedWallpaper)) UpdatePreview();
     if (args.PropertyName == nameof(ManagerViewModel.SelectedGroup)) SetExpandedPreview(false);
     if (args.PropertyName == nameof(ManagerViewModel.DraftPresentation))
-    { SetPreviewPresentation(); UpdateOfficialPreview(); }
+    {
+      if (_previewMode != _viewModel.DraftPresentation.MediaMode) UpdatePreview();
+      else SetPreviewPresentation();
+      UpdateOfficialPreview();
+    }
     if (args.PropertyName == nameof(ManagerViewModel.IsSettingsPage))
     {
       if (_viewModel.IsSettingsPage) { SetExpandedPreview(false); SetAdvancedOpen(false); }
@@ -246,7 +256,8 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     LibraryEmptyState.Visibility = _viewModel.Wallpapers.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     EmptyLibraryTitle.Text = searching ? "没有找到壁纸" :
       _viewModel.SelectedGroup?.Id is not (null or WallpaperLibraryState.AllGroupId) ? "这个分组还没有壁纸" : "还没有壁纸";
-    EmptyLibraryDescription.Text = searching ? "试试其他关键词" : "拖入图片或视频，开始你的壁纸库";
+    EmptyLibraryDescription.Text = searching ? "试试其他关键词" :
+      _viewModel.SelectedGroup?.Id == WallpaperLibraryState.FavoritesGroupId ? "右键壁纸即可收藏" : "拖入图片或视频，开始你的壁纸库";
     EmptyClearSearchButton.Visibility = searching ? Visibility.Visible : Visibility.Collapsed;
   }
   private void OnClearSearch(object sender, RoutedEventArgs args)
@@ -287,6 +298,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
       foreach (var editor in editing) editor.CancelEdit();
       return true;
     }
+    if (_playlistOpen) { SetPlaylistOpen(false); return true; }
     if (_advancedOpen) { SetAdvancedOpen(false); return true; }
     if (_expandedPreview) { SetExpandedPreview(false); return true; }
     return false;
@@ -357,6 +369,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     return !_viewModel.IsErrorMessage;
   }
 
+  private WallpaperMediaMode _previewMode;
   private void UpdatePreview()
   {
     if (_disposed) return;
@@ -366,6 +379,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
       _previewCard = _viewModel.SelectedWallpaper;
       if (_previewCard is not null) _previewCard.PropertyChanged += PreviewCardChanged;
     }
+    _previewMode = _viewModel.DraftPresentation.MediaMode;
     SetPreviewPresentation();
     if (_viewModel.IsSettingsPage || (_previewCard is { } card && _previewExcludedProjects.Any(project => IsPathInside(card.Item.Path, project))))
     { _previewRequest++; _previewCancellation?.Cancel(); _previewSurface.CloseMedia(); return; }
@@ -386,7 +400,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     try
     {
       var item = card?.Item;
-      if (item?.Kind == WallpaperKind.Scene)
+      if (item is not null && (item.Kind is WallpaperKind.Scene or WallpaperKind.Video || WorkshopProjectedCover.IsProject(item)))
         item = await _viewModel.ResolvePreviewSourceAsync(item, cancellation.Token);
       if (_disposed || request != _previewRequest || cancellation.IsCancellationRequested) return;
       await _previewSurface.SetSourceAsync(item, card?.Thumbnail, cancellation.Token);
@@ -395,7 +409,11 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
       UpdateOfficialPreview();
     }
     catch (OperationCanceledException) { }
-    catch (Exception error) { if (!_disposed && request == _previewRequest) _viewModel.ReportError(error); }
+    catch (Exception error)
+    {
+      if (!_disposed && request == _previewRequest)
+      { _previewSurface.CloseMedia(); _viewModel.ReportError(error); }
+    }
     finally { if (ReferenceEquals(_previewCancellation, cancellation)) _previewCancellation = null; }
   }
   private void PreviewCardChanged(object? sender, PropertyChangedEventArgs args)
@@ -408,6 +426,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   internal void SetAdvancedOpen(bool open)
   {
     if (_advancedOpen == open || _disposed) return;
+    if (!open) SetPlaylistOpen(false);
     _advancedOpen = open;
     AdvancedPage.Visibility = AdvancedDivider.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
     AdvancedColumn.Width = new GridLength(open ? 320 : 0);
@@ -814,7 +833,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
       AddMenuItem(menu, "定位生成的图片", () =>
       { OpenExplorer(card.Item.WallpaperEngineReference!.RenderedImagePath!, select: true); return Task.CompletedTask; });
     if (card.Item.Kind == WallpaperKind.Scene && card.Item.Source == WallpaperSource.WallpaperEngine && card.Item.WallpaperEngineReference is not null)
-      AddMenuItem(menu, "添加已生成的视频", () => _viewModel.ImportGeneratedVideoAsync(card)).Name = "AddGeneratedVideoMenuItem";
+      AddMenuItem(menu, "载入已生成的动态视频", () => _viewModel.ImportGeneratedVideoAsync(card)).Name = "AddGeneratedVideoMenuItem";
     var remove = AddMenuItem(menu, "从壁纸库移除", async () => await _viewModel.RemoveLibraryItemAsync(card));
     remove.Name = "RemoveLibraryMenuItem";
     remove.SetResourceReference(WpfMenuItem.ForegroundProperty, "ErrorBrush");

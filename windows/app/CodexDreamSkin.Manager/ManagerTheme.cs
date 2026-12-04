@@ -69,6 +69,7 @@ internal sealed class ManagerTheme
 
   private void WritePalette(ResourceDictionary resources)
   {
+    resources["CaptionLogo"] = BrandResources.CaptionLogo(IsLight);
     Write(Colors);
     if (ThemeId == WinterId) Write(WinterColors);
     Write(ThemeId == WinterId ? WinterExtras : ClassicExtras);

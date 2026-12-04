@@ -565,9 +565,11 @@ internal static class ManagerA6UiSelfTest
     var pixels = new byte[bitmap.PixelWidth * bitmap.PixelHeight * 4]; bitmap.CopyPixels(pixels, bitmap.PixelWidth * 4, 0);
     var text = Color(Resource(view, "TextBrush"));
     var status = Color(Resource(view, "StatusSuccessBrush"));
-    var labels = Count(Bounds(view, Named<Wpf.FrameworkElement>(view, "SidebarStatus")), (r, g, b) => Near(r, g, b, text));
     if (page == "library")
     {
+      var statusLabel = Named<Controls.TextBlock>(view, "WallpaperStatusLabel");
+      var labelColor = Color(statusLabel.Foreground);
+      var labels = Count(Bounds(view, statusLabel), (r, g, b) => Near(r, g, b, labelColor));
       var cards = Count(Bounds(view, Named<Wpf.FrameworkElement>(view, "WallpaperItems")), FixtureColor);
       var preview = Count(Bounds(view, Named<Wpf.FrameworkElement>(view, "SmallPreviewFrame")), FixtureColor);
       var green = Count(Bounds(view, Named<Wpf.FrameworkElement>(view, "WallpaperStatusCard")), (r, g, b) => Near(r, g, b, status));

@@ -256,6 +256,65 @@ internal static class WallpaperVideoEncoder
   {
     topRgb = bottomRgb = 0;
     decodedSeconds = 0;
+    var frame = DecodeFrame(reader, width, height, stride, seconds, token, out decodedSeconds);
+    var pixels = frame.BgraPixels;
+    var topOffset = ((height / 4) * width + width / 2) * 4;
+    var bottomOffset = ((height * 3 / 4) * width + width / 2) * 4;
+    topRgb = pixels[topOffset] | pixels[topOffset + 1] << 8 | pixels[topOffset + 2] << 16;
+    bottomRgb = pixels[bottomOffset] | pixels[bottomOffset + 1] << 8 | pixels[bottomOffset + 2] << 16;
+    return Convert.ToHexString(SHA256.HashData(pixels)).ToLowerInvariant();
+  }
+
+  // Read an actual frame at its negotiated source dimensions. Input may use
+  // any locally supported video codec, duration or frame rate.
+  internal static WallpaperCaptureFrame ReadStillFrame(string path, CancellationToken token)
+  {
+    token.ThrowIfCancellationRequested(); SettingsStore.EnsureNoReparsePoints(path);
+    using var runtime = new MediaRuntime();
+    using var attributes = Attributes();
+    Set32(attributes, new Guid("fb394f3d-ccf1-42ee-bbb3-f9b845d5681d"), 1);
+    Check(Native.MFCreateSourceReaderFromURL(path, attributes.Handle, out var pointer), "读取本地视频");
+    using var reader = new Com(pointer);
+    Check(Call<GetNativeType>(reader, 5)(reader.Handle, VideoStream, 0, out var nativePointer), "读取视频原始尺寸");
+    using var native = new Com(nativePointer);
+    var dimensions = Get64(native, FrameSize);
+    var width = checked((int)(dimensions >> 32)); var height = checked((int)(dimensions & uint.MaxValue));
+    WallpaperWindowCapture.ValidateDimensions(width, height);
+    using var rgb = MediaType(); SetGuid(rgb, MajorType, Video); SetGuid(rgb, Subtype, Rgb32);
+    Check(Call<ReaderSetType>(reader, 7)(reader.Handle, VideoStream, IntPtr.Zero, rgb.Handle), "准备原尺寸视频静帧");
+    Check(Call<GetCurrentType>(reader, 6)(reader.Handle, VideoStream, out var actualPointer), "读取视频解码格式");
+    using var actual = new Com(actualPointer);
+    var strideKey = Stride; Check(Call<Read32>(actual, 7)(actual.Handle, ref strideKey, out var rawStride), "读取视频静帧行方向");
+    var stride = unchecked((int)rawStride);
+    if (GetGuid(actual, Subtype) != Rgb32 || Get64(actual, FrameSize) != dimensions ||
+        Math.Abs((long)stride) < width * 4L || Math.Abs((long)stride) * height > WallpaperWindowCapture.MaximumPixels * 4)
+      throw new InvalidDataException("视频静帧像素布局超出支持范围。");
+    var visible = VisibleOriginalArea(actual, width, height, new Size(width, height));
+    return DecodeFrame(reader, width, height, stride, 0, token, out _, visible);
+  }
+
+  private static Rectangle VisibleOriginalArea(Com type, int width, int height, Size preferred)
+  {
+    // H.264 / HEVC buffers can be aligned beyond the actual picture (e.g.
+    // 1088 stored rows for a 1080-row image). Preserve the declared aperture.
+    foreach (var id in new[] { new Guid("d7388766-18fe-48c6-a177-ee894867c8c4"), new Guid("66758743-7e5f-400d-980a-aa8596c85696") })
+    {
+      var key = id;
+      if (Call<ReadVideoArea>(type, 15)(type.Handle, ref key, out var area, 16, out var bytes) < 0) continue;
+      var x = area.X + (area.XFraction >= 32768 ? 1 : 0); var y = area.Y + (area.YFraction >= 32768 ? 1 : 0);
+      if (bytes != 16 || x < 0 || y < 0 || area.Width < 1 || area.Height < 1 || area.Width > width - x || area.Height > height - y)
+        throw new InvalidDataException("原视频的显示区域超出已解码帧。");
+      return new(x, y, area.Width, area.Height);
+    }
+    return preferred.Width <= width && preferred.Height <= height && width - preferred.Width < 128 && height - preferred.Height < 128
+      ? new Rectangle(Point.Empty, preferred) : new Rectangle(0, 0, width, height);
+  }
+
+  private static WallpaperCaptureFrame DecodeFrame(Com reader, int width, int height, int stride, double seconds,
+    CancellationToken token, out double decodedSeconds, Rectangle? originalArea = null)
+  {
+    decodedSeconds = 0;
+    var picture = originalArea ?? new Rectangle(0, 0, width, height);
     var format = Guid.Empty; var position = new Variant { Kind = 20, Integer = (long)(seconds * 10_000_000) };
     Check(Call<SetPosition>(reader, 8)(reader.Handle, ref format, ref position), "定位场景视频帧");
     var timer = Stopwatch.StartNew();
@@ -263,10 +322,26 @@ internal static class WallpaperVideoEncoder
     {
       token.ThrowIfCancellationRequested();
       Check(Call<ReadSample>(reader, 9)(reader.Handle, VideoStream, 0, out _, out var flags, out var stamp, out var samplePointer), "解码场景视频帧");
-      if (samplePointer == IntPtr.Zero)
-      { if ((flags & 2) != 0) break; continue; }
-      using var sample = new Com(samplePointer);
-      if ((flags & 0x20) != 0) throw new InvalidDataException("场景视频在解码期间改变了像素布局。");
+      using var sample = samplePointer == IntPtr.Zero ? null : new Com(samplePointer);
+      if (sample is null && originalArea is null) { if ((flags & 2) != 0) break; continue; }
+      if ((flags & 0x20) != 0)
+      {
+        if (originalArea is null) throw new InvalidDataException("场景视频在解码期间改变了像素布局。");
+        // Some originals report the decoded stride only with their first
+        // sample. Validate its new type before accessing that sample's bytes.
+        Check(Call<GetCurrentType>(reader, 6)(reader.Handle, VideoStream, out var typePointer), "读取原视频的当前像素布局");
+        using var type = new Com(typePointer);
+        var size = Get64(type, FrameSize);
+        width = checked((int)(size >> 32)); height = checked((int)(size & uint.MaxValue));
+        WallpaperWindowCapture.ValidateDimensions(width, height);
+        var strideKey = Stride; Check(Call<Read32>(type, 7)(type.Handle, ref strideKey, out var row), "读取原视频的新行跨度");
+        stride = unchecked((int)row);
+        if (GetGuid(type, Subtype) != Rgb32 || Math.Abs((long)stride) < width * 4L ||
+            Math.Abs((long)stride) * height > WallpaperWindowCapture.MaximumPixels * 4)
+          throw new InvalidDataException("原视频的当前像素布局无效。");
+        picture = VisibleOriginalArea(type, width, height, originalArea.Value.Size);
+      }
+      if (sample is null) { if ((flags & 2) != 0) break; continue; }
       if (stamp < position.Integer) continue;
       decodedSeconds = stamp / 10_000_000d;
       Check(Call<GetObject>(sample, 41)(sample.Handle, out var bufferPointer), "读取场景解码像素");
@@ -274,25 +349,22 @@ internal static class WallpaperVideoEncoder
       Check(Call<LockBuffer>(buffer, 3)(buffer.Handle, out var data, out var maximum, out var length), "锁定场景解码像素");
       try
       {
-        var expected = checked(width * height * 4);
-        if (data == IntPtr.Zero || length < expected || length > maximum || length > 3840 * 2160 * 4)
+        var expected = checked((int)Math.Abs((long)stride) * height);
+        if (data == IntPtr.Zero || length < expected || length > maximum || length > WallpaperWindowCapture.MaximumPixels * 4)
           throw new InvalidDataException("场景视频解码像素长度无效。");
-        var pixels = new byte[expected];
-        var rowBytes = checked(width * 4);
-        for (var row = 0; row < height; row++)
+        var pixels = new byte[checked(picture.Width * picture.Height * 4)];
+        var rowBytes = checked(picture.Width * 4);
+        for (var row = 0; row < picture.Height; row++)
         {
           token.ThrowIfCancellationRequested();
-          var sourceRow = stride > 0 ? row : height - row - 1;
-          Marshal.Copy(IntPtr.Add(data, checked(sourceRow * rowBytes)), pixels, row * rowBytes, rowBytes);
+          var y = picture.Y + row;
+          var sourceRow = stride > 0 ? y : height - y - 1;
+          Marshal.Copy(IntPtr.Add(data, checked(sourceRow * Math.Abs(stride) + picture.X * 4)), pixels, row * rowBytes, rowBytes);
         }
         // RGB32's fourth byte is unused rather than an alpha contract.
         // Normalize it so differences prove RGB motion, not padding noise.
         for (var offset = 3; offset < pixels.Length; offset += 4) pixels[offset] = 255;
-        var topOffset = ((height / 4) * width + width / 2) * 4;
-        var bottomOffset = ((height * 3 / 4) * width + width / 2) * 4;
-        topRgb = pixels[topOffset] | pixels[topOffset + 1] << 8 | pixels[topOffset + 2] << 16;
-        bottomRgb = pixels[bottomOffset] | pixels[bottomOffset + 1] << 8 | pixels[bottomOffset + 2] << 16;
-        return Convert.ToHexString(SHA256.HashData(pixels)).ToLowerInvariant();
+        return new WallpaperCaptureFrame(picture.Width, picture.Height, pixels);
       }
       finally { Check(Call<Simple>(buffer, 4)(buffer.Handle), "释放场景解码像素"); }
     }
@@ -301,7 +373,7 @@ internal static class WallpaperVideoEncoder
 
   internal static void EncodeFixture(string path, int width, int height, IReadOnlyList<byte[]> frames, CancellationToken token = default)
   {
-    if (frames.Count is < 1 or > 90) throw new ArgumentOutOfRangeException(nameof(frames));
+    if (frames.Count is < 1 or > FramesPerSecond * 5) throw new ArgumentOutOfRangeException(nameof(frames));
     using var runtime = new MediaRuntime();
     using var session = new Session(path, width, height);
     for (var index = 0; index < frames.Count; index++) session.WriteFrame(frames[index], index, token);
@@ -417,6 +489,8 @@ internal static class WallpaperVideoEncoder
   private static void Check(int result, string operation)
   { if (result < 0) throw new COMException($"{operation}失败（0x{result:X8}）。系统需要可用的 H.264 / Media Foundation 编码支持。", result); }
   [StructLayout(LayoutKind.Explicit, Size = 24)] private struct Variant { [FieldOffset(0)] public ushort Kind; [FieldOffset(8)] public long Integer; }
+  [StructLayout(LayoutKind.Sequential)] private struct VideoArea { public ushort XFraction; public short X; public ushort YFraction; public short Y; public int Width, Height; }
+  [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int ReadVideoArea(IntPtr self, ref Guid key, out VideoArea value, uint capacity, out uint size);
   [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int Put32(IntPtr self, ref Guid key, uint value);
   [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int Put64(IntPtr self, ref Guid key, ulong value);
   [UnmanagedFunctionPointer(CallingConvention.StdCall)] private delegate int Read64(IntPtr self, ref Guid key, out ulong value);

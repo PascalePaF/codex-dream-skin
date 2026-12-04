@@ -24,10 +24,13 @@ internal sealed class WallpaperEngineReference
   public string WorkshopRoot { get; set; } = string.Empty;
   public string RelativePath { get; set; } = string.Empty;
   public string Name { get; set; } = string.Empty;
+  public WorkshopProjectType? ProjectType { get; set; }
   public string? RenderedImagePath { get; set; }
   public string? RenderedImageSha256 { get; set; }
   public int RenderedWidth { get; set; }
   public int RenderedHeight { get; set; }
+  public string? RenderedVideoPath { get; set; }
+  public string? RenderedVideoSha256 { get; set; }
   [JsonExtensionData]
   public Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
@@ -42,10 +45,15 @@ internal sealed record WallpaperItem(
   WallpaperSource Source = WallpaperSource.Library,
   WallpaperEngineReference? WallpaperEngineReference = null)
 {
-  public string TypeLabel => Kind switch
+  internal WorkshopProjectType? ProjectType { get; init; }
+  internal string? ProjectCoverPath { get; init; }
+  [JsonIgnore] internal WorkshopOriginalStream? OriginalStream { get; init; }
+  public string TypeLabel => ProjectType switch
   {
-    WallpaperKind.Video => "动态壁纸",
-    WallpaperKind.Scene => "场景壁纸",
+    WorkshopProjectType.Web when !string.IsNullOrEmpty(WallpaperEngineReference?.RenderedVideoPath) => "网页壁纸 · 封面与视频",
+    { } type => WorkshopProjectedCover.Label(type) + " · 工坊封面",
+    _ when Kind == WallpaperKind.Video => "动态壁纸",
+    _ when Kind == WallpaperKind.Scene => "场景壁纸",
     _ => "静态壁纸",
   };
   public string SourceLabel => Source == WallpaperSource.WallpaperEngine
@@ -76,9 +84,10 @@ internal sealed record WallpaperEngineItem(
   string RelativePath,
   string MediaPath,
   WallpaperKind Kind,
-  long Length)
+  long Length,
+  WorkshopProjectType? ProjectType = null)
 {
-  public string TypeLabel => Kind switch
+  public string TypeLabel => ProjectType is { } type ? WorkshopProjectedCover.Label(type) + " · 工坊封面" : Kind switch
   {
     WallpaperKind.Video => "动态壁纸",
     WallpaperKind.Scene => "场景壁纸",
@@ -89,7 +98,7 @@ internal sealed record WallpaperEngineItem(
     ? $"{Length / 1024d / 1024d:0.#} MB"
     : $"{Math.Max(1, Length / 1024d):0} KB";
 
-  public override string ToString() => $"{Name} · {TypeLabel} · {SizeLabel}";
+  public override string ToString() => ProjectType is null ? $"{Name} · {TypeLabel} · {SizeLabel}" : $"{Name} · {TypeLabel}";
 }
 
 internal sealed record DreamSkinStatus(
@@ -131,9 +140,13 @@ internal sealed class AppSettings
   public bool IsLightTheme { get; set; }
   public string AppearanceThemeId { get; set; } = "classic";
   public int UndoHistoryLimit { get; set; } = 20;
+  public bool SaveParametersOnApply { get; set; } = true;
   public int WallpaperCardWidth { get; set; } = 226;
+  public bool AutoGroupWallpaperEngine { get; set; } = true;
+  public string? WallpaperEngineAutoGroupId { get; set; }
   public bool AutoGenerateEnabled { get; set; } = true;
   public bool AutoGenerateVideo { get; set; } = true;
+  public bool RecordWebWallpapers { get; set; } = true;
   public int AutoGenerateVideoSeconds { get; set; } = 10;
   public int CacheLimitGiB { get; set; } = 10;
   public bool AutoCheckUpdates { get; set; } = true;
@@ -142,6 +155,7 @@ internal sealed class AppSettings
   public bool GenerateOnlyWhenIdle { get; set; }
   public bool PauseGenerationWhenFullscreen { get; set; }
   public int GenerationIdleSeconds { get; set; } = 60;
+  public Dictionary<string, WallpaperGroupPlaylist> GroupPlaylists { get; set; } = new(StringComparer.Ordinal);
   public List<string> FavoriteWallpaperKeys { get; set; } = new();
   public List<WallpaperEngineReference> WallpaperEngineImports { get; set; } = new();
   public double SidebarFraction { get; set; } = 0.18;

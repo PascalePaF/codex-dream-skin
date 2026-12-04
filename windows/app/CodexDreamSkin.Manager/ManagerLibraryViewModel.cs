@@ -45,22 +45,21 @@ internal sealed partial class ManagerViewModel
   public int BatchSelectionCount => _markedKeys.Count;
   public string BatchSelectionLabel => $"已选 {_markedKeys.Count} 项";
   public bool HasBatchSelection => _markedKeys.Count > 0 && !IsBatchEditing;
-  public bool BatchCanRemoveFromGroup => HasBatchSelection && SelectedGroup?.IsCustom == true;
+  public bool BatchCanRemoveFromGroup => HasBatchSelection && SelectedGroup?.CanEditMembers == true;
   private void QueryChanged() { ClearBatchSelection(); _ = ReloadLibraryAsync(); }
   internal WallpaperCard[] BatchSelection() => Wallpapers.Where(card => _markedKeys.Contains(WallpaperLibraryState.KeyFor(card.Item))).ToArray();
   public bool IsFavorite(WallpaperCard card) => _settings.FavoriteWallpaperKeys.Contains(WallpaperLibraryState.KeyFor(card.Item), StringComparer.OrdinalIgnoreCase);
   public async Task ToggleFavoriteAsync(WallpaperCard card)
   {
-    var key = WallpaperLibraryState.KeyFor(card.Item);
     try
     {
+      var remove = IsFavorite(card);
       SaveSettings(settings =>
       {
-        if (settings.FavoriteWallpaperKeys.Contains(key, StringComparer.OrdinalIgnoreCase))
-          settings.FavoriteWallpaperKeys.RemoveAll(value => value.Equals(key, StringComparison.OrdinalIgnoreCase));
-        else settings.FavoriteWallpaperKeys.Add(key);
+        if (remove) WallpaperLibraryState.RemoveFromGroup(settings, WallpaperLibraryState.FavoritesGroupId, card.Item);
+        else WallpaperLibraryState.AddToGroup(settings, WallpaperLibraryState.FavoritesGroupId, card.Item);
       });
-      if (FavoritesOnly) await ReloadLibraryAsync();
+      if (FavoritesOnly || SelectedGroup?.Id == WallpaperLibraryState.FavoritesGroupId) await ReloadLibraryAsync();
       SetMessage(IsFavorite(card) ? "已收藏。" : "已取消收藏。");
     }
     catch (Exception error) { ReportError(error); }
@@ -103,13 +102,13 @@ internal sealed partial class ManagerViewModel
   public async Task AddBatchToGroupAsync(LibraryGroup group)
   {
     var items = BatchSelection().Select(card => card.Item).ToArray();
-    if (items.Length == 0 || IsBatchEditing || !group.IsCustom) return;
+    if (items.Length == 0 || IsBatchEditing || !group.CanEditMembers) return;
     await EditBatchAsync(settings => WallpaperLibraryState.AddToGroup(settings, group.Id, items), $"已将 {items.Length} 项加入“{group.Name}”。");
   }
   public async Task RemoveBatchFromGroupAsync()
   {
     var items = BatchSelection().Select(card => card.Item).ToArray(); var group = SelectedGroup;
-    if (items.Length == 0 || IsBatchEditing || group?.IsCustom != true) return;
+    if (items.Length == 0 || IsBatchEditing || group?.CanEditMembers != true) return;
     await EditBatchAsync(settings => WallpaperLibraryState.RemoveFromGroup(settings, group.Id, items), $"已从分组移出 {items.Length} 项。");
   }
   public async Task RemoveBatchFromLibraryAsync()

@@ -17,7 +17,7 @@ internal static class ManagerA11StateSelfTest
       Storage(root); report.Add("PASS bounded full-profile storage / atomic round trip / conflict, corruption, invalid values and reparse rejection");
       HistoryBounds(); report.Add("PASS history default 20 / maximum 100 / one complete gesture per step / resize and branch semantics");
       Independence(runtime, Path.Combine(root, "independent")).GetAwaiter().GetResult();
-      report.Add("PASS A/B defaults and independent drafts / per-wallpaper undo-redo / reset and selection commit / unchanged cards / restart and dispose flush");
+      report.Add("PASS A/B defaults and independent drafts / per-wallpaper undo-redo / reset and selection commit / unchanged cards / restart keeps applied snapshots");
       Capacity(runtime, Path.Combine(root, "capacity")).GetAwaiter().GetResult();
       report.Add("PASS configurable history limits / all histories resized independently / settings save failure retains capacities / reload");
       ApplyIsolation(runtime, Path.Combine(root, "apply")).GetAwaiter().GetResult();
@@ -139,7 +139,7 @@ internal static class ManagerA11StateSelfTest
       Require(model.DraftPresentation == WallpaperPresentation.Default && !model.CanUndo, "An unconfigured wallpaper inherited global options.");
       model.BeginSettingsEdit(); SetOptions(model, Example()); await Task.Delay(650);
       Require(!File.Exists(f.ProfilesPath) && f.Host.Requests == 0, "A drag wrote every intermediate value or applied live.");
-      model.EndSettingsEdit(); Require(f.ReadProfiles()[f.A.Item.Path] == Example(), "Finishing a drag did not flush its complete options.");
+      model.EndSettingsEdit(); Require(model.DraftPresentation == Example() && !File.Exists(f.ProfilesPath), "Finishing a drag lost its values or saved an unapplied draft.");
       model.UndoSettings(); Require(model.DraftPresentation == WallpaperPresentation.Default && !model.CanUndo && model.CanRedo, "A full adjustment was not one undo step.");
       model.RedoSettings(); model.SelectedWallpaper = f.B;
       Require(model.DraftPresentation == WallpaperPresentation.Default && !model.CanUndo && !model.CanRedo, "Wallpaper B inherited A's history.");
@@ -170,18 +170,19 @@ internal static class ManagerA11StateSelfTest
       model.RedoSettings(); savedA = model.DraftPresentation;
       Require(cards.SequenceEqual(model.Wallpapers) && thumbnails.SequenceEqual(cards.Select(card => card.Thumbnail)) && f.Host.Requests == 0 && f.Calls.Count == 0,
         "Editing or history operations rebuilt cards, thumbnails or contacted the client.");
-      // A discrete edit with no further navigation is persisted by debounce.
       model.Exposure = 3.5; savedA = model.DraftPresentation;
-      await WaitUntil(() => File.Exists(f.ProfilesPath) && f.ReadProfiles().GetValueOrDefault(f.A.Item.Path) == savedA);
+      await model.ApplyAsync();
+      model.SelectedWallpaper = f.B; await model.ApplyAsync();
+      Require(f.ReadProfiles()[f.A.Item.Path] == savedA && f.ReadProfiles()[f.B.Item.Path] == savedB, "Apply did not persist the two independent snapshots.");
       model.SelectedWallpaper = f.C; model.BeginSettingsEdit(); model.Blacks = -42;
-      // Disposal must end this last unfinished gesture and save C too.
+      // C only has a draft. Closing cannot replace its default with this value.
     }
     using var reopened = new Fixture(runtime, root); await reopened.Initialize();
     reopened.Model.SelectedWallpaper = reopened.A;
     Require(reopened.Model.DraftPresentation == savedA && !reopened.Model.CanUndo && !reopened.Model.CanRedo, "A's draft failed to restart independently or session history was serialized.");
     reopened.Model.SelectedWallpaper = reopened.B; Require(reopened.Model.DraftPresentation == savedB, "B's profile was overwritten at exit.");
     reopened.Model.SelectedWallpaper = reopened.C;
-    Require(reopened.Model.Blacks == -42 && reopened.Model.Exposure == 0 && !reopened.Model.CanUndo, "Dispose lost an unfinished scope or copied another wallpaper's values.");
+    Require(reopened.Model.DraftPresentation == WallpaperPresentation.Default && !reopened.Model.CanUndo, "Dispose committed an unapplied draft or copied another wallpaper's values.");
   }
   private static async Task Capacity(RuntimeProvisioner runtime, string root)
   {
@@ -219,12 +220,14 @@ internal static class ManagerA11StateSelfTest
     var draftB = model.DraftPresentation; f.Host.Release(); await applying;
     Require(f.Host.Presentation == Example() && f.Host.MediaPath == f.A.Item.Path && model.DraftPresentation == draftB && !model.CanRedo,
       "A late successful apply overwrote the selected B draft/history or used later A edits.");
+    Require(f.ReadProfiles().Count == 1 && f.ReadProfiles()[f.A.Item.Path] == Example(), "A late Apply saved to the wrong wallpaper or used an edit made during loading.");
     model.UndoSettings(); Require(model.DraftPresentation == WallpaperPresentation.Default, "Apply completion inserted a hidden B undo step."); model.RedoSettings();
     f.Host.Hold(); f.Host.Fail = true; applying = model.ApplyAsync(); await f.Host.Entered.WaitAsync(TimeSpan.FromSeconds(12));
     model.SelectedWallpaper = f.A; model.Temperature = 55; var draftA = model.DraftPresentation;
     f.Host.Release(); await applying; f.Host.Fail = false;
     Require(model.ApplyState == WallpaperApplyState.Failed && model.DraftPresentation == draftA &&
       f.Host.Presentation == Example() && model.Message.Contains("当前设置已保留"), "Failed B apply damaged active A or the newer A draft.");
+    Require(!f.ReadProfiles().ContainsKey(f.B.Item.Path), "A failed Apply committed an unaccepted profile.");
     model.UndoSettings(); Require(model.Exposure == 2.4 && model.Temperature == 0, "Failed apply modified A's history."); model.RedoSettings();
     model.EndSettingsEdit(); var beforeRestore = f.ReadProfiles();
     f.Host.Hold(); applying = model.ApplyAsync(); await f.Host.Entered.WaitAsync(TimeSpan.FromSeconds(12));
@@ -242,10 +245,14 @@ internal static class ManagerA11StateSelfTest
   {
     using (var f = new Fixture(runtime, root))
     {
-      await f.Initialize(); var model = f.Model; model.SelectedWallpaper = f.A; model.Exposure = 1; model.EndSettingsEdit();
+      await f.Initialize(); var model = f.Model; model.SelectedWallpaper = f.A; model.Exposure = 1; await model.ApplyAsync();
       var bytes = File.ReadAllBytes(f.ProfilesPath);
       using (var locked = File.Open(f.ProfilesPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
-      { model.Exposure = 2; model.EndSettingsEdit(); Require(model.IsErrorMessage && model.Exposure == 2 && f.Host.Requests == 0, "Failed persistence discarded the draft or applied it live."); }
+      {
+        model.Exposure = 2; await model.ApplyAsync();
+        Require(model.IsErrorMessage && model.Exposure == 2 && model.ApplyState == WallpaperApplyState.Succeeded &&
+          f.Host.Presentation.Exposure == 2 && f.Host.Requests == 2, "Failed persistence lost the applied snapshot or misreported a native failure.");
+      }
       Require(File.ReadAllBytes(f.ProfilesPath).SequenceEqual(bytes), "A locked write modified the previous profile file.");
       model.EndSettingsEdit(); Require(f.ReadProfiles()[f.A.Item.Path].Exposure == 2, "A later explicit flush could not save the retained draft.");
     }
@@ -265,7 +272,7 @@ internal static class ManagerA11StateSelfTest
       var savedBytes = File.ReadAllBytes(f.ProfilesPath);
       using (var locked = File.Open(f.ProfilesPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
       {
-        model.Exposure = 2;
+        model.Exposure = 2; await model.ApplyAsync();
         if (removeReference) await model.RemoveLibraryItemAsync(card); else await model.RestoreAsync();
         Require(model.SelectedWallpaper is null && model.IsErrorMessage &&
           model.Message.Contains(removeReference ? "已从壁纸库移除" : "已恢复原样") && model.Message.Contains("参数未保存") &&
@@ -280,11 +287,11 @@ internal static class ManagerA11StateSelfTest
       Require(f.ReadProfiles()[card.Item.Path].Exposure == 2, "Clearing the selection lost the dirty profile before its unlocked retry.");
       if (removeReference) { await model.AddLocalFilesAsync(new[] { card.Item.Path }); await model.ThumbnailsReady; }
       model.SelectedWallpaper = model.Wallpapers.Single(item => item.Item.Path == card.Item.Path);
-      Require(model.Exposure == 2 && model.CanUndo && f.Host.Requests == 1, "Restore/removal lost the remembered draft/history or automatically reapplied it.");
+      Require(model.Exposure == 2 && model.CanUndo && f.Host.Requests == 2, "Restore/removal lost the remembered draft/history or automatically reapplied it.");
       model.UndoSettings(); Require(model.Exposure == 1, "The unsaved edit did not remain one undo step after restore/removal.");
     }
   }
-  private sealed class Fixture : IDisposable
+  internal sealed class Fixture : IDisposable
   {
     internal string SettingsPath { get; }
     internal string ProfilesPath { get; }
@@ -329,7 +336,7 @@ internal static class ManagerA11StateSelfTest
     internal Dictionary<string, WallpaperPresentation> ReadProfiles() => new WallpaperPresentationProfiles(ProfilesPath).Load();
     public void Dispose() => Model.Dispose();
   }
-  private sealed class HeldHost : IWallpaperHost
+  internal sealed class HeldHost : IWallpaperHost
   {
     private TaskCompletionSource? _gate;
     private TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -360,11 +367,6 @@ internal static class ManagerA11StateSelfTest
     public void Resume() { IsActive = IsPaused; IsPaused = false; }
     public void Remove() { IsActive = IsPaused = false; ActiveGeneration = 0; }
     public void Dispose() => Remove();
-  }
-  private static async Task WaitUntil(Func<bool> condition)
-  {
-    var watch = System.Diagnostics.Stopwatch.StartNew();
-    while (!condition()) { if (watch.Elapsed > TimeSpan.FromSeconds(12)) throw new TimeoutException("A11 state fixture timed out."); await Task.Delay(25); }
   }
   private static void Reject(Action action)
   {

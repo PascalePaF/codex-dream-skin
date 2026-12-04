@@ -20,6 +20,8 @@ internal interface IWallpaperHost : IDisposable
   Task ApplyAsync(string mediaPath, WallpaperKind kind,
     IReadOnlyCollection<string> officialExecutables, CancellationToken cancellationToken,
     WallpaperPresentation? presentation = null);
+  Task ApplyOriginalAsync(WorkshopOriginalStream source, IReadOnlyCollection<string> clients, CancellationToken token,
+    WallpaperPresentation? presentation) => ApplyAsync(source.MediaPath, WallpaperKind.Video, clients, token, presentation);
   void SetReveal(int percent);
   void Pause();
   void Resume();
@@ -73,9 +75,14 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
   internal static byte AlphaForReveal(int percent) =>
     WallpaperPresentation.WindowAlphaForReveal(percent);
 
-  public async Task ApplyAsync(string mediaPath, WallpaperKind kind,
+  public Task ApplyAsync(string mediaPath, WallpaperKind kind,
     IReadOnlyCollection<string> officialExecutables, CancellationToken cancellationToken,
-    WallpaperPresentation? presentation = null)
+    WallpaperPresentation? presentation = null) => ApplyCoreAsync(mediaPath, kind, officialExecutables, cancellationToken, presentation, null);
+  public Task ApplyOriginalAsync(WorkshopOriginalStream source, IReadOnlyCollection<string> clients, CancellationToken token,
+    WallpaperPresentation? presentation) => ApplyCoreAsync(source.MediaPath, WallpaperKind.Video, clients, token, presentation, source);
+
+  private async Task ApplyCoreAsync(string mediaPath, WallpaperKind kind, IReadOnlyCollection<string> officialExecutables,
+    CancellationToken cancellationToken, WallpaperPresentation? presentation, WorkshopOriginalStream? original)
   {
     CheckThread();
     var requested = presentation ?? Presentation;
@@ -88,7 +95,8 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
 
     var path = Path.GetFullPath(mediaPath);
     if (!File.Exists(path)) throw new FileNotFoundException("壁纸文件不存在。", path);
-    var limit = kind == WallpaperKind.Video ? 128L * 1024 * 1024 : RenderedSceneFiles.MaximumBytes;
+    var limit = original is not null ? WorkshopOriginalStream.MaximumBytes :
+      kind == WallpaperKind.Video ? WallpaperOriginalVideoStore.MaximumBytes : RenderedSceneFiles.MaximumBytes;
     if (new FileInfo(path).Length is < 1 || new FileInfo(path).Length > limit)
       throw new InvalidOperationException(kind == WallpaperKind.Video
         ? "整窗视频壁纸不能超过 128 MB。" : "整窗图片壁纸不能超过 64 MB。");
@@ -103,7 +111,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     {
       candidate = new WallpaperWindow(rectangle.Size, requested);
       candidate.PlaybackFailed += OnPlaybackFailed;
-      await candidate.PrepareAsync(path, kind, _cacheRoot, cancellationToken);
+      await candidate.PrepareAsync(path, kind, _cacheRoot, cancellationToken, original);
       await candidate.ConfirmPlaybackAsync(cancellationToken);
       cancellationToken.ThrowIfCancellationRequested();
       ObjectDisposedException.ThrowIf(_disposed, this);
@@ -464,7 +472,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       base.WndProc(ref message);
     }
 
-    public async Task PrepareAsync(string path, WallpaperKind kind, string cacheRoot, CancellationToken token)
+    public async Task PrepareAsync(string path, WallpaperKind kind, string cacheRoot, CancellationToken token, WorkshopOriginalStream? original = null)
     {
       _ = Handle;
       _surface = new WallpaperPreviewSurface(cacheRoot) { IsHitTestVisible = false };
@@ -474,7 +482,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
         { Dock = DockStyle.Fill, Child = _surface, Enabled = false, BackColor = Color.Black };
       Controls.Add(_mediaHost);
       _ = _mediaHost.Handle;
-      await _surface.LoadAsync(path, kind, token);
+      await _surface.LoadAsync(path, kind, token, original);
     }
 
     public void SetPresentation(WallpaperPresentation presentation)

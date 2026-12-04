@@ -22,6 +22,7 @@ internal static class WallpaperEngineReferenceCatalog
         WorkshopRoot = item.WorkshopRoot,
         RelativePath = item.RelativePath,
         Name = item.Name,
+        ProjectType = item.ProjectType,
       });
       added++;
     }
@@ -31,14 +32,17 @@ internal static class WallpaperEngineReferenceCatalog
   public static IReadOnlyList<WallpaperItem> ResolveAndPrune(
     IList<WallpaperEngineReference> imports,
     string? search,
-    out bool changed)
+    out bool changed, Func<IReadOnlyCollection<string>>? workshopRoots = null, string? nativeDataRoot = null,
+    CancellationToken token = default)
   {
     changed = false;
     var normalizedSearch = search?.Trim();
     var resolved = new List<WallpaperItem>();
+    var roots = new Lazy<IReadOnlyCollection<string>>(workshopRoots ?? (() => WallpaperSceneRenderer.SteamLibraries().Select(WorkshopDownloadCatalog.ContentRoot).ToArray()));
     for (var index = imports.Count - 1; index >= 0; index--)
     {
-      if (!TryResolve(imports[index], out var item))
+      token.ThrowIfCancellationRequested();
+      if (!TryResolve(imports[index], roots, nativeDataRoot, token, out var item))
       {
         imports.RemoveAt(index);
         changed = true;
@@ -59,11 +63,13 @@ internal static class WallpaperEngineReferenceCatalog
 
   public static string GetPreviewPath(WallpaperItem item)
   {
-    if (item.Kind == WallpaperKind.Scene && RenderedSceneFiles.HasReference(item.WallpaperEngineReference))
+    if (WorkshopProjectedCover.IsProject(item)) return item.ProjectCoverPath ?? item.Path;
+    if (RenderedSceneFiles.HasReference(item.WallpaperEngineReference))
       return item.WallpaperEngineReference!.RenderedImagePath!;
     if (item.Kind != WallpaperKind.Scene)
     {
-      return item.Path;
+      return !File.Exists(item.Path) && WorkshopMediaFiles.HasVideo(item.WallpaperEngineReference)
+        ? item.WallpaperEngineReference!.RenderedVideoPath! : item.Path;
     }
     return FindScenePreviewPath(item.Path) ?? item.Path;
   }
@@ -100,7 +106,7 @@ internal static class WallpaperEngineReferenceCatalog
     import.RelativePath.Equals(item.RelativePath, StringComparison.OrdinalIgnoreCase);
 
   private static bool TryResolve(
-    WallpaperEngineReference import,
+    WallpaperEngineReference import, Lazy<IReadOnlyCollection<string>> roots, string? nativeDataRoot, CancellationToken token,
     out WallpaperItem item)
   {
     item = null!;
@@ -111,11 +117,15 @@ internal static class WallpaperEngineReferenceCatalog
         return false;
       }
       var workshopRoot = Path.GetFullPath(import.WorkshopRoot).TrimEnd(Path.DirectorySeparatorChar);
+      if (import.RelativePath.Equals(WorkshopProjectedCover.Descriptor, StringComparison.OrdinalIgnoreCase))
+      {
+        return WorkshopProjectedCover.TryResolveReference(import, roots.Value, nativeDataRoot, token, out item);
+      }
       var workshopDirectory = Path.Combine(workshopRoot, import.WorkshopId);
       var mediaPath = Path.GetFullPath(Path.Combine(workshopDirectory, import.RelativePath));
       var isScene = Path.GetFileName(mediaPath).Equals("scene.pkg", StringComparison.OrdinalIgnoreCase);
       var hasSource = File.Exists(mediaPath);
-      var hasRendered = isScene && RenderedSceneFiles.HasReference(import);
+      var hasRendered = RenderedSceneFiles.HasReference(import) || WorkshopMediaFiles.HasVideo(import);
       if (!IsInside(workshopRoot, workshopDirectory) || !IsInside(workshopDirectory, mediaPath) ||
           (!hasSource && !hasRendered) || (hasSource && (File.GetAttributes(mediaPath) & FileAttributes.ReparsePoint) != 0) ||
           (!isScene &&
@@ -128,7 +138,7 @@ internal static class WallpaperEngineReferenceCatalog
         ? import.Name.Trim()
         : Path.GetFileNameWithoutExtension(mediaPath);
       var info = new FileInfo(mediaPath);
-      var metadata = hasSource ? info : new FileInfo(import.RenderedImagePath!);
+      var metadata = hasSource ? info : new FileInfo(RenderedSceneFiles.HasReference(import) ? import.RenderedImagePath! : import.RenderedVideoPath!);
       item = new WallpaperItem(
         info.FullName,
         name,

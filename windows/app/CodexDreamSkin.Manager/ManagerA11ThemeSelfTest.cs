@@ -61,7 +61,9 @@ internal static class ManagerA11ThemeSelfTest
       foreach (var light in new[] { false, true })
       {
         theme.Apply(light, id);
-        foreach (var key in resources.Keys.Cast<string>())
+        Require(resources["CaptionLogo"] is Imaging.BitmapSource { IsFrozen: true } logo &&
+          ReferenceEquals(logo, BrandResources.CaptionLogo(light)), "The palette has the wrong caption logo.");
+        foreach (var key in Snapshot(resources).Keys)
           Require(resources[key] is Media.SolidColorBrush { IsFrozen: true }, "Palette has a mutable brush: " + key);
         foreach (var pair in ContrastPairs)
         {
@@ -179,7 +181,7 @@ internal static class ManagerA11ThemeSelfTest
   private static byte[] Pixels(Imaging.BitmapSource bitmap)
   { var pixels = new byte[checked(bitmap.PixelWidth * bitmap.PixelHeight * 4)]; bitmap.CopyPixels(pixels, bitmap.PixelWidth * 4, 0); return pixels; }
   private static Dictionary<string, Media.Color> Snapshot(Wpf.ResourceDictionary resources) =>
-    resources.Keys.Cast<string>().ToDictionary(key => key, key => Color(resources, key));
+    resources.Keys.Cast<string>().Where(key => key != "CaptionLogo").ToDictionary(key => key, key => Color(resources, key));
   private static Media.Color Color(Wpf.ResourceDictionary resources, string key) => ((Media.SolidColorBrush)resources[key]).Color;
   private static Media.Color Parse(string value) => (Media.Color)Media.ColorConverter.ConvertFromString(value);
   private static double Contrast(Media.Color a, Media.Color b)

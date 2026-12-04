@@ -5,12 +5,13 @@ namespace CodexDreamSkin.Manager;
 
 internal sealed class WallpaperConnectionPendingException(string message) : Exception(message);
 
-internal sealed class DreamSkinService : IDisposable
+internal sealed partial class DreamSkinService : IDisposable
 {
   private readonly RuntimeProvisioner _runtime;
   private readonly IWallpaperHost _wallpaperHost;
   private readonly Func<bool> _clientRunningProbe;
   private readonly string _nativeDataRoot;
+  private readonly Func<IReadOnlyCollection<string>> _steamLibraries;
   private readonly WallpaperSceneRenderer _sceneRenderer;
   private readonly NativeSceneThemeStore _sceneThemes;
   private readonly Func<string, CancellationToken, Task<WallpaperRenderedScene?>> _readGeneratedImage;
@@ -36,17 +37,34 @@ internal sealed class DreamSkinService : IDisposable
   internal string NativeDataRoot => _nativeDataRoot;
 
   internal WallpaperAutoRenderMonitor CreateAutoRenderMonitor(WallpaperAutoRenderOptions options) =>
-    new(_nativeDataRoot, ListWallpaperEngineAsync, GenerateWallpaperMediaAsync, options);
+    new(_nativeDataRoot, ListWallpaperEngineAsync, GenerateWallpaperMediaAsync, options, engineRunning: _sceneRenderer.IsEngineRunning);
 
   internal async Task<WallpaperAutoRenderResult> GenerateWallpaperMediaAsync(WallpaperAutoRenderRequest request,
     IProgress<WallpaperAutoRenderProgress> progress, CancellationToken token)
   {
     var artifacts = new List<WallpaperAutoRenderArtifact>();
-    if (request.Item.Kind == WallpaperKind.Scene)
+    if (request.Item.ProjectType == WorkshopProjectType.Web && request.GenerateVideo)
+    {
+      var project = ReadWorkshopProject(request.Item.WorkshopRoot, request.Item.WorkshopId);
+      if (project.Item.ProjectType != WorkshopProjectType.Web ||
+          !string.Equals(project.Item.MediaPath, request.Item.MediaPath, StringComparison.OrdinalIgnoreCase))
+        throw new InvalidDataException("工坊项目已更改，未开始网页录制。");
+      if (project.CoverPath is { } cover)
+      {
+        progress.Report(new(5, "正在保存原工坊封面…"));
+        var still = await TrackPreparation(cancellation => Task.Run(() => SaveFrame(ReadCover(cover, cancellation), cancellation), cancellation), token);
+        artifacts.Add(new(still.Path, new FileInfo(still.Path).Length, still.Sha256));
+      }
+      var movie = await TrackPreparation(cancellation => _sceneRenderer.RenderWebVideoAsync(project.Item.MediaPath, request.VideoSeconds,
+        cancellation, new InlineProgress<string>(stage => progress.Report(new(35, stage))), request.SourceFingerprint), token);
+      artifacts.Add(new(movie.Path, new FileInfo(movie.Path).Length, movie.Sha256));
+    }
+    else if (request.Item.Kind == WallpaperKind.Scene)
     {
       var scene = await RenderSceneAsync(request.Item.MediaPath, token,
         new InlineProgress<string>(stage => progress.Report(new(5, stage))), request.SourceFingerprint);
       artifacts.Add(new(scene.Path, new FileInfo(scene.Path).Length, scene.Sha256));
+      SceneStillReady?.Invoke(request.Item);
       progress.Report(new(request.GenerateVideo ? 25 : 100, "原始分辨率静态图已保存"));
       if (request.GenerateVideo)
       {
@@ -71,8 +89,7 @@ internal sealed class DreamSkinService : IDisposable
     TrackPreparation(cancellation => _readGeneratedImage(scenePath, cancellation), token);
 
   internal Task<string?> ReadGeneratedVideoPathAsync(string scenePath, int seconds, CancellationToken token) =>
-    TrackPreparation(cancellation => Task.Run(() => { cancellation.ThrowIfCancellationRequested(); return _sceneRenderer.TryReadCachedVideo(scenePath, seconds,
-      requireCurrentSource: File.Exists(scenePath))?.Path; }, cancellation), token);
+    TrackPreparation(cancellation => Task.Run(() => ExistingSceneMovies(scenePath, seconds, cancellation).FirstOrDefault()?.Path, cancellation), token);
 
   private Task<WallpaperRenderedScene> RenderSceneAsync(string path, CancellationToken token,
     IProgress<string>? progress = null, string? fingerprint = null) =>
@@ -163,11 +180,13 @@ internal sealed class DreamSkinService : IDisposable
   public DreamSkinService(RuntimeProvisioner runtime,
     Func<string, IReadOnlyList<string>, CancellationToken, Task<ProcessResult>>? execute = null,
     IWallpaperHost? wallpaperHost = null, string? nativeDataRoot = null, Func<bool>? clientRunningProbe = null,
-    Func<string, CancellationToken, Task<WallpaperRenderedScene?>>? readGeneratedImage = null)
+    Func<string, CancellationToken, Task<WallpaperRenderedScene?>>? readGeneratedImage = null, Func<bool>? engineRunningProbe = null,
+    Func<IReadOnlyCollection<string>>? steamLibraries = null)
   {
     _runtime = runtime;
+    _steamLibraries = steamLibraries ?? (execute is null ? WallpaperSceneRenderer.SteamLibraries : () => Array.Empty<string>());
     _nativeDataRoot = Path.GetFullPath(nativeDataRoot ?? Path.Combine(AppContext.BaseDirectory, "native-wallpaper-cache"));
-    _sceneRenderer = new WallpaperSceneRenderer(Path.Combine(_nativeDataRoot, "scene-renders"));
+    _sceneRenderer = new WallpaperSceneRenderer(Path.Combine(_nativeDataRoot, "scene-renders"), engineRunningProbe);
     _readGeneratedImage = readGeneratedImage ?? ((path, token) => Task.Run(() =>
       { token.ThrowIfCancellationRequested(); return _sceneRenderer.TryReadCached(path, requireCurrentSource: true, token: token); }, token));
     _sceneThemes = new NativeSceneThemeStore(Path.Combine(_nativeDataRoot, "saved-scenes"));
@@ -196,12 +215,23 @@ internal sealed class DreamSkinService : IDisposable
     try
     {
       ReportApplyProgress(5, "正在准备壁纸…");
-      if (item.Source == WallpaperSource.WallpaperEngine && item.Kind == WallpaperKind.Scene)
+      if (item.Source == WallpaperSource.WallpaperEngine || (item.Kind == WallpaperKind.Video && presentation.MediaMode == WallpaperMediaMode.Still))
       {
-        ReportApplyProgress(8, "正在准备完整场景图片…");
-        var rendered = await ResolveRenderedSceneAsync(item, applying.Token,
-          new InlineProgress<string>(message => ReportApplyProgress(8, message)));
-        await ApplyRenderedSceneAsync(rendered, item.Name, applying.Token, presentation);
+        var media = await ResolveWorkshopMediaAsync(item, presentation.MediaMode, forApply: true, applying.Token);
+        if (media.OriginalStream is { } original)
+        {
+          var clients = await ReadOfficialClientsAsync(applying.Token);
+          await ActivateMediaAsync(new SavedTheme("native-workshop-original", item.Name, WallpaperKind.Video), original.MediaPath,
+            clients, applying.Token, presentation, original: original);
+        }
+        else if (media.Source == WallpaperSource.RenderedScene)
+        {
+          var scene = await Task.Run(() => RenderedSceneFiles.Read(media.WallpaperEngineReference!, applying.Token), applying.Token);
+          await ApplyRenderedSceneAsync(scene, item.Name, applying.Token, presentation);
+        }
+        else if (media.Source == WallpaperSource.WallpaperEngine && media.Path == item.Path)
+          await ApplyWallpaperEngineAsync(item.Path, applying.Token, presentation);
+        else await ApplyWallpaperAsync(media.Path, applying.Token, presentation);
       }
       else if (item.Source == WallpaperSource.RenderedScene)
       {
@@ -209,8 +239,6 @@ internal sealed class DreamSkinService : IDisposable
           ?? throw new InvalidDataException("本地场景图片缺少来源记录。"), applying.Token), applying.Token);
         await ApplyRenderedSceneAsync(rendered, item.Name, applying.Token, presentation);
       }
-      else if (item.Source == WallpaperSource.WallpaperEngine)
-        await ApplyWallpaperEngineAsync(item.Path, applying.Token, presentation);
       else await ApplyWallpaperAsync(item.Path, applying.Token, presentation);
       applying.Token.ThrowIfCancellationRequested();
       if (_appliedTheme is not null)
@@ -282,7 +310,8 @@ internal sealed class DreamSkinService : IDisposable
   }
 
   private async Task ActivateMediaAsync(SavedTheme theme, string mediaPath, string[] clients,
-    CancellationToken cancellationToken, WallpaperPresentation? presentation, WallpaperRenderedScene? rendered = null)
+    CancellationToken cancellationToken, WallpaperPresentation? presentation, WallpaperRenderedScene? rendered = null,
+    WorkshopOriginalStream? original = null)
   {
     if (!Path.IsPathFullyQualified(mediaPath) || !File.Exists(mediaPath))
       throw new InvalidOperationException("壁纸文件已经移动或不可读取。");
@@ -301,7 +330,8 @@ internal sealed class DreamSkinService : IDisposable
     finally { _cacheGate.Release(); }
     try
     {
-      await _wallpaperHost.ApplyAsync(mediaPath, theme.Kind, clients, cancellationToken, presentation);
+      if (original is null) await _wallpaperHost.ApplyAsync(mediaPath, theme.Kind, clients, cancellationToken, presentation);
+      else await _wallpaperHost.ApplyOriginalAsync(original, clients, cancellationToken, presentation);
       ReportApplyProgress(94, "正在完成应用…");
       _appliedTheme = theme;
       _appliedMediaPath = mediaPath;
@@ -342,44 +372,57 @@ internal sealed class DreamSkinService : IDisposable
       clients, cancellationToken, presentation, scene);
   }
 
-  private async Task<WallpaperRenderedScene> ResolveRenderedSceneAsync(WallpaperItem item,
-    CancellationToken token, IProgress<string>? progress = null)
-  {
-    // Once exported, the finished picture is usable without Wallpaper Engine
-    // or the workshop source. Reimport explicitly regenerates changed scenes.
-    if (RenderedSceneFiles.HasReference(item.WallpaperEngineReference))
-      return await Task.Run(() => RenderedSceneFiles.Read(item.WallpaperEngineReference!, token), token);
-    return await RenderSceneAsync(item.Path, token, progress);
-  }
-
   internal async Task<WallpaperItem> PrepareWallpaperEngineImportAsync(WallpaperEngineItem item,
-    CancellationToken token, IProgress<string>? progress = null)
+    CancellationToken token, IProgress<string>? progress = null, int videoSeconds = 10)
   {
-    var reference = new WallpaperEngineReference { WorkshopId = item.WorkshopId, WorkshopRoot = item.WorkshopRoot,
-      RelativePath = item.RelativePath, Name = item.Name };
+    if (WorkshopProjectedCover.IsProject(item))
+      return await Task.Run(() =>
+      {
+        token.ThrowIfCancellationRequested();
+        var project = ReadWorkshopProject(item.WorkshopRoot, item.WorkshopId);
+        WallpaperAutoRenderMonitor.CheckCatalogDownload(project.Item, token);
+        return project.AsLibraryItem();
+      }, token);
+    if (WorkshopOriginalStream.IsLargeVideo(item))
+    {
+      await Task.Run(() =>
+      {
+        if (!IsTrustedVideoWorkshop(item.WorkshopRoot)) throw new InvalidDataException("工坊视频必须来自已登记的 Steam 库。");
+        WallpaperAutoRenderMonitor.CheckCatalogDownload(item, token);
+      }, token);
+      return WorkshopMediaFiles.AsLibraryItem(item);
+    }
+    var libraryItem = WorkshopMediaFiles.AsLibraryItem(item);
     if (item.Kind == WallpaperKind.Scene)
     {
       var fingerprint = await Task.Run(() => WallpaperAutoRenderMonitor.ReadSourceFingerprint(item, token), token);
-      var rendered = await RenderSceneAsync(item.MediaPath, token, progress, fingerprint);
-      reference = RenderedSceneFiles.Attach(reference, rendered);
+      try
+      {
+        var rendered = await RenderSceneAsync(item.MediaPath, token, progress, fingerprint);
+        libraryItem = libraryItem with { WallpaperEngineReference = RenderedSceneFiles.Attach(libraryItem.WallpaperEngineReference!, rendered) };
+      }
+      catch (WallpaperEngineNotRunningException)
+      {
+        // The package and canvas have been validated. Keep the source identity;
+        // the catalog links full output later, without enqueueing another card.
+        progress?.Report("场景已入库，等待打开 Wallpaper Engine");
+      }
+      var cachedMovie = await ReadGeneratedVideoPathAsync(item.MediaPath, videoSeconds, token);
+      if (cachedMovie is not null)
+      {
+        libraryItem.WallpaperEngineReference!.RenderedVideoPath = cachedMovie;
+        libraryItem.WallpaperEngineReference.RenderedVideoSha256 = Path.GetFileNameWithoutExtension(cachedMovie);
+      }
     }
     else if (item.Kind != WallpaperKind.Video || !File.Exists(item.MediaPath))
       throw new InvalidDataException("这个项目没有可用的本地图片或视频，或尚未下载完成。");
-    return new WallpaperItem(item.MediaPath, item.Name, Path.GetExtension(item.MediaPath).ToUpperInvariant(),
-      item.Kind, item.Length, File.GetLastWriteTime(item.MediaPath), WallpaperSource.WallpaperEngine, reference);
+    else if (new FileInfo(item.MediaPath).Length > WallpaperOriginalVideoStore.MaximumBytes)
+      throw new InvalidDataException("工坊视频大小已改变，请刷新列表后重试。");
+    return libraryItem;
   }
 
-  internal Task<WallpaperItem> GetPreviewWallpaperAsync(WallpaperItem item, CancellationToken token = default) =>
-    TrackPreparation(cancellation => Task.Run(() =>
-    {
-      cancellation.ThrowIfCancellationRequested();
-      if (item.Kind != WallpaperKind.Scene) return item;
-      var scene = RenderedSceneFiles.HasReference(item.WallpaperEngineReference)
-        ? RenderedSceneFiles.Read(item.WallpaperEngineReference!, cancellation) : _sceneRenderer.TryReadCached(item.Path, token: cancellation);
-      if (scene is null) return item;
-      var reference = item.WallpaperEngineReference ?? new WallpaperEngineReference();
-      return RenderedSceneFiles.AsWallpaper(scene, item.Name, RenderedSceneFiles.Attach(reference, scene));
-    }, cancellation), token);
+  internal Task<WallpaperItem> GetPreviewWallpaperAsync(WallpaperItem item, CancellationToken token = default,
+    WallpaperMediaMode mode = WallpaperMediaMode.Auto) => ResolveWorkshopMediaAsync(item, mode, false, token);
 
   public async Task<IReadOnlyList<WallpaperEngineItem>> ListWallpaperEngineAsync(CancellationToken cancellationToken = default)
   {
@@ -388,7 +431,18 @@ internal sealed class DreamSkinService : IDisposable
     using var response = JsonDocument.Parse(result.StandardOutput);
     if (!response.RootElement.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
       throw new InvalidOperationException("Wallpaper Engine 壁纸列表响应无效。");
-    return items.EnumerateArray().Select(ParseWallpaperEngineItem).ToArray();
+    var listed = items.EnumerateArray().Select(ParseWallpaperEngineItem).ToArray();
+    return await Task.Run(() => WorkshopDownloadCatalog.Merge(listed, _steamLibraries(), cancellationToken), cancellationToken);
+  }
+
+  internal IReadOnlyCollection<string> WorkshopContentRoots() => _steamLibraries().Select(WorkshopDownloadCatalog.ContentRoot).ToArray();
+
+  private WorkshopProjectedCover ReadWorkshopProject(string root, string id)
+  {
+    if (!WorkshopContentRoots().Contains(root, StringComparer.OrdinalIgnoreCase) ||
+        !WorkshopProjectedCover.TryRead(root, id, out var project))
+      throw new InvalidDataException("工坊项目不在已登记的 Steam 游戏库中，或说明文件尚不可读。");
+    return project;
   }
 
   public async Task<SavedTheme> ApplyWallpaperEngineAsync(string mediaPath, CancellationToken cancellationToken = default,
@@ -446,6 +500,8 @@ internal sealed class DreamSkinService : IDisposable
       throw new InvalidOperationException("请等待当前应用完成，再保存主题。");
     if (_storeGeneration is null || _storeGeneration != _wallpaperHost.ActiveGeneration)
       throw new InvalidOperationException("请选择要保存的壁纸并点击「应用」，成功后再保存，避免保存到播放失败的壁纸。");
+    if (_appliedTheme?.Id == "native-workshop-original")
+      throw new InvalidOperationException("大型工坊原视频已保存在壁纸库，可从分组或收藏再次应用。独立主题文件支持 128 MiB 以内的视频。");
     if (_renderedHistory.TryGetValue(_wallpaperHost.ActiveGeneration, out var rendered))
       return await Task.Run(() => _sceneThemes.Save(name, rendered, cancellationToken), cancellationToken);
     var result = await RunManagerCommandAsync(new[] { "-Action", "SaveTheme", "-Name", name.Trim() }, cancellationToken);

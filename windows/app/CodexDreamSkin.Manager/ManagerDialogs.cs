@@ -154,7 +154,9 @@ internal static class ManagerDialogs
       fullPreview: async (item, cancellation) =>
       {
         var scene = await model.GetWallpaperEngineFullPreviewAsync(item, cancellation);
-        return scene is null ? null : await WallpaperImportPreview.LoadRenderedSceneAsync(scene, cancellation);
+        if (scene is null) return null;
+        var preview = await WallpaperImportPreview.LoadRenderedSceneAsync(scene, cancellation);
+        return item.Kind == WallpaperKind.Video ? preview with { Kind = WallpaperImportPreviewKind.VideoFrame } : preview;
       });
     holder.Window = window;
     void OwnerClosed(object? sender, EventArgs args) { if (!window.IsClosed) window.Close(); }

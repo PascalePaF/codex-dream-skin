@@ -137,7 +137,7 @@ internal static class ManagerA9MonitorUiSelfTest
     var card = new WallpaperCard(new WallpaperItem(path, reference.Name, ".PKG", WallpaperKind.Scene, 1, DateTime.UtcNow,
       WallpaperSource.WallpaperEngine, reference));
     var menu = fixture.Window.BuildWallpaperContextMenu(card);
-    Require(menu.Items.OfType<Controls.MenuItem>().SingleOrDefault(item => item.Name == "AddGeneratedVideoMenuItem") is { Header: "添加已生成的视频" },
+    Require(menu.Items.OfType<Controls.MenuItem>().SingleOrDefault(item => item.Name == "AddGeneratedVideoMenuItem") is { Header: "载入已生成的动态视频" },
       "Scene context menu has no explicit generated-video library action.");
     menu = fixture.Window.BuildWallpaperContextMenu(fixture.Model.Wallpapers[0]);
     Require(!menu.Items.OfType<Controls.MenuItem>().Any(item => item.Name == "AddGeneratedVideoMenuItem"),
