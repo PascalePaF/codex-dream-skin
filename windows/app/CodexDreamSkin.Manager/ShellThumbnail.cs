@@ -6,6 +6,24 @@ namespace CodexDreamSkin.Manager;
 
 internal static class ShellThumbnail
 {
+  internal static System.Windows.Media.Imaging.BitmapSource? GetSource(string path, int width, int height)
+  {
+    using var image = Get(path, width, height) as Bitmap;
+    if (image is null) return null;
+    var data = image.LockBits(new Rectangle(0, 0, image.Width, image.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+    try
+    {
+      var stride = checked(image.Width * 4);
+      var pixels = new byte[checked(stride * image.Height)];
+      for (var row = 0; row < image.Height; row++)
+        Marshal.Copy(IntPtr.Add(data.Scan0, row * data.Stride), pixels, row * stride, stride);
+      var source = System.Windows.Media.Imaging.BitmapSource.Create(image.Width, image.Height, 96, 96,
+        System.Windows.Media.PixelFormats.Pbgra32, null, pixels, stride);
+      source.Freeze(); return source;
+    }
+    finally { image.UnlockBits(data); }
+  }
+
   [Flags]
   private enum ThumbnailOptions
   {

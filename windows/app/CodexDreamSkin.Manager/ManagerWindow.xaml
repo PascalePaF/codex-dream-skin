@@ -364,14 +364,27 @@
     </Border>
 
     <Border x:Name="SettingsPage" Grid.Row="1" Grid.Column="2" Grid.ColumnSpan="3" Background="{DynamicResource CanvasBrush}"
-            Visibility="Collapsed">
-      <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="38,30,38,40" MaxWidth="800" HorizontalAlignment="Stretch">
-          <Grid Margin="0,0,0,30"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+            Visibility="Collapsed" SizeChanged="OnSettingsPageSizeChanged">
+      <Grid Margin="22,22,18,16">
+        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+          <Grid Margin="0,0,0,20"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
             <TextBlock Text="设置" FontSize="25" FontWeight="SemiBold" />
             <Button x:Name="BackToLibraryButton" Grid.Column="1" Content="返回壁纸库" Style="{StaticResource QuietButton}" Click="OnBackToLibrary" />
           </Grid>
-          <TextBlock Text="Wallpaper Engine 自动生成" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,12" />
+        <Grid Grid.Row="1">
+          <Grid.ColumnDefinitions><ColumnDefinition x:Name="SettingsOutlineColumn" Width="160" /><ColumnDefinition Width="18" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+          <Border x:Name="SettingsOutlinePanel" Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="8">
+            <ListBox x:Name="SettingsOutline" DisplayMemberPath="Label" SelectionChanged="OnSettingsSectionChanged"
+                     KeyboardNavigation.TabNavigation="Once" AutomationProperties.Name="设置分类">
+              <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+                <Setter Property="Padding" Value="10,11" /><Setter Property="MinHeight" Value="42" />
+              </Style></ListBox.ItemContainerStyle>
+            </ListBox>
+          </Border>
+          <ScrollViewer x:Name="SettingsScroll" Grid.Column="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                        ScrollChanged="OnSettingsScrollChanged" CanContentScroll="False" AutomationProperties.Name="设置内容">
+        <StackPanel x:Name="SettingsContents" Margin="0,0,14,12" MaxWidth="800" HorizontalAlignment="Stretch">
+          <TextBlock x:Name="SettingsGenerationHeading" Text="Wallpaper Engine 自动生成" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,12" TextWrapping="Wrap" />
           <Border x:Name="AutoGenerationSection" Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="20">
             <StackPanel>
               <TextBlock Text="发现新下载后生成原尺寸 PNG，可同时录制 4K 视频。" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,18" />
@@ -404,7 +417,7 @@
               </WrapPanel>
             </StackPanel>
           </Border>
-          <TextBlock Text="性能控制" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
+          <TextBlock x:Name="SettingsPerformanceHeading" Text="性能控制" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
           <Border x:Name="PerformanceSection" Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="20">
             <StackPanel>
               <TextBlock Text="控制后台自动生成的时机；单张壁纸的播放暂停仍在高级选项中设置。" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,0,0,18" />
@@ -415,7 +428,7 @@
                   Value="{Binding GenerationIdleSeconds, Mode=TwoWay}" IsEnabled="{Binding GenerateOnlyWhenIdle}" Margin="0,20,0,0" MaxWidth="360" HorizontalAlignment="Left" Width="320" ValidationFailed="OnAdvancedValidationFailed" />
             </StackPanel>
           </Border>
-          <TextBlock Text="缓存管理" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
+          <TextBlock x:Name="SettingsCacheHeading" Text="缓存管理" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
           <Border x:Name="CacheSection" Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="20">
             <StackPanel>
               <TextBlock Text="{Binding CacheSummary}" TextWrapping="Wrap" />
@@ -432,7 +445,7 @@
               <TextBlock Text="{Binding CacheResult}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,8,0,0" />
             </StackPanel>
           </Border>
-          <TextBlock Text="软件更新" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
+          <TextBlock x:Name="SettingsUpdateHeading" Text="软件更新" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
           <Border x:Name="UpdateSection" Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="20">
             <StackPanel>
               <TextBlock Text="{Binding Version}" FontWeight="SemiBold" />
@@ -448,7 +461,7 @@
               </WrapPanel>
             </StackPanel>
           </Border>
-          <TextBlock Text="壁纸库" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
+          <TextBlock x:Name="SettingsLibraryHeading" Text="壁纸库" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
           <Border Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="20">
             <StackPanel>
               <TextBlock Text="{Binding LibraryPath}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,15" />
@@ -460,7 +473,7 @@
               </Border>
             </StackPanel>
           </Border>
-          <TextBlock Text="管理器" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
+          <TextBlock x:Name="SettingsManagerHeading" Text="管理器" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
           <Border Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="20">
             <StackPanel>
               <CheckBox Content="开机启动管理器" IsChecked="{Binding StartWithWindows, Mode=TwoWay}" />
@@ -475,10 +488,13 @@
               <Button Content="重置三栏比例" HorizontalAlignment="Left" Click="OnResetLayout" Margin="0,22,0,0" />
             </StackPanel>
           </Border>
-          <TextBlock Text="主题" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
-          <Border Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="20"><Button Content="已保存主题" HorizontalAlignment="Left" Click="OnSavedThemes" /></Border>
+          <TextBlock x:Name="SettingsThemesHeading" Text="主题" FontSize="15" FontWeight="SemiBold" Margin="0,28,0,12" />
+          <Border x:Name="SavedThemesSection" Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="20"><Button Content="已保存主题" HorizontalAlignment="Left" Click="OnSavedThemes" /></Border>
+          <Border x:Name="SettingsEndSpacing" Height="0" IsHitTestVisible="False" />
         </StackPanel>
       </ScrollViewer>
+        </Grid>
+      </Grid>
     </Border>
 
     <Border x:Name="ThemesPage" Grid.Row="1" Grid.Column="2" Grid.ColumnSpan="3" Background="{DynamicResource CanvasBrush}" Visibility="Collapsed">

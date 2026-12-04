@@ -6,7 +6,7 @@ Image and video wallpapers for a normally launched official Codex desktop window
 
 [简体中文](README.md) · [Downloads](https://github.com/PascalePaF/codex-dream-skin/releases) · [Changes](CUSTOM_CHANGELOG.md) · [Issues](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). Current product version: **V1.0.0.A12**. It is an independent project, not an official OpenAI product, and does not take over how Codex starts. See [NOTICE](NOTICE.md) for attribution and branding, and [LICENSE](LICENSE) for the MIT software license.
+This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). Current product version: **V1.0.0.A13**. It is an independent project, not an official OpenAI product, and does not take over how Codex starts. See [NOTICE](NOTICE.md) for attribution and branding, and [LICENSE](LICENSE) for the MIT software license.
 
 ## Features
 
@@ -14,6 +14,9 @@ This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-D
 - Local images, videos and downloaded Wallpaper Engine projects, with groups, reordering, rename and search.
 - Filter by type, source and favorites; sort, mark ranges with Ctrl/Shift, assign groups and remove library references in batches.
 - Removing a library item preserves the other cards, decoded thumbnails, scroll position and unaffected preview.
+- Visible thumbnails load first, with bounded parallel decoding and memory reuse across scrolling, filtering and group changes; original aspect ratios are retained.
+- Settings includes a fixed section outline with click-to-jump navigation and scroll-synchronized highlighting.
+- Steam manifest changes wait for a stable snapshot; successful source/output verification clears resolved historical errors while retaining genuine unresolved failures.
 - Imports run in an appendable background queue. Minimize or close the import window while working; unfinished tasks survive normal exit.
 - Wallpaper Engine imports have uncropped previews, multiple selection and search. Scene projects are rendered at their original canvas size and saved as local PNGs, with progress, cancellation and individual failure reports.
 - Background monitoring prepares original-size images and 4K MP4s after downloaded files stabilize. Persistent output records prevent duplicate work; pause, image-only processing and 5/10/15/30-second clips are available.

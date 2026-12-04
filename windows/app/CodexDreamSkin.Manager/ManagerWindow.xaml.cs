@@ -101,6 +101,8 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     DisplayModeSelector.ItemsSource = displayModes;
     ExpandedDisplayModeSelector.ItemsSource = displayModes;
     InitializeLibraryFilters();
+    InitializeSettingsNavigation();
+    InitializeThumbnailViewport();
     CardSizeSelector.ItemsSource = new[] { new UiChoice<int>(180, "小"), new UiChoice<int>(226, "中"), new UiChoice<int>(300, "大") };
     CloseBehaviorSelector.ItemsSource = new[] { new UiChoice<bool>(true, "隐藏到托盘"), new UiChoice<bool>(false, "退出管理器") };
     GenerationDurationSelector.ItemsSource = new[] { new UiChoice<int>(5, "5 秒"), new UiChoice<int>(10, "10 秒"),
@@ -174,6 +176,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   {
     if (_disposed) return;
     _disposed = true;
+    DisposeThumbnailViewport();
     _previewRequest++;
     _previewCancellation?.Cancel();
     _statusTimer.Stop();
@@ -611,7 +614,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     _themesPageOpen = false;
     _viewModel.IsSettingsPage = true;
     UpdateContentVisibility();
-    Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => { if (!_disposed) AutoGenerationSection.BringIntoView(); }));
+    Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => { if (!_disposed) NavigateSettingsSection(0); }));
   }
   private async void OnToggleGenerationPause(object sender, RoutedEventArgs args) => await _viewModel.ToggleGenerationPauseAsync();
   private void OnOpenGeneratedFolder(object sender, RoutedEventArgs args) => _viewModel.OpenGeneratedFolder();

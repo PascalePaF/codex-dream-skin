@@ -6,7 +6,7 @@
 
 [English](README.en.md) · [下载安装包](https://github.com/PascalePaF/codex-dream-skin/releases) · [版本记录](CUSTOM_CHANGELOG.md) · [问题反馈](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**，当前版本 **V1.0.0.A12**。本项目并非 OpenAI 官方产品，也不要求通过本软件启动 Codex。软件代码采用 MIT 许可证，来源及图标说明见 [NOTICE](NOTICE.md)。
+这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**，当前版本 **V1.0.0.A13**。本项目并非 OpenAI 官方产品，也不要求通过本软件启动 Codex。软件代码采用 MIT 许可证，来源及图标说明见 [NOTICE](NOTICE.md)。
 
 ## 功能
 
@@ -14,6 +14,9 @@
 - 图片、视频与已下载的 Wallpaper Engine 项目统一管理；支持分组、拖动排序、重命名和搜索。
 - 类型、来源、收藏筛选和排序；勾选及 Ctrl/Shift 批量选择、分组整理与移除。
 - 库内移除只更新对应卡片，其余缩略图、滚动位置和未受影响的预览保持。
+- 缩略图优先加载当前可见区域，有界并行解码与内存复用减少滚动、筛选及分组切换时的重复处理，保持完整比例。
+- 设置页提供固定分类大纲，点击跳转，滚动时同步高亮当前分类。
+- Steam 更新下载清单时自动等待稳定快照；成功重新核验来源与成品后清除已恢复的旧错误，保留未解决的真实错误。
 - 导入在独立后台队列执行，可继续追加，导入窗可最小化或关闭；正常退出保留未完成任务。
 - Wallpaper Engine 导入提供完整比例预览、多选与搜索；场景项目自动渲染原画布并保存本地 PNG，支持进度、取消及逐项失败说明。
 - 后台监测 Wallpaper Engine 下载，文件稳定后逐项生成原尺寸静态图与 4K MP4；持久缓存避免重复处理，支持暂停、仅生成图片和 5/10/15/30 秒视频。

@@ -384,6 +384,9 @@ internal static class SelfTest
       ManagerA12BackendSelfTest.Run();
       ManagerA12CacheServiceSelfTest.Run(runtime);
       ManagerA12LifecycleSelfTest.Run(runtime);
+      ManagerA13SteamSelfTest.Run();
+      ManagerA13SettingsSelfTest.Run(runtime);
+      ManagerA13ThumbnailSelfTest.Run(runtime);
       ManagerA8ChromeSelfTest.Run();
       ManagerA8BorderSelfTest.Run();
       ManagerA8UiSelfTest.Run(runtime);

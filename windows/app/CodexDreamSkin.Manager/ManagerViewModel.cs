@@ -22,7 +22,7 @@ internal abstract class ObservableState : INotifyPropertyChanged
   }
 }
 
-internal readonly record struct WallpaperThumbnailSource(string Path, long Length, DateTime LastWriteTimeUtc)
+internal readonly record struct WallpaperThumbnailSource(string Path, long Length, DateTime LastWriteTimeUtc, string? ContentIdentity = null)
 {
   public static WallpaperThumbnailSource Read(WallpaperItem item)
   {
@@ -30,7 +30,9 @@ internal readonly record struct WallpaperThumbnailSource(string Path, long Lengt
     try
     {
       var file = new FileInfo(path);
-      return file.Exists ? new(path, file.Length, file.LastWriteTimeUtc) : new(path, -1, DateTime.MinValue);
+      return file.Exists ? new(path, file.Length, file.LastWriteTimeUtc,
+        string.Equals(path, item.WallpaperEngineReference?.RenderedImagePath, StringComparison.OrdinalIgnoreCase)
+          ? item.WallpaperEngineReference?.RenderedImageSha256 : null) : new(path, -1, DateTime.MinValue);
     }
     catch (Exception error) when (error is IOException or UnauthorizedAccessException)
     { return new(path, -1, DateTime.MinValue); }
@@ -38,7 +40,14 @@ internal readonly record struct WallpaperThumbnailSource(string Path, long Lengt
 
   public bool SameAs(WallpaperThumbnailSource other) =>
     string.Equals(Path, other.Path, StringComparison.OrdinalIgnoreCase) &&
-    Length == other.Length && LastWriteTimeUtc == other.LastWriteTimeUtc;
+    Length == other.Length && LastWriteTimeUtc == other.LastWriteTimeUtc &&
+    string.Equals(ContentIdentity, other.ContentIdentity, StringComparison.OrdinalIgnoreCase);
+
+  internal bool MatchesFile()
+  {
+    try { var file = new FileInfo(Path); return file.Exists && file.Length == Length && file.LastWriteTimeUtc == LastWriteTimeUtc; }
+    catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
+  }
 }
 
 internal sealed class WallpaperCard : ObservableState
@@ -113,6 +122,9 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   private CancellationTokenSource? _presentationSaveDelay;
   private readonly Func<string, string?, CancellationToken, Task<IReadOnlyList<WallpaperItem>>> _loadLibrary;
   private readonly Dictionary<WallpaperCard, (long Revision, Task Task)> _thumbnailLoads = new();
+  private readonly object _thumbnailLoadGate = new();
+  private readonly WallpaperThumbnailCache _thumbnailCache;
+  internal (long Bytes, int Entries, int Decodes, int Hits, int PeakWorkers, int PeakPending) ThumbnailStatistics => _thumbnailCache.Statistics;
   private readonly bool _enableStartupIntegration;
   private readonly bool _enableAutoRender;
   private readonly SynchronizationContext? _uiContext;
@@ -162,11 +174,12 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   public ManagerViewModel(DreamSkinService service, SettingsStore store, bool enableStartupIntegration = true,
     WallpaperFileRemoval? fileRemoval = null,
     Func<string, string?, CancellationToken, Task<IReadOnlyList<WallpaperItem>>>? loadLibrary = null,
-    bool enableAutoRender = false, bool enableImportQueue = false)
+    bool enableAutoRender = false, bool enableImportQueue = false, WallpaperThumbnailCache? thumbnailCache = null)
   {
     _service = service; _store = store; _enableStartupIntegration = enableStartupIntegration;
     _enableAutoRender = enableAutoRender; _enableImportQueue = enableImportQueue; _uiContext = SynchronizationContext.Current;
     _loadLibrary = loadLibrary ?? new WallpaperCatalog().LoadAsync;
+    _thumbnailCache = thumbnailCache ?? new WallpaperThumbnailCache();
     _fileRemoval = fileRemoval ?? new WallpaperFileRemoval(Path.Combine(service.NativeDataRoot, "file-removal-journal"));
     _settings = store.Load();
     _draft = WallpaperPresentation.Default;
@@ -821,6 +834,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
         if (card.Refresh(entry.Item, entry.Source) && ReferenceEquals(card, SelectedWallpaper)) refreshPreview = true;
       }
       else card = new WallpaperCard(entry.Item, entry.Source);
+      if (card.Thumbnail is null && _thumbnailCache.TryGet(entry.Source, out var cached)) card.Thumbnail = cached;
       card.IsSelected = SameItem(card.Item, SelectedWallpaper?.Item);
       next.Add(card);
     }
@@ -884,10 +898,18 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   {
     try
     {
-      foreach (var card in cards)
+      var next = -1;
+      await Task.WhenAll(Worker(), Worker());
+      async Task Worker()
       {
-        token.ThrowIfCancellationRequested();
-        await EnsureThumbnailAsync(card).WaitAsync(token);
+        while (true)
+        {
+          token.ThrowIfCancellationRequested();
+          var index = Interlocked.Increment(ref next);
+          if (index >= cards.Count) return;
+          var card = cards[index];
+          await EnsureThumbnailAsync(card).WaitAsync(token);
+        }
       }
     }
     catch (OperationCanceledException) { }
@@ -895,28 +917,44 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     { if (!token.IsCancellationRequested) SetMessage("部分缩略图暂时无法读取。", true); }
   }
 
-  private Task EnsureThumbnailAsync(WallpaperCard card)
+  internal void PrioritizeWallpaperThumbnails(IReadOnlyList<WallpaperCard> cards)
+  {
+    if (_disposed) return;
+    // The viewport is already measured by the view; no file access occurs in
+    // this UI callback. Existing completed images are never cleared on scroll.
+    foreach (var card in cards.Take(96).Reverse())
+    {
+      if (card.Thumbnail is not null) continue;
+      _thumbnailCache.Prioritize(card.ThumbnailSource);
+      _ = EnsureThumbnailAsync(card, priority: true);
+    }
+  }
+
+  private Task EnsureThumbnailAsync(WallpaperCard card, bool priority = false)
   {
     if (card.Thumbnail is not null) return Task.CompletedTask;
     var revision = card.ThumbnailRevision;
-    if (_thumbnailLoads.TryGetValue(card, out var pending) && pending.Revision == revision) return pending.Task;
-    var task = LoadCardAsync(card.Item);
-    if (!task.IsCompleted) _thumbnailLoads[card] = (revision, task);
-    return task;
+    lock (_thumbnailLoadGate)
+    {
+      if (_thumbnailLoads.TryGetValue(card, out var pending) && pending.Revision == revision) return pending.Task;
+      var task = LoadCardAsync(card.Item, card.ThumbnailSource);
+      if (!task.IsCompleted) _thumbnailLoads[card] = (revision, task);
+      return task;
+    }
 
-    async Task LoadCardAsync(WallpaperItem item)
+    async Task LoadCardAsync(WallpaperItem item, WallpaperThumbnailSource source)
     {
       try
       {
         // A newer list scan may stop waiting, but unchanged cards can reuse the
         // same in-flight decode instead of starting all thumbnails over again.
-        var thumbnail = await Task.Run(() => LoadThumbnail(item), _lifetime.Token);
+        var thumbnail = await _thumbnailCache.GetAsync(source, _lifetime.Token, priority);
         if (_disposed || revision != card.ThumbnailRevision) return;
         card.Thumbnail = thumbnail;
         if (SelectedWallpaper is { Thumbnail: null } selected && SameItem(selected.Item, item) &&
             selected.ThumbnailSource.SameAs(card.ThumbnailSource)) selected.Thumbnail = thumbnail;
       }
-      catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+      catch (OperationCanceledException) { }
       catch (Exception error) when (error is IOException or ArgumentException or System.Runtime.InteropServices.ExternalException)
       {
         if (!_disposed && revision == card.ThumbnailRevision &&
@@ -925,22 +963,10 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       }
       finally
       {
-        if (_thumbnailLoads.TryGetValue(card, out var current) && current.Revision == revision) _thumbnailLoads.Remove(card);
+        lock (_thumbnailLoadGate)
+          if (_thumbnailLoads.TryGetValue(card, out var current) && current.Revision == revision) _thumbnailLoads.Remove(card);
       }
     }
-  }
-
-  private static ImageSource? LoadThumbnail(WallpaperItem item)
-  {
-    using var image = ShellThumbnail.Get(WallpaperEngineReferenceCatalog.GetPreviewPath(item), 720, 720);
-    if (image is null) return null;
-    using var stream = new MemoryStream();
-    image.Save(stream, System.Drawing.Imaging.ImageFormat.Png);
-    stream.Position = 0;
-    var bitmap = new BitmapImage();
-    bitmap.BeginInit(); bitmap.CacheOption = BitmapCacheOption.OnLoad; bitmap.StreamSource = stream;
-    bitmap.EndInit(); bitmap.Freeze();
-    return bitmap;
   }
 
   public async Task ApplyAsync()
@@ -1354,6 +1380,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     FinishSettingsEdit();
     if (FlushPresentationProfiles() is { } persistenceError) Program.AppendErrorLog(persistenceError);
     _disposed = true; _lifetime.Cancel(); _libraryLoad?.Cancel(); _searchDelay?.Cancel();
+    _thumbnailCache.Dispose();
     DisposeImportQueue();
     DisposeUpdates();
     // Normal UI exit awaited cleanup before closing. This also covers an
