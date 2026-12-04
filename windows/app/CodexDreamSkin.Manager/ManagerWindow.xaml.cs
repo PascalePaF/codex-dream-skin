@@ -36,9 +36,8 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   private bool _advancedOpen;
   private bool _expandedPreview;
   private bool _themesPageOpen;
-  private System.Windows.Rect? _collapsedWindowBounds;
-  private readonly double _collapsedMinWidth;
-  private readonly double _collapsedMinHeight;
+  private readonly double _designMinWidth;
+  private readonly double _designMinHeight;
   private readonly ManagerTheme _theme;
   private const string GroupDragFormat = "CodexDreamSkin.LibraryGroup";
   private System.Windows.Point? _groupDragOrigin;
@@ -72,8 +71,10 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     _previewSurface = previewCacheRoot is null ? new WallpaperPreviewSurface() : new WallpaperPreviewSurface(previewCacheRoot);
     _previewSurface.AllowAudio = false;
     InitializeComponent();
-    _collapsedMinWidth = MinWidth;
-    _collapsedMinHeight = MinHeight;
+    RefreshCanvasTools();
+    _designMinWidth = MinWidth;
+    _designMinHeight = MinHeight;
+    InitializeWindowPlacement();
     SmallPreviewHost.Content = _previewSurface;
     _previewSurface.MediaFailed += OnPreviewFailed;
     OfficialPreviewNotice.SetBinding(System.Windows.Controls.TextBlock.TextProperty,
@@ -142,7 +143,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
 
   private async void OnLoaded(object sender, RoutedEventArgs args)
   {
-    FitVisibleWindowToWorkArea();
+    RestoreWindowPlacement();
     await _viewModel.InitializeAsync();
     if (_disposed) return;
     if (_enableTray) _statusTimer.Start();
@@ -155,7 +156,8 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   {
     if (_disposed) return;
     Show();
-    if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+    if (WindowState == WindowState.Minimized)
+      WindowState = _normalPlacement?.Maximized == true ? WindowState.Maximized : WindowState.Normal;
     FitVisibleWindowToWorkArea();
     Activate();
     UpdatePreview();
@@ -178,6 +180,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
 
   private void OnClosing(object? sender, CancelEventArgs args)
   {
+    FlushWindowPlacement();
     if (_exitReady || _disposed) return;
     args.Cancel = true;
     if (_exitRequested) return;
@@ -190,6 +193,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   public void Dispose()
   {
     if (_disposed) return;
+    DisposeWindowPlacement();
     _disposed = true;
     ResourceStatusCard.Dispose();
     _copyNoticeTimer?.Stop();
@@ -388,6 +392,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     if (_disposed) return;
     if (!ReferenceEquals(_previewCard, _viewModel.SelectedWallpaper))
     {
+      ResetCanvasView();
       if (_previewCard is not null) _previewCard.PropertyChanged -= PreviewCardChanged;
       _previewCard = _viewModel.SelectedWallpaper;
       if (_previewCard is not null) _previewCard.PropertyChanged += PreviewCardChanged;
@@ -441,60 +446,9 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     if (_advancedOpen == open || _disposed) return;
     if (!open) SetPlaylistOpen(false);
     _advancedOpen = open;
-    AdvancedPage.Visibility = AdvancedDivider.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-    AdvancedColumn.Width = new GridLength(open ? 320 : 0);
-    AdvancedGutterColumn.Width = new GridLength(open ? 8 : 0);
-    SidebarColumn.MinWidth = open ? 150 : 180;
-    LibraryColumn.MinWidth = open ? 160 : 240;
-    PreviewColumn.MinWidth = open ? 210 : 285;
     AdvancedToggleButton.Content = ExpandedAdvancedButton.Content = open ? "收起高级" : "高级";
-    if (open && IsVisible && WindowState == WindowState.Normal)
-    {
-      _collapsedWindowBounds = new System.Windows.Rect(Left, Top, ActualWidth, ActualHeight);
-      ApplyWorkAreaBounds(_collapsedWindowBounds.Value, 328);
-    }
-    else if (!open)
-    {
-      if (_collapsedWindowBounds is { } previous && WindowState == WindowState.Normal)
-        ApplyWorkAreaBounds(previous);
-      _collapsedWindowBounds = null;
-    }
+    ArrangePlaylistPane();
     UpdateOfficialPreview();
-  }
-  private void FitVisibleWindowToWorkArea()
-  {
-    if (_disposed || !IsVisible || WindowState != WindowState.Normal) return;
-    ApplyWorkAreaBounds(new System.Windows.Rect(Left, Top, ActualWidth, ActualHeight));
-  }
-  private void ApplyWorkAreaBounds(System.Windows.Rect requested, double extraWidth = 0)
-  {
-    var work = CurrentWorkArea();
-    MinWidth = Math.Min(_collapsedMinWidth, work.Width);
-    MinHeight = Math.Min(_collapsedMinHeight, work.Height);
-    var bounds = ExpandedBounds(requested, work, extraWidth, new System.Windows.Size(MinWidth, MinHeight));
-    Left = bounds.X; Top = bounds.Y; Width = bounds.Width; Height = bounds.Height;
-  }
-  internal static System.Windows.Rect ExpandedBounds(System.Windows.Rect original, System.Windows.Rect workArea,
-    double extraWidth, System.Windows.Size minimum = default)
-  {
-    var width = Math.Min(workArea.Width, Math.Max(minimum.Width, original.Width + Math.Max(0, extraWidth)));
-    var height = Math.Min(workArea.Height, Math.Max(minimum.Height, original.Height));
-    var left = double.IsFinite(original.Left) ? original.Left : workArea.Left + (workArea.Width - width) / 2;
-    var top = double.IsFinite(original.Top) ? original.Top : workArea.Top + (workArea.Height - height) / 2;
-    var horizontalRoom = workArea.Width - width;
-    var verticalRoom = workArea.Height - height;
-    return new System.Windows.Rect(Math.Clamp(left, workArea.Left, workArea.Left + horizontalRoom),
-      Math.Clamp(top, workArea.Top, workArea.Top + verticalRoom), width, height);
-  }
-  private System.Windows.Rect CurrentWorkArea()
-  {
-    var handle = new WindowInteropHelper(this).Handle;
-    if (handle == IntPtr.Zero) return SystemParameters.WorkArea;
-    var work = Forms.Screen.FromHandle(handle).WorkingArea;
-    var transform = PresentationSource.FromVisual(this)?.CompositionTarget?.TransformFromDevice ?? Matrix.Identity;
-    var topLeft = transform.Transform(new System.Windows.Point(work.Left, work.Top));
-    var bottomRight = transform.Transform(new System.Windows.Point(work.Right, work.Bottom));
-    return new System.Windows.Rect(topLeft, bottomRight);
   }
   private void OnResetAdvanced(object? sender, EventArgs args) => _viewModel.ResetAdvancedSettings();
   private void OnSettingsEditStarted(object? sender, EventArgs args) => _viewModel.BeginSettingsEdit();
@@ -550,6 +504,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   internal void SetExpandedPreview(bool expanded)
   {
     if (_expandedPreview == expanded || _disposed) return;
+    ResetCanvasView();
     _expandedPreview = expanded;
     _officialPreviewRequest++;
     SmallPreviewHost.Content = null; ExpandedPreviewHost.Content = null;
@@ -565,6 +520,8 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     else
     {
       HideOfficialPreview();
+      _canvasViewportPixels = System.Drawing.Rectangle.Empty;
+      _previewSurface.CanvasRegion = System.Windows.Rect.Empty;
       _previewSurface.ReferencePixelSize = System.Drawing.Size.Empty;
     }
   }
@@ -626,7 +583,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
         var bottomRight = ExpandedPreviewStage.PointToScreen(new System.Windows.Point(stage.Width, stage.Height));
         pixels = System.Drawing.Rectangle.FromLTRB((int)Math.Round(topLeft.X) - origin.X, (int)Math.Round(topLeft.Y) - origin.Y,
           (int)Math.Round(bottomRight.X) - origin.X, (int)Math.Round(bottomRight.Y) - origin.Y);
-        status = _officialPreview.Update(source.Handle, pixels, _viewModel.RevealPercent, _officialPreviewExecutables);
+        status = _officialPreview.Update(source.Handle, pixels, _viewModel.RevealPercent, _officialPreviewExecutables, _previewCanvas);
       }
       else
       {
@@ -641,15 +598,21 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   }
   internal void ArrangeExpandedPreview(OfficialWindowPreviewStatus status, System.Drawing.Rectangle viewport, DpiScale dpi)
   {
-    // The native overlay and its wallpaper share one physical rectangle. With
-    // no official window, show the wallpaper on a canvas of its own aspect.
+    // Use the same clipped frame for DWM and the wallpaper, including at fractional DPI.
+    _canvasViewportPixels = viewport;
     var reference = status.Available ? status.SourceSize : _previewSurface.SourcePixelSize;
-    var frame = status.Available ? status.DestinationBounds : OfficialWindowPreview.FitBounds(viewport, reference);
+    CanvasWorkspace.ReferencePixels = reference;
+    var fallback = status.Available ? default : _previewCanvas.Layout(viewport, reference);
+    var frame = status.Available ? status.ImageBounds : fallback.ImageBounds;
+    var visible = status.Available ? status.DestinationBounds : fallback.VisibleBounds;
     _previewSurface.ReferencePixelSize = reference;
-    System.Windows.Controls.Canvas.SetLeft(ExpandedPreviewHost, frame.IsEmpty ? 0 : (frame.Left - viewport.Left) / dpi.DpiScaleX);
-    System.Windows.Controls.Canvas.SetTop(ExpandedPreviewHost, frame.IsEmpty ? 0 : (frame.Top - viewport.Top) / dpi.DpiScaleY);
-    ExpandedPreviewHost.Width = frame.Width / dpi.DpiScaleX;
-    ExpandedPreviewHost.Height = frame.Height / dpi.DpiScaleY;
+    _previewSurface.CanvasRegion = frame.IsEmpty || visible.IsEmpty || frame == (System.Drawing.RectangleF)visible ? System.Windows.Rect.Empty :
+      new System.Windows.Rect((visible.Left - frame.Left) / frame.Width, (visible.Top - frame.Top) / frame.Height,
+        visible.Width / frame.Width, visible.Height / frame.Height);
+    System.Windows.Controls.Canvas.SetLeft(ExpandedPreviewHost, visible.IsEmpty ? 0 : (visible.Left - viewport.Left) / dpi.DpiScaleX);
+    System.Windows.Controls.Canvas.SetTop(ExpandedPreviewHost, visible.IsEmpty ? 0 : (visible.Top - viewport.Top) / dpi.DpiScaleY);
+    ExpandedPreviewHost.Width = visible.Width / dpi.DpiScaleX;
+    ExpandedPreviewHost.Height = visible.Height / dpi.DpiScaleY;
   }
 
   internal void RestorePaneLayout()

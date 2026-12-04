@@ -8,6 +8,7 @@ internal sealed record OfficialWindowPreviewStatus(bool Available, Size SourceSi
   Rectangle DestinationBounds, string Message)
 {
   public byte SourceOpacity { get; init; } = 255;
+  public RectangleF ImageBounds { get; init; } = DestinationBounds;
   public static OfficialWindowPreviewStatus Hidden { get; } = new(false, Size.Empty, Rectangle.Empty, "");
 }
 
@@ -29,10 +30,10 @@ internal sealed class OfficialWindowPreview : IDisposable
   internal OfficialWindowPreview(IOfficialWindowPreviewNative native) => _native = native;
 
   // Bounds and SourceSize are physical pixels, not WPF DIPs. The caller uses
-  // TransformToDevice to convert its preview rectangle and lays its wallpaper
-  // under DestinationBounds with SourceSize as the full-size logical canvas.
+  // TransformToDevice to convert its preview rectangle. ImageBounds positions the
+  // full wallpaper; the DWM thumbnail draws only the visible part of that frame.
   public OfficialWindowPreviewStatus Update(IntPtr managerHwnd, Rectangle boundsInClientPixels,
-    int revealPercent, IReadOnlyCollection<string> officialPaths)
+    int revealPercent, IReadOnlyCollection<string> officialPaths, PreviewCanvasViewport? canvas = null)
   {
     CheckThread();
     if (_disposed) return Status;
@@ -67,13 +68,13 @@ internal sealed class OfficialWindowPreview : IDisposable
       var sourceSize = _native.QuerySize(_thumbnail);
       if (sourceSize.Width is < 1 or > 32768 || sourceSize.Height is < 1 or > 32768)
         return Unavailable("官方窗口尺寸暂不可用。");
-      var destination = FitBounds(viewport, sourceSize);
+      var placement = (canvas ?? new PreviewCanvasViewport()).Layout(viewport, sourceSize);
       // Recheck PID, start time, executable and HWND immediately before using
       // the relationship. An exited/reused handle must never become a preview.
       identity = _native.InspectSource(source);
       if (!identity.Available) return Unavailable(identity.Message);
-      _native.Update(_thumbnail, destination, NativeWallpaperHost.AlphaForReveal(revealPercent), visible: true);
-      Status = new(true, sourceSize, destination, "") { SourceOpacity = identity.Opacity };
+      _native.Update(_thumbnail, placement.VisibleBounds, placement.SourceCrop, NativeWallpaperHost.AlphaForReveal(revealPercent), visible: true);
+      Status = new(true, sourceSize, placement.VisibleBounds, "") { SourceOpacity = identity.Opacity, ImageBounds = placement.ImageBounds };
       return Status;
     }
     catch (Exception error) when (error is InvalidOperationException or ArgumentException or Win32Exception or COMException or
@@ -100,15 +101,8 @@ internal sealed class OfficialWindowPreview : IDisposable
     if (thumbnail != IntPtr.Zero) _native.Unregister(thumbnail);
   }
 
-  internal static Rectangle FitBounds(Rectangle bounds, Size source)
-  {
-    if (bounds.Width < 1 || bounds.Height < 1 || source.Width < 1 || source.Height < 1)
-      return Rectangle.Empty;
-    var scale = Math.Min(bounds.Width / (double)source.Width, bounds.Height / (double)source.Height);
-    var width = Math.Clamp((int)Math.Round(source.Width * scale), 1, bounds.Width);
-    var height = Math.Clamp((int)Math.Round(source.Height * scale), 1, bounds.Height);
-    return new Rectangle(bounds.X + (bounds.Width - width) / 2, bounds.Y + (bounds.Height - height) / 2, width, height);
-  }
+  internal static Rectangle FitBounds(Rectangle bounds, Size source) =>
+    new PreviewCanvasViewport().Layout(bounds, source).VisibleBounds;
 
   private void CheckThread()
   {
@@ -133,13 +127,14 @@ internal interface IOfficialWindowPreviewNative
   OfficialPreviewSourceState InspectSource(NativeWallpaperTarget source);
   IntPtr Register(IntPtr destination, IntPtr source);
   Size QuerySize(IntPtr thumbnail);
-  void Update(IntPtr thumbnail, Rectangle destination, byte opacity, bool visible);
+  void Update(IntPtr thumbnail, Rectangle destination, Rectangle sourceCrop, byte opacity, bool visible);
   void Unregister(IntPtr thumbnail);
 }
 
 internal sealed class OfficialWindowPreviewNative : IOfficialWindowPreviewNative
 {
-  private readonly Dictionary<IntPtr, IntPtr> _sources = new();
+  private readonly record struct Source(IntPtr Window, Size Client);
+  private readonly Dictionary<IntPtr, Source> _sources = new();
   public bool TryGetDestinationSize(IntPtr destination, out Size size)
   {
     size = Size.Empty;
@@ -171,7 +166,7 @@ internal sealed class OfficialWindowPreviewNative : IOfficialWindowPreviewNative
   {
     var result = OfficialPreviewDwm.DwmRegisterThumbnail(destination, source, out var thumbnail);
     Marshal.ThrowExceptionForHR(result);
-    if (thumbnail != IntPtr.Zero) _sources.Add(thumbnail, source);
+    if (thumbnail != IntPtr.Zero) _sources.Add(thumbnail, new Source(source, Size.Empty));
     return thumbnail;
   }
   public Size QuerySize(IntPtr thumbnail)
@@ -179,15 +174,24 @@ internal sealed class OfficialWindowPreviewNative : IOfficialWindowPreviewNative
     Marshal.ThrowExceptionForHR(OfficialPreviewDwm.DwmQueryThumbnailSourceSize(thumbnail, out var wholeWindow));
     if (wholeWindow.Width is < 1 or > 32768 || wholeWindow.Height is < 1 or > 32768 ||
       !_sources.TryGetValue(thumbnail, out var source) ||
-      !NativeWallpaperWindows.GetClientRect(source, out var client))
+      !NativeWallpaperWindows.GetClientRect(source.Window, out var client))
       throw new InvalidOperationException("无法确认官方窗口的预览尺寸。");
-    // QueryThumbnailSourceSize may include the nonclient frame. The thumbnail
-    // explicitly renders client-only, matching NativeWallpaperTarget's actual
-    // underlay canvas and Center/Tile sizing, so expose physical client pixels.
-    return new Size(client.Right - client.Left, client.Bottom - client.Top);
+    var size = new Size(client.Right - client.Left, client.Bottom - client.Top);
+    _sources[thumbnail] = source with { Client = size };
+    return size;
   }
-  public void Update(IntPtr thumbnail, Rectangle destination, byte opacity, bool visible) =>
-    OfficialPreviewDwm.Update(thumbnail, destination, opacity, visible);
+  public void Update(IntPtr thumbnail, Rectangle destination, Rectangle sourceCrop, byte opacity, bool visible)
+  {
+    if (!_sources.TryGetValue(thumbnail, out var source) ||
+      !NativeWallpaperWindows.GetClientRect(source.Window, out var live) ||
+      source.Client.Width != live.Right - live.Left || source.Client.Height != live.Bottom - live.Top ||
+      sourceCrop.Width < 1 || sourceCrop.Height < 1 || !new Rectangle(Point.Empty, source.Client).Contains(sourceCrop))
+      throw new InvalidOperationException("官方窗口尺寸已变化，正在重新匹配预览。");
+    // With fSourceClientAreaOnly enabled, rcSource uses physical client pixels.
+    // An explicit full client rectangle also clears the previous crop on Fit.
+    OfficialPreviewDwm.Update(thumbnail, destination, opacity, visible, sourceCrop);
+  }
+
   public void Unregister(IntPtr thumbnail)
   { _sources.Remove(thumbnail); _ = OfficialPreviewDwm.DwmUnregisterThumbnail(thumbnail); }
 }
@@ -211,12 +215,13 @@ internal static class OfficialPreviewDwm
     [MarshalAs(UnmanagedType.Bool)] public bool Visible;
     [MarshalAs(UnmanagedType.Bool)] public bool SourceClientAreaOnly;
   }
-  internal static void Update(IntPtr thumbnail, Rectangle destination, byte opacity, bool visible)
+  internal static void Update(IntPtr thumbnail, Rectangle destination, byte opacity, bool visible,
+    Rectangle? source = null)
   {
     var properties = new ThumbnailProperties
     {
-      Flags = 0x1 | 0x4 | 0x8 | 0x10, Destination = new Rect(destination),
-      Opacity = opacity, Visible = visible, SourceClientAreaOnly = true,
+      Flags = 0x1u | 0x4u | 0x8u | 0x10u | (source.HasValue ? 0x2u : 0u), Destination = new Rect(destination),
+      Source = new Rect(source.GetValueOrDefault()), Opacity = opacity, Visible = visible, SourceClientAreaOnly = true,
     };
     Marshal.ThrowExceptionForHR(DwmUpdateThumbnailProperties(thumbnail, ref properties));
   }

@@ -136,14 +136,20 @@ internal static class ManagerA7UiSelfTest
     monotonic.ResetForApplication(); monotonic.Progress = 5; CompleteTransition(monotonic);
     Require(monotonic.Value == 5, "A coalesced binding update retained the preceding apply's 100 percent.");
     monotonic.Progress = 0; Require(monotonic.Value == 0, "A new apply did not reset its indicator.");
-    var work = new Wpf.Rect(-1280, 0, 1280, 720);
-    var proposed = ManagerWindow.ExpandedBounds(new Wpf.Rect(-1150, 40, 1040, 680), work, 328);
-    Require(work.Contains(proposed) && proposed.Width == work.Width && proposed.Left == work.Left,
-      "Opening the advanced pane would extend past the current monitor work area.");
+    var window = fixture.Window;
+    var before = (window.Left, window.Top, window.Width, window.Height, window.WindowState);
+    window.SetPlaylistOpen(true);
+    window.SetExpandedPreview(true);
+    Require(before.Equals((window.Left, window.Top, window.Width, window.Height, window.WindowState)),
+      "Opening a drawer or preview resized or moved the manager.");
+    window.Width = 1237; window.Height = 789;
+    window.SetExpandedPreview(false);
+    window.SetPlaylistOpen(false);
     fixture.Window.SetAdvancedOpen(false);
-    Require(!fixture.Window.IsAdvancedOpen && Named<Controls.ColumnDefinition>(fixture.View, "AdvancedColumn").Width.Value == 0,
-      "Closing the fourth pane left its width allocated.");
-    report.Add("PASS one player, one persistent progress control, expanded controls, fourth-pane toggle and bounded window expansion");
+    Require(!window.IsAdvancedOpen && Named<Controls.ColumnDefinition>(fixture.View, "AdvancedColumn").Width.Value == 0 &&
+      window.Width == 1237 && window.Height == 789 && window.Left.Equals(before.Left) && window.Top.Equals(before.Top),
+      "Closing a drawer or preview discarded the user's window geometry.");
+    report.Add("PASS one player, one persistent progress control and drawer toggles preserving user-resized window bounds");
   }
 
   private static void ProgressAnimation(Fixture fixture, List<string> report)

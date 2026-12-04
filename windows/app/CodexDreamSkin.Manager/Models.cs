@@ -160,6 +160,7 @@ internal sealed class AppSettings
   public List<WallpaperEngineReference> WallpaperEngineImports { get; set; } = new();
   public double SidebarFraction { get; set; } = 0.18;
   public double LibraryFraction { get; set; } = 54d / 82d;
+  public ManagerWindowPlacement? WindowPlacement { get; set; }
   public int LibrarySchemaVersion { get; set; }
   public List<WallpaperLibraryGroup> LibraryGroups { get; set; } = new();
   public List<string> LibraryGroupOrder { get; set; } = new();

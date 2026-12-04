@@ -6,13 +6,14 @@
 
 [English](README.en.md) · [下载安装包](https://github.com/PascalePaF/codex-dream-skin/releases) · [版本记录](CUSTOM_CHANGELOG.md) · [问题反馈](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。已发布版本为 **V1.0.0.A14**，本分支为 **V1.0.0.A15** 开发版。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
+这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.0.A15**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
 
 ## 功能
 
 - 左上标志随明暗主题切换黑白西装，点击左下角当前壁纸的名称可复制。
 - 受保护的「收藏」分组汇总已收藏的壁纸。工坊壁纸下载完成后默认自动入库，可在设置中关闭。
 - 在高级设置的「播放」中编排当前分组，点击「应用」开始或更新轮播。支持循环、顺序、随机和单个循环，间隔可设 30 秒至 7 天。
+- 大预览默认完整显示 Codex。滚轮或加减按钮缩放，选中「手掌」可拖动，也可直接用鼠标中键拖动。点「全图」恢复完整视图。管理器记住你调整的窗口尺寸。
 - 同一工坊卡片可切换静态或动态。自动调色根据原图预览调整明暗与色彩，也提供柔和和鲜明效果。应用成功后默认保存这张壁纸的参数，设置中可关闭。
 
 - 简约自绘标题栏、明暗主题、统一弹窗、安装和卸载界面；任务栏与托盘使用西装主题图标。

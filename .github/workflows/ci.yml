@@ -17,12 +17,23 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
+      - name: Prepare the release SDK from the Microsoft archive
+        id: tools
+        shell: pwsh
+        run: |
+          $inputs = Get-Content tools/windows-release-inputs.json -Raw | ConvertFrom-Json
+          "node=$($inputs.nodeVersion)" >> $env:GITHUB_OUTPUT
+          $sdk = $inputs.sdkVersion
+          $zip = Join-Path $env:RUNNER_TEMP 'dotnet-sdk.zip'
+          Invoke-WebRequest "https://builds.dotnet.microsoft.com/dotnet/Sdk/$sdk/dotnet-sdk-$sdk-win-x64.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA512).Hash -ne $inputs.sdkArchiveSha512) { throw 'SDK SHA-512 mismatch' }
+          $sdkDirectory = Join-Path $env:RUNNER_TEMP 'release-sdk'
+          [IO.Compression.ZipFile]::ExtractToDirectory($zip, $sdkDirectory)
+          $sdkDirectory >> $env:GITHUB_PATH
+          "DOTNET_ROOT=$sdkDirectory" >> $env:GITHUB_ENV
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '22'
-      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
-        with:
-          dotnet-version: '8.0.x'
+          node-version: ${{ steps.tools.outputs.node }}
       - name: Validate product and runtime versions
         shell: pwsh
         run: |
@@ -32,6 +43,20 @@ jobs:
           [xml]$manager = Get-Content windows/app/CodexDreamSkin.Manager/CodexDreamSkin.Manager.csproj -Raw
           if ($manager.Project.PropertyGroup.Version -ne $engine) { throw 'Runtime version mismatch' }
           if ((Get-Content macos/VERSION -Raw).Trim() -ne $engine) { throw 'Retained platform runtime mismatch' }
+      - name: Reproduce the release manager in two independent source directories
+        shell: pwsh
+        run: |
+          $first = Join-Path $env:RUNNER_TEMP 'release-manager'
+          $second = Join-Path $env:RUNNER_TEMP 'independent-manager'
+          $output = Join-Path $env:GITHUB_WORKSPACE 'artifacts/manager'
+          ./tools/build-release-manager.ps1 -WorkDirectory $first -OutputDirectory $output
+          ./tools/build-release-manager.ps1 -WorkDirectory $second -OutputDirectory (Join-Path $second 'publish') -NodeArchive (Join-Path $first 'node-win-x64.zip')
+          $a = Get-Content (Join-Path $first 'manager-receipt.json') -Raw | ConvertFrom-Json
+          $b = Get-Content (Join-Path $second 'manager-receipt.json') -Raw | ConvertFrom-Json
+          if ($a.commit -ne $env:GITHUB_SHA -or $a.managerSha256 -ne $b.managerSha256) { throw 'Source identity or independent manager hash mismatch.' }
+      - name: Verify ordinary startup and normal exit on the fresh runner
+        shell: pwsh
+        run: ./tools/test-manager-startup.ps1 -ManagerExe (Join-Path $env:GITHUB_WORKSPACE 'artifacts/manager/CodexDreamSkinManager.exe')
       - name: Build retained engine test payload
         shell: pwsh
         run: |
@@ -48,21 +73,13 @@ jobs:
           $env:PSModulePath = "$env:WINDIR\System32\WindowsPowerShell\v1.0\Modules;$env:ProgramFiles\WindowsPowerShell\Modules"
           powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File windows/tests/run-tests.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Windows tests failed' }
-      - name: Build manager and run isolated self-tests
+      - name: Run full manager self-tests against the release executable
         shell: pwsh
         run: |
-          $nodeExe = (Get-Command node.exe).Source
-          $version = (& $nodeExe --version).Trim()
-          if ($version -notmatch '^v22\.\d+\.\d+$') { throw 'Unexpected Node version' }
-          $license = Join-Path $env:RUNNER_TEMP 'NODE-LICENSE.txt'
-          Invoke-WebRequest "https://raw.githubusercontent.com/nodejs/node/$version/LICENSE" -OutFile $license
-          if ((Get-Item $license).Length -lt 1000) { throw 'Incomplete Node license' }
-          $output = Join-Path $env:GITHUB_WORKSPACE 'artifacts/manager'
-          dotnet publish windows/app/CodexDreamSkin.Manager/CodexDreamSkin.Manager.csproj -c Release -r win-x64 -o $output "-p:NodeExe=$nodeExe" "-p:NodeLicense=$license"
-          if ($LASTEXITCODE -ne 0) { throw 'Manager build failed' }
-          $manager = Join-Path $output 'CodexDreamSkinManager.exe'
+          $manager = Join-Path $env:GITHUB_WORKSPACE 'artifacts/manager/CodexDreamSkinManager.exe'
           $hash = (Get-FileHash -LiteralPath $manager -Algorithm SHA256).Hash
-          Write-Output "Manager SHA-256 before testing: $hash"
+          $receipt = Get-Content (Join-Path $env:RUNNER_TEMP 'release-manager/manager-receipt.json') -Raw | ConvertFrom-Json
+          if ($hash -ne $receipt.managerSha256) { throw 'Manager changed after ordinary startup.' }
           $evidence = Join-Path $env:RUNNER_TEMP ('manager-self-test-' + [guid]::NewGuid().ToString('N'))
           New-Item -Path $evidence -ItemType Directory | Out-Null
           $env:TEMP = $evidence
@@ -71,6 +88,7 @@ jobs:
           $journal = @(Get-ChildItem -Path (Join-Path $evidence 'codex-manager-self-test-*\steps.log') -File)
           if ($journal.Count -ne 1) { throw 'Expected one self-test journal' }
           Get-Content -LiteralPath $journal[0].FullName
+          Get-ChildItem -Path (Join-Path $evidence 'codex-a15-preview*test.log') -File | Get-Content
           if ($test.ExitCode -ne 0) {
             Get-Content -LiteralPath (Join-Path $evidence 'codex-manager-self-test-error.log') -ErrorAction SilentlyContinue
             throw "Manager self-test failed with exit code $($test.ExitCode)"
@@ -79,7 +97,14 @@ jobs:
       - name: Build and test modern Setup
         shell: pwsh
         run: |
-          ./windows/installer/build-local-release.ps1 -ManagerExe (Join-Path $env:GITHUB_WORKSPACE 'artifacts/manager/CodexDreamSkinManager.exe') -OutputDirectory (Join-Path $env:GITHUB_WORKSPACE 'artifacts/setup') -WorkingDirectory (Join-Path $env:RUNNER_TEMP 'setup-build')
+          $source = Join-Path $env:RUNNER_TEMP 'release-manager/source'
+          $output = Join-Path $env:GITHUB_WORKSPACE 'artifacts/setup'
+          Push-Location $source
+          try {
+            $inputs = Get-Content tools/windows-release-inputs.json -Raw | ConvertFrom-Json
+            ./windows/installer/build-local-release.ps1 -ManagerExe (Join-Path $env:GITHUB_WORKSPACE 'artifacts/manager/CodexDreamSkinManager.exe') -OutputDirectory $output -WorkingDirectory (Join-Path $env:RUNNER_TEMP 'setup-build') -LegacyManagerSha256 $inputs.legacyManagerSha256
+          } finally { Pop-Location }
+          Get-Content -LiteralPath (Join-Path $output 'SHA256SUMS.txt')
       - name: Retain tested build
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

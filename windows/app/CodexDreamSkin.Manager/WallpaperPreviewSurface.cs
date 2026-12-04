@@ -73,6 +73,19 @@ internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, ID
     }
   }
 
+  // Normalized part of the fully composed wallpaper shown by the preview.
+  // Keep effects and video rendering viewport-sized even at maximum zoom.
+  internal Wpf.Rect CanvasRegion
+  {
+    get => _visual.CanvasRegion;
+    set
+    {
+      if (_visual.CanvasRegion == value) return;
+      _visual.CanvasRegion = value;
+      _visual.InvalidateVisual();
+    }
+  }
+
   public void SetPresentation(WallpaperPresentation value)
   {
     VerifyAccess();
@@ -436,6 +449,7 @@ internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, ID
     private Size _sourceSize;
     public WallpaperPresentation Presentation { get; set; } = WallpaperPresentation.Default;
     public Size ReferencePixelSize { get; set; }
+    internal Wpf.Rect CanvasRegion { get; set; } = Wpf.Rect.Empty;
     public PresentationVisual()
     {
       IsHitTestVisible = false;
@@ -458,8 +472,17 @@ internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, ID
       WpfMedia.RenderOptions.SetBitmapScalingMode(this,
         (Presentation.Fit is WallpaperFitMode.Center or WallpaperFitMode.Tile) && Presentation.ZoomPercent == 100
           ? WpfMedia.BitmapScalingMode.NearestNeighbor : WpfMedia.BitmapScalingMode.HighQuality);
+      var region = CanvasRegion;
+      var entireWidth = region.IsEmpty ? RenderSize.Width : RenderSize.Width / region.Width;
+      var entireHeight = region.IsEmpty ? RenderSize.Height : RenderSize.Height / region.Height;
       var brush = NativeWallpaperHost.CreatePresentationBrush(_drawing, _sourceSize, reference, Presentation,
-        reference.Width / RenderSize.Width, reference.Height / RenderSize.Height);
+        reference.Width / entireWidth, reference.Height / entireHeight);
+      if (!region.IsEmpty)
+      {
+        var viewport = brush.Viewport;
+        viewport.Offset(-region.X * entireWidth, -region.Y * entireHeight);
+        brush.Viewport = viewport;
+      }
       context.DrawRectangle(brush, null, new Wpf.Rect(RenderSize));
     }
     protected override void OnRenderSizeChanged(Wpf.SizeChangedInfo info)

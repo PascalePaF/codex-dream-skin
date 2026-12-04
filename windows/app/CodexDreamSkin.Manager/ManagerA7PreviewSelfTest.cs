@@ -21,6 +21,17 @@ internal static class ManagerA7PreviewSelfTest
       "The verified preview did not register/update its physical rectangle and draft opacity.");
     Require(status.DestinationBounds == OfficialWindowPreview.FitBounds(bounds, native.SourceSize),
       "The thumbnail did not preserve the official window aspect ratio.");
+    var canvas = new PreviewCanvasViewport();
+    preview.Update(manager, bounds, 25, paths, canvas);
+    canvas.ZoomAt(3, new PointF(bounds.Left + 200, bounds.Top + 300));
+    var region = canvas.Layout(bounds, native.SourceSize);
+    status = preview.Update(manager, bounds, 25, paths, canvas);
+    Require(status.ImageBounds == region.ImageBounds && native.LastBounds == region.VisibleBounds && native.LastCrop == region.SourceCrop &&
+      native.LastCrop.Width < native.SourceSize.Width && native.Registers == 1, "DWM did not receive the cropped, panned viewport.");
+    canvas.Reset();
+    status = preview.Update(manager, bounds, 25, paths, canvas);
+    Require(native.LastCrop == new Rectangle(Point.Empty, native.SourceSize) && native.Registers == 1,
+      "Fit retained a previous source crop.");
     native.SourceOpacity = 153;
     status = preview.Update(manager, bounds, 0, paths);
     Require(status.Available && status.SourceOpacity == 153 && native.LastOpacity == 255 && native.Registers == 1,
@@ -198,7 +209,7 @@ internal static class ManagerA7PreviewSelfTest
         Require(framedClientSize == framed.ClientSize && (framedWholeSize.Width > framedClientSize.Width || framedWholeSize.Height > framedClientSize.Height),
           "The framed fixture did not distinguish whole-window dimensions from client pixels.");
         var framedBounds = OfficialWindowPreview.FitBounds(new Rectangle(20, 20, 410, 280), framedClientSize);
-        adapter.Update(framedThumbnail, framedBounds, 255, visible: true); PumpFrames(160);
+        adapter.Update(framedThumbnail, framedBounds, new Rectangle(Point.Empty, framedClientSize), 255, visible: true); PumpFrames(160);
         var points = new[]
         {
           new Point(framedBounds.Left + 5, framedBounds.Top + 5),
@@ -315,6 +326,7 @@ internal static class ManagerA7PreviewSelfTest
     public bool HasThumbnail { get; private set; }
     public byte LastOpacity { get; private set; }
     public Rectangle LastBounds { get; private set; }
+    public Rectangle LastCrop { get; private set; }
     public bool TryGetDestinationSize(IntPtr destination, out Size size)
     { size = DestinationSize; return DestinationAvailable && destination != IntPtr.Zero; }
     public NativeWallpaperTarget FindSource(IReadOnlyCollection<string> officialPaths)
@@ -335,11 +347,11 @@ internal static class ManagerA7PreviewSelfTest
       if (ChangeIdentityDuringQuery) Target = Target with { StartedUtcTicks = Target.StartedUtcTicks + 1 };
       return SourceSize;
     }
-    public void Update(IntPtr thumbnail, Rectangle destination, byte opacity, bool visible)
+    public void Update(IntPtr thumbnail, Rectangle destination, Rectangle sourceCrop, byte opacity, bool visible)
     {
       Require(HasThumbnail && visible, "Updated an unregistered/hidden thumbnail.");
       if (ThrowOnUpdate) throw new COMException("Fixture DWM failure.", unchecked((int)0x80004005));
-      Updates++; LastBounds = destination; LastOpacity = opacity;
+      Updates++; LastBounds = destination; LastOpacity = opacity; LastCrop = sourceCrop;
     }
     public void Unregister(IntPtr thumbnail)
     { Require(HasThumbnail, "Unregistered the same thumbnail twice."); Unregisters++; HasThumbnail = false; }

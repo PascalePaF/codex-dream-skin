@@ -70,25 +70,8 @@ internal static class ManagerA15AppearanceSelfTest
       report.Add("PASS selector value and vector chevron, no overlap, four palettes at 100/125/150/200% scaling");
       report.Add("PASS equal field widths, bottom-aligned commands and right-aligned Apply at 640/350/230/170 DIP");
 
-      var minimum = new Wpf.Size(1040, 680);
-      var compact = new Wpf.Rect(0, 0, 960, 500);
-      var previousScreen = new Wpf.Rect(1300, 70, 1320, 840);
-      Require(ManagerWindow.ExpandedBounds(previousScreen, compact, 0, minimum) == compact &&
-        ManagerWindow.ExpandedBounds(previousScreen, compact, 328, minimum) == compact &&
-        ManagerWindow.ExpandedBounds(previousScreen, compact, 284, minimum) == compact,
-        "Starting or restoring a drawer on a 200% display put part of the manager off screen.");
-      var wide = new Wpf.Rect(-1920, 0, 1920, 1040);
-      var small = ManagerWindow.ExpandedBounds(new Wpf.Rect(70, 40, 850, 510), wide, 0, minimum);
-      var known = new Wpf.Rect(-1630, 100, 1320, 840);
-      var centered = ManagerWindow.ExpandedBounds(new Wpf.Rect(double.NaN, double.NaN, 1320, 840), wide, 0, minimum);
-      Require(wide.Contains(small) && small.Size == minimum &&
-        ManagerWindow.ExpandedBounds(known, wide, 0, minimum) == known &&
-        centered == new Wpf.Rect(-1620, 100, 1320, 840),
-        "Restoring on a second monitor lost work-area bounds, the normal minimum, or the user's valid position.");
-      var scaled = new Wpf.Rect(new Wpf.Point(1366 / 1.5, 0), new Wpf.Point(2966 / 1.5, 720));
-      Require(ManagerWindow.ExpandedBounds(previousScreen, scaled, 328, minimum) == scaled,
-        "A fractional-DPI monitor produced invalid clamp limits for a full-width window.");
-      report.Add("PASS compact display startup, both drawer footprints and monitor changes retain reachable window bounds");
+      CheckWindowPlacement();
+      report.Add("PASS saved normal size, maximized state, negative-origin and mixed-DPI displays, compact desktop and A14 settings preservation");
 
       Controls.ComboBox Field(string label, string value)
       {
@@ -103,6 +86,39 @@ internal static class ManagerA15AppearanceSelfTest
     }
     catch (Exception ex) { report.Add("FAIL " + ex); throw; }
     finally { File.WriteAllLines(Path.Combine(Path.GetTempPath(), "codex-a15-appearance-self-test.log"), report); }
+  }
+
+  private static void CheckWindowPlacement()
+  {
+    var wide = new Rectangle(-2560, 40, 2560, 1400);
+    var first = ManagerWindowPlacement.DefaultFor("left", wide, 1, 1560, 840);
+    var firstBounds = first.Fit(wide, 1, 1040, 680);
+    Require(wide.Contains(firstBounds) && firstBounds.Size == new Size(2150, 1176), "First run did not use the wide work area.");
+    var exact = new Rectangle(-2400, 170, 1350, 915);
+    var saved = ManagerWindowPlacement.Capture("left", exact, wide, 1.25);
+    Require(saved.IsValid && saved.Fit(wide, 1.25, 800, 500) == exact, "Normal bounds did not round-trip at 125%.");
+    var compact = new Rectangle(0, 32, 1920, 1000);
+    Require(saved.Fit(compact, 2, 1040, 680) == compact, "Reopening on a 200% screen lost a window edge.");
+    var fractional = new Rectangle(1366, 0, 1600, 1080);
+    Require(fractional.Contains(saved.Fit(fractional, 1.5, 1040, 680)), "Restore on a 150% display exceeded the work area.");
+    Require(!(saved with { Height = -1 }).IsValid && !(saved with { HorizontalAnchor = double.NaN }).IsValid,
+      "Invalid optional placement could be restored.");
+
+    var path = Path.Combine(Path.GetTempPath(), "codex-a15-window-" + Guid.NewGuid().ToString("N") + ".json");
+    try
+    {
+      var store = new SettingsStore(path);
+      File.WriteAllText(path, """{"SidebarFraction":0.23,"LibraryFraction":0.59,"StartWithWindows":true,"FixtureExtra":"keep"}""");
+      var settings = store.Load();
+      Require(settings.WindowPlacement is null, "A14 settings should start with the default window.");
+      settings.WindowPlacement = saved with { Maximized = true };
+      store.Save(settings);
+      var restored = new SettingsStore(path).Load();
+      Require(restored.WindowPlacement == settings.WindowPlacement && restored.SidebarFraction == .23 && restored.LibraryFraction == .59 &&
+        restored.StartWithWindows && restored.ExtensionData?["FixtureExtra"].GetString() == "keep",
+        "Saving maximized or normal geometry changed existing library settings.");
+    }
+    finally { SettingsStore.EnsureNoReparsePoints(path); File.Delete(path); }
   }
 
   private static Wpf.Rect Bounds(Wpf.FrameworkElement item, Media.Visual parent) =>

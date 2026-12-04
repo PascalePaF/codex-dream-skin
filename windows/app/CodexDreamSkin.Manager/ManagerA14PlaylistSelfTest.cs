@@ -179,7 +179,7 @@ internal static class ManagerA14PlaylistSelfTest
   }
   private static void CheckLayout(ManagerWindow window, Wpf.FrameworkElement view)
   {
-    foreach (var size in new[] { new Wpf.Size(1700, 850), new Wpf.Size(1040, 680) })
+    foreach (var size in new[] { new Wpf.Size(1700, 850), new Wpf.Size(1040, 680), new Wpf.Size(820, 680) })
     {
       for (var pass = 0; pass < 3; pass++) { view.Measure(size); view.Arrange(new Wpf.Rect(size)); view.UpdateLayout(); Drain(); }
       var panel = window.PlaylistPanel;

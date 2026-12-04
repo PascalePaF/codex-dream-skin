@@ -1,0 +1,10 @@
+{
+  "sdkVersion": "10.0.103",
+  "sdkArchiveSha512": "519a011b2a41d50ff9a7ec6cdbe3927f19990c25efebb42860837c49953be904adac5bc1ff073ed80854a98ef9dbe54c00e2c9db84d84ba2dccd09f8e2261bf6",
+  "runtimeVersion": "8.0.24",
+  "nodeVersion": "22.23.1",
+  "nodeArchiveSha256": "7df0bc9375723f4a86b3aa1b7cc73342423d9677a8df4538aca31a049e309c29",
+  "nodeExeSha256": "f8d162c0641dcee512132f3bcf8a68169c7ecb852efd8e1a46c9fec5a0f469ed",
+  "nodeLicenseSha256": "8cc9bb466b19fc7e7cc99d03e9df1132021fda8b01eea2624c58bb372dbef576",
+  "legacyManagerSha256": [ "8e50a29200db96c1d53f1e4973599cc5b47f7f1f1c0edaa5f1837f59d8781152" ]
+}

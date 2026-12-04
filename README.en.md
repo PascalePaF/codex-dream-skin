@@ -6,7 +6,7 @@ Image and video wallpapers for a normally launched official Codex desktop window
 
 [简体中文](README.md) · [Downloads](https://github.com/PascalePaF/codex-dream-skin/releases) · [Changes](CUSTOM_CHANGELOG.md) · [Issues](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). The published version is **V1.0.0.A14**. This branch contains **V1.0.0.A15** in development. See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
+This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.0.A15**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
 
 ## Features
 
@@ -14,6 +14,7 @@ This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-D
 - A permanent Favorites group collects existing favorites. Completed Workshop downloads are added automatically by default, with an option in Settings.
 - Edit a group in Advanced → Playback, then press Apply to start or update its schedule. Group loop, sequence, shuffle and single repeat support intervals from 30 seconds to seven days. The enlarged preview scales the full client window to fit. The sidebar shows the manager’s CPU, GPU and memory usage.
 - A Workshop card can use a still or moving image. Auto color analyzes the thumbnail, with additional Soft and Vivid looks. Successful manual Apply saves the wallpaper’s parameters by default, with an opt-out in Settings.
+- Zoom the preview with the wheel or the plus and minus buttons. Pan with the Hand tool or the middle mouse button. Fit brings the whole window back into view. The manager remembers your chosen window size.
 
 - Minimal custom title bar, light/dark themes, consistent dialogs, installer and uninstaller, and a suit-inspired taskbar/tray icon.
 - Local images, videos and downloaded Wallpaper Engine projects, with groups, reordering, rename and search.

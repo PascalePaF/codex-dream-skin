@@ -512,6 +512,13 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   public string LibraryPath => _settings.LibraryPath;
   public double SidebarFraction => _settings.SidebarFraction;
   public double LibraryFraction => _settings.LibraryFraction;
+  internal ManagerWindowPlacement? WindowPlacement => _settings.WindowPlacement is { IsValid: true } placement ? placement : null;
+  internal void SaveWindowPlacement(ManagerWindowPlacement placement)
+  {
+    if (_disposed || !placement.IsValid || placement == _settings.WindowPlacement) return;
+    try { SaveSettings(settings => settings.WindowPlacement = placement, invalidatePlaylist: false); }
+    catch (Exception error) { ReportError(error); }
+  }
   public int CardWidth
   {
     get => _settings.WallpaperCardWidth;
@@ -1380,10 +1387,10 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   }
   private AppSettings CloneSettings() => JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(_settings))
     ?? throw new InvalidDataException("无法读取壁纸库设置。");
-  private void SaveSettings(Action<AppSettings> action)
+  private void SaveSettings(Action<AppSettings> action, bool invalidatePlaylist = true)
   {
     var next = CloneSettings(); action(next); _store.Save(next); _settings = next;
-    _playlistSettingsVersion++;
+    if (invalidatePlaylist) _playlistSettingsVersion++;
   }
   private void RefreshGroups(string? selectedId = null)
   {
