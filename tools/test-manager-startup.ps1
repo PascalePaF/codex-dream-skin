@@ -7,6 +7,9 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
   throw 'The ordinary startup test requires a disposable GitHub-hosted runner.'
 }
 $manager = (Resolve-Path -LiteralPath $ManagerExe).Path
+$productVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($manager).ProductVersion
+if ($productVersion -notmatch '^V\d+\.\d+\.\d+(\.[AB]\d+)?$') { throw 'The manager has no valid product version.' }
+$expectedTitle = "codex dream skin · $productVersion"
 $managerData = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CodexDreamSkin'
 if (Test-Path -LiteralPath $managerData) { throw 'The ordinary startup test requires an unused manager profile.' }
 $library = Join-Path $env:RUNNER_TEMP 'manager-smoke-library'
@@ -24,8 +27,8 @@ try {
   do {
     if ($process.HasExited) { throw "Manager exited before opening its main window: $($process.ExitCode)" }
     $process.Refresh()
-    if ($process.MainWindowHandle -ne [IntPtr]::Zero -and $process.MainWindowTitle -eq 'codex dream skin' -and $process.Responding) { break }
-    if ($timer.Elapsed.TotalSeconds -gt 75) { throw 'The main window did not become responsive.' }
+    if ($process.MainWindowHandle -ne [IntPtr]::Zero -and $process.MainWindowTitle -ceq $expectedTitle -and $process.Responding) { break }
+    if ($timer.Elapsed.TotalSeconds -gt 75) { throw "Could not confirm the responsive main window for $productVersion. Last title: '$($process.MainWindowTitle)'." }
     Start-Sleep -Milliseconds 250
   } while ($true)
   Write-Output "Ordinary startup opened the responsive main window in $($timer.ElapsedMilliseconds) ms."
