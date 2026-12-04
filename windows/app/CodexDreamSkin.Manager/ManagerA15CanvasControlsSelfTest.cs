@@ -33,25 +33,35 @@ internal static class ManagerA15CanvasControlsSelfTest
 
   private static void VerifyArtboardLayout()
   {
-    foreach (var dpi in new[] { 1d, 1.25, 1.5, 2d })
+    foreach (var dpi in new[] { 1d, 1.25, 1.5, 1.75, 2d, 2.5 })
     foreach (var image in new[] { new System.Drawing.Size(3840, 2160), new(5120, 1440), new(1440, 3200) })
     foreach (var available in new[] { new Wpf.Size(1151, 719), new(682, 737), new(347, 405) })
     {
       var panel = new PreviewWorkspacePanel { ReferencePixels = image, UseLayoutRounding = true };
-      Media.VisualTreeHelper.SetRootDpi(panel, new Wpf.DpiScale(dpi, dpi));
       var stage = new Controls.Border();
       var actions = new Controls.Border { Height = 48 };
       var progress = new Controls.Border { Height = 24 };
       panel.Children.Add(stage); panel.Children.Add(actions); panel.Children.Add(progress);
+      // Detached visuals added after SetRootDpi can retain the test machine's DPI.
+      Media.VisualTreeHelper.SetRootDpi(panel, new Wpf.DpiScale(dpi, dpi));
       panel.Measure(available); panel.Arrange(new Wpf.Rect(available)); panel.UpdateLayout();
+      Require(panel.Children.Cast<Wpf.UIElement>().All(child => Media.VisualTreeHelper.GetDpi(child).DpiScaleX == dpi),
+        $"The detached artboard did not inherit the fixture DPI ({dpi}).");
       var art = stage.TransformToAncestor(panel).TransformBounds(new Wpf.Rect(stage.RenderSize));
       var next = actions.TranslatePoint(new Wpf.Point(), panel).Y;
-      var height = available.Height - actions.ActualHeight - progress.ActualHeight;
-      var scale = Math.Min(available.Width / image.Width, height / image.Height);
-      var tolerance = 1.1 / dpi;
-      Require(Math.Abs(art.Width - scale * image.Width) <= tolerance && Math.Abs(art.Height - scale * image.Height) <= tolerance &&
-        Math.Abs(art.Top) <= tolerance && Math.Abs(art.Right + art.Left - available.Width) <= 2 * tolerance &&
-        Math.Abs(next - art.Bottom) <= tolerance, $"Artwork must fill its same-aspect canvas, with controls at its edge ({dpi}, {image}, {available}).");
+      // WPF rounds the root's arranged slot before the panel lays out its children.
+      var widthPixels = panel.RenderSize.Width * dpi;
+      var heightPixels = (panel.RenderSize.Height - actions.ActualHeight - progress.ActualHeight) * dpi;
+      var scale = Math.Min(widthPixels / image.Width, heightPixels / image.Height);
+      var widthError = Math.Abs(art.Width * dpi - image.Width * scale);
+      var heightError = Math.Abs(art.Height * dpi - image.Height * scale);
+      var centerError = Math.Abs((art.Left + art.Right) * dpi - widthPixels);
+      var gap = Math.Abs(next - art.Bottom) * dpi;
+      const double onePixel = 1.000001;
+      Require(widthError <= onePixel && heightError <= onePixel && Math.Abs(art.Top) * dpi <= onePixel &&
+        centerError <= 2 * onePixel && gap <= onePixel,
+        $"Artwork layout at {dpi:P0}, source {image}, slot {available}, arranged {panel.RenderSize}: " +
+        $"size error {widthError:F3} × {heightError:F3} px, centering error {centerError:F3} px, controls gap {gap:F3} px.");
     }
   }
 
