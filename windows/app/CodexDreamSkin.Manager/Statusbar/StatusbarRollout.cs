@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Security.Cryptography;
 using System.Text.Json;
 using CodexStatusbar;
 
@@ -13,48 +14,84 @@ internal sealed class StatusbarRollout
   private readonly string _thread;
   private long _offset;
   private long _seenLength = -1;
+  private readonly byte[] _fileSample = new byte[SHA256.HashSizeInBytes];
   private DateTime _seenCreation, _seenWrite;
   private bool _skipLine;
   private bool _accepted;
   public bool Accepted => _accepted;
-  public RolloutStreamState State { get; private set; } = new();
+  public RolloutStreamState State { get; private set; }
 
-  public StatusbarRollout(string path, string thread) { _file = path; _thread = thread; }
+  public StatusbarRollout(string path, string thread) { _file = path; _thread = thread; State = new(thread); }
 
   public bool Poll()
   {
-    var info = new FileInfo(_file);
-    if (!info.Exists)
+    FileStream stream;
+    try { stream = new FileStream(_file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 32768); }
+    catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException)
     {
       _seenLength = -1;
       _accepted = false;
-      State = new();
+      State = new(_thread);
       return false;
     }
-    var length = info.Length;
-    var write = info.LastWriteTimeUtc;
-    var creation = info.CreationTimeUtc;
-    if (length == _seenLength && write == _seenWrite && creation == _seenCreation) return _accepted;
-    using var stream = new FileStream(_file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 32768);
-    length = stream.Length;
-    bool reopen = _seenLength < 0 || length < _seenLength || creation != _seenCreation ||
-      (length == _seenLength && write != _seenWrite) || length - _offset > TailBudget;
+    using (stream) return Poll(stream);
+  }
+
+  private bool Poll(FileStream stream)
+  {
+    var length = stream.Length;
+    var creation = File.GetCreationTimeUtc(stream.SafeFileHandle);
+    var write = File.GetLastWriteTimeUtc(stream.SafeFileHandle);
+    Span<byte> checkpoint = stackalloc byte[SHA256.HashSizeInBytes];
+    bool continues = _seenLength >= 0 && length >= _seenLength && creation == _seenCreation;
+    if (continues)
+    {
+      SampleFile(stream, _seenLength, checkpoint);
+      continues = checkpoint.SequenceEqual(_fileSample);
+    }
+    if (continues && length == _seenLength && write == _seenWrite) return _accepted;
+    bool reopen = !continues || length == _seenLength || length - _offset > TailBudget;
     if (reopen || !_accepted)
     {
-      var earlier = _accepted && creation == _seenCreation && length > _seenLength && length - _offset > TailBudget
+      var earlier = _accepted && continues && length > _seenLength && length - _offset > TailBudget
         ? State.History.Snapshot() : null;
       _accepted = IsDesktopThread(stream, _thread);
-      State = new();
+      State = new(_thread);
       if (_accepted && earlier != null) State.History.RetainEarlierMeasurements(earlier);
       _offset = Math.Max(0, length - TailBudget);
       _skipLine = _offset > 0;
       if (_skipLine) State.History.MarkPartial();
     }
     if (_accepted) ReadNewLines(stream, length);
+    SampleFile(stream, length, _fileSample);
     _seenLength = length;
     _seenWrite = write;
     _seenCreation = creation;
     return _accepted;
+  }
+
+  // A fast rewrite on NTFS can preserve both timestamps and length. Sample the header
+  // and the end of the previously consumed bytes on the same open handle as the reader.
+  internal static void SampleFile(FileStream stream, long length, Span<byte> digest)
+  {
+    const int prefix = 2048, suffix = 256;
+    int head = (int)Math.Min(length, prefix);
+    int tail = (int)Math.Min(length - head, suffix);
+    Span<byte> sample = stackalloc byte[prefix + suffix];
+    ReadSample(stream, sample[..head], 0);
+    ReadSample(stream, sample.Slice(head, tail), length - tail);
+    SHA256.HashData(sample[..(head + tail)], digest);
+  }
+
+  private static void ReadSample(FileStream stream, Span<byte> remaining, long offset)
+  {
+    while (!remaining.IsEmpty)
+    {
+      var count = RandomAccess.Read(stream.SafeFileHandle, remaining, offset);
+      if (count == 0) throw new EndOfStreamException();
+      remaining = remaining[count..];
+      offset += count;
+    }
   }
 
   private void ReadNewLines(FileStream stream, long length)

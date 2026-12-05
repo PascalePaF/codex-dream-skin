@@ -105,15 +105,25 @@ internal static class ManagerA9VideoSelfTest
     Require(!Directory.EnumerateFiles(Path.Combine(root, "playback-proxies"), "pending-*").Any(),
       "Playback requests left incomplete files behind.");
     var maintenance = new WallpaperCacheMaintenance(root);
-    using (File.Open(copies[0]!, FileMode.Open, FileAccess.Read, FileShare.Read))
+    var ready = WallpaperPlaybackProxy.FindReady(root, path, smaller, WallpaperPresentation.Default, false, default);
+    Require(ready != null, "A warm window-sized video could not start from its verified copy.");
+    using (var lease = ready!.Lease)
     {
+      Require(lease.Name == copies[0] && lease.Position == 0 && ready.SourceSize == original && ready.DecodedSize == smaller &&
+        Math.Abs(ready.Duration.TotalSeconds - source.DurationSeconds) < .04,
+        "Warm playback lost its source geometry, time base or original content identity.");
       var playing = maintenance.Inspect([], default);
       Require(playing.Snapshot.VideoBytes == new FileInfo(copies[0]!).Length && playing.Snapshot.ReclaimableBytes == 0 &&
         maintenance.Delete(playing, default).DeletedFiles == 0, "Cache cleanup exposed an active playback copy to deletion.");
     }
+    Require(WallpaperPlaybackProxy.FindReady(root, path, smaller, WallpaperPresentation.Default with { Fit = WallpaperFitMode.Tile }, false, default) == null,
+      "A tiled original was replaced with a cached small video.");
     var idle = maintenance.Inspect([], default);
     Require(maintenance.Delete(idle, default).DeletedFiles == 1 && File.Exists(path) && !File.Exists(copies[0]),
       "Clearing the idle playback copy damaged its original or left the copy behind.");
+    File.WriteAllBytes(copies[0]!, "damaged cache entry"u8.ToArray());
+    Require(WallpaperPlaybackProxy.FindReady(root, path, smaller, WallpaperPresentation.Default, false, default) == null,
+      "An altered playback copy was offered for warm startup.");
   }
 
   private static void Cancellation(string root)

@@ -134,6 +134,19 @@ internal static class ManagerA7PresentationSelfTest
 
   private static void PausePolicy()
   {
+    using var session = new WallpaperDisplaySession();
+    int changes = 0;
+    session.Changed += () => changes++;
+    session.Update(displayOff: true);
+    session.Update(displayOff: true);
+    session.Update(locked: true);
+    session.Update(disconnected: true);
+    session.Update(locked: false);
+    Require(session.PauseReason == "Windows 会话已断开" && changes == 3, "Duplicate and overlapping display signals must not restart playback.");
+    session.Update(disconnected: false);
+    Require(session.PauseReason == "显示器已关闭", "Reconnect must respect a display that is still off.");
+    session.Update(displayOff: false);
+    Require(session.PauseReason is null && changes == 5, "Playback did not become available after the last pause reason cleared.");
     var both = WallpaperPresentation.Default with { PauseOnBattery = true, PauseWhenFullscreen = true };
     Require(AutomaticPausePolicy.Evaluate(WallpaperPresentation.Default, new(true, true)) is null,
       "Disabled automatic pause still pauses wallpaper.");

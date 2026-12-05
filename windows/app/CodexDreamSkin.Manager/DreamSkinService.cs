@@ -36,6 +36,8 @@ internal sealed partial class DreamSkinService : IDisposable
   private WallpaperPresentation _savedPresentation = WallpaperPresentation.Default;
   private string? _preferenceError;
   internal string NativeDataRoot => _nativeDataRoot;
+  internal WallpaperDisplaySession DisplaySession { get; } = new();
+  internal void SetLowGpuPlayback(bool enabled) => _wallpaperHost.SetLowGpuPlayback(enabled);
 
   internal WallpaperAutoRenderMonitor CreateAutoRenderMonitor(WallpaperAutoRenderOptions options) =>
     new(_nativeDataRoot, ListWallpaperEngineAsync, GenerateWallpaperMediaAsync, options, engineRunning: _sceneRenderer.IsEngineRunning);
@@ -191,7 +193,7 @@ internal sealed partial class DreamSkinService : IDisposable
     _readGeneratedImage = readGeneratedImage ?? ((path, token) => Task.Run(() =>
       { token.ThrowIfCancellationRequested(); return _sceneRenderer.TryReadCached(path, requireCurrentSource: true, token: token); }, token));
     _sceneThemes = new NativeSceneThemeStore(Path.Combine(_nativeDataRoot, "saved-scenes"));
-    _wallpaperHost = wallpaperHost ?? new NativeWallpaperHost(_nativeDataRoot);
+    _wallpaperHost = wallpaperHost ?? new NativeWallpaperHost(_nativeDataRoot) { DisplaySession = DisplaySession };
     _clientRunningProbe = clientRunningProbe ?? (() => IsAnyProcessRunning("ChatGPT") || IsAnyProcessRunning("Codex"));
     var runner = new PowerShellRunner(runtime);
     _execute = execute ?? ((script, arguments, cancellation) => runner.RunScriptAsync(script, arguments, cancellation));

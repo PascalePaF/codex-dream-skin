@@ -105,13 +105,18 @@ internal static class ManagerA16PerformanceSelfTest
     var original = new Size(3840, 2160);
     var window = new Size(1477, 951);
     var fill = WallpaperPresentation.Default;
-    Require(WallpaperPlaybackSizing.Choose(original, window, fill) == new Size(1920, 1080),
+    Require(WallpaperPlaybackSizing.Choose(original, window, fill) == new Size(1728, 972),
       "A window-sized decode must cover each actual output pixel while preserving the original aspect.");
     Require(WallpaperPlaybackSizing.Choose(original, window, fill with { Fit = WallpaperFitMode.Center }) == original &&
       WallpaperPlaybackSizing.Choose(original, window, fill with { Fit = WallpaperFitMode.Tile }) == original &&
       WallpaperPlaybackSizing.Choose(original, new Size(3400, 2000), fill) == original &&
       WallpaperPlaybackSizing.Choose(original, window, fill with { ZoomPercent = 240 }) == original,
       "Pixel-size, tiled, large and high-zoom layouts must select the original movie.");
+    Require(WallpaperPlaybackSizing.Choose(original, new Size(400, 225), fill) == new Size(480, 270) &&
+      WallpaperPlaybackSizing.Choose(original, window, fill, lowGpu: true) == new Size(1280, 720) &&
+      WallpaperPlaybackSizing.Choose(original, window, fill with { Fit = WallpaperFitMode.Tile }, lowGpu: true) == original &&
+      WallpaperPlaybackSizing.Choose(new Size(800, 450), window, fill, lowGpu: true) == new Size(800, 450),
+      "Preview and economical video sizes must respect source pixels and explicit original-pixel layouts.");
     var portrait = new Size(2160, 3840);
     foreach (var mode in new[] { WallpaperFitMode.Fit, WallpaperFitMode.Fill, WallpaperFitMode.Stretch })
     {

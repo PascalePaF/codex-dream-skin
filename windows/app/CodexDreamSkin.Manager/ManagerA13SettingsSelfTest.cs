@@ -151,6 +151,14 @@ internal static class ManagerA13SettingsSelfTest
     Click(settings); Layout(fixture, size);
     Require(window.NavigateSettingsSection(2), "Could not select the cache section."); Layout(fixture, size);
     var usage = Named<Controls.CheckBox>(fixture, "ResourceUsageCheckBox");
+    var lowGpu = Named<Controls.CheckBox>(fixture, "LowGpuPlaybackCheckBox");
+    Require(lowGpu.IsChecked == false, "Existing installations must retain their video quality.");
+    lowGpu.SetCurrentValue(Controls.Primitives.ToggleButton.IsCheckedProperty, true);
+    Layout(fixture, size);
+    Require(fixture.Store.Load().LowGpuPlayback && fixture.Host.LowGpu, "Changing playback quality did not reach the active host and saved preferences.");
+    lowGpu.SetCurrentValue(Controls.Primitives.ToggleButton.IsCheckedProperty, false);
+    Layout(fixture, size);
+    Require(!fixture.Store.Load().LowGpuPlayback && !fixture.Host.LowGpu, "Switching back did not restore automatic quality.");
     Require(usage.IsChecked == true, "Older settings must keep the existing resource display.");
     usage.SetCurrentValue(Controls.Primitives.ToggleButton.IsCheckedProperty, false);
     Layout(fixture, size);
@@ -242,6 +250,8 @@ internal static class ManagerA13SettingsSelfTest
     public bool IsActive => false; public bool IsPaused => false; public int RevealPercent => 25;
     public Task ApplyAsync(string path, WallpaperKind kind, IReadOnlyCollection<string> clients, CancellationToken token, WallpaperPresentation? presentation = null)
     { Applies++; throw new InvalidOperationException("Settings fixture attempted a wallpaper Apply."); }
+    internal bool LowGpu { get; private set; }
+    public void SetLowGpuPlayback(bool enabled) => LowGpu = enabled;
     public void SetReveal(int value) { } public void Pause() { } public void Resume() { } public void Remove() { } public void Dispose() { }
   }
 }

@@ -71,6 +71,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     _theme = new ManagerTheme(viewModel.IsLightTheme);
     _previewSurface = previewCacheRoot is null ? new WallpaperPreviewSurface() : new WallpaperPreviewSurface(previewCacheRoot);
     _previewSurface.AllowAudio = false;
+    _previewSurface.SetLowGpuPlayback(viewModel.LowGpuPlayback);
     InitializeComponent();
     InitializePreviewResources();
     RefreshCanvasTools();
@@ -115,13 +116,21 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
       new UiChoice<int>(15, "15 秒"), new UiChoice<int>(30, "30 秒") };
     RestorePaneLayout();
     _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
-    _statusTimer.Tick += (_, _) => { _viewModel.RefreshStatus(); UpdatePreviewPlayback(); };
+    _statusTimer.Tick += (_, _) => { _viewModel.DisplaySession.EnsureSessionNotifications(); _viewModel.RefreshStatus(); UpdatePreviewPlayback(); };
     _previewTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
     _previewTimer.Tick += (_, _) => UpdateOfficialPreview();
     _viewModel.PropertyChanged += ViewModelChanged;
     _viewModel.WallpaperSelectionChanging += OnWallpaperSelectionChanging;
     _viewModel.Wallpapers.CollectionChanged += WallpapersChanged;
     if (enableTray) CreateTray();
+    if (enableTray)
+    {
+      _viewModel.DisplaySession.Changed += UpdatePreviewVisibility;
+      SourceInitialized += (_, _) =>
+      {
+        if (HwndSource.FromHwnd(new WindowInteropHelper(this).Handle) is { } source) _viewModel.DisplaySession.Attach(source);
+      };
+    }
     Loaded += OnLoaded;
     Closing += OnClosing;
     Closed += (_, _) => Dispose();
@@ -202,6 +211,11 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     if (_disposed) return;
     DisposeWindowPlacement();
     _disposed = true;
+    if (_enableTray)
+    {
+      _viewModel.DisplaySession.Changed -= UpdatePreviewVisibility;
+      _viewModel.DisplaySession.Dispose();
+    }
     _viewModel.DisposeCodexStatusbar();
     ResourceStatusCard.Dispose();
     _copyNoticeTimer?.Stop();
@@ -258,6 +272,8 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
 
   private void ViewModelChanged(object? sender, PropertyChangedEventArgs args)
   {
+    if (args.PropertyName == nameof(ManagerViewModel.LowGpuPlayback))
+      _previewSurface.SetLowGpuPlayback(_viewModel.LowGpuPlayback);
     if (args.PropertyName == nameof(ManagerViewModel.PlaylistRunning)) _playlistTimer.IsEnabled = _viewModel.PlaylistRunning;
     if (args.PropertyName == nameof(ManagerViewModel.IsApplying) && _viewModel.IsApplying) ApplicationProgress.ResetForApplication();
     if (args.PropertyName == nameof(ManagerViewModel.SelectedWallpaper) ||
@@ -605,7 +621,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   private void UpdatePreviewVisibility()
   {
     if (_disposed) return;
-    var hidden = !IsVisible || WindowState == WindowState.Minimized;
+    var hidden = !IsVisible || WindowState == WindowState.Minimized || _viewModel.DisplaySession.PauseReason != null;
     if (hidden)
     {
       if (!_previewHidden) ReleaseManagerPreview();
@@ -622,7 +638,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   { _previewTimer.Stop(); _officialPreview.Hide(); }
   private void UpdateOfficialPreview()
   {
-    if (_disposed || !_expandedPreview || _viewModel.IsSettingsPage) return;
+    if (_disposed || _previewHidden || !_expandedPreview || _viewModel.IsSettingsPage) return;
     var dpi = VisualTreeHelper.GetDpi(ExpandedPreviewStage);
     var stage = ExpandedPreviewStage.RenderSize;
     var pixels = new System.Drawing.Rectangle(0, 0, (int)Math.Round(stage.Width * dpi.DpiScaleX), (int)Math.Round(stage.Height * dpi.DpiScaleY));

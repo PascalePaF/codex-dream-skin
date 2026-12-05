@@ -95,6 +95,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
       if (_visual.CanvasRegion == value) return;
       _visual.CanvasRegion = value;
       _visual.InvalidateVisual();
+      UpdatePreviewViewport();
     }
   }
 
@@ -186,41 +187,25 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
           playbackPath = full;
         }
         candidate.ValidatedVideoPath = playbackPath;
-        var player = new WpfMedia.MediaPlayer();
-        candidate.Player = player;
-        candidate.Drawing = new WpfMedia.VideoDrawing { Player = player };
-        ConfigurePlayer(player, Presentation, allowAudio: false);
-        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var video = candidate;
-        player.MediaOpened += (_, _) =>
+        var viewport = _playbackViewport;
+        var presentation = Presentation;
+        var lowGpu = _lowGpuPlayback;
+        var cache = _previewPlaybackCache ?? _cacheRoot;
+        var cached = viewport.IsEmpty ? null : await Task.Run(() =>
+          WallpaperPlaybackProxy.FindReady(cache, playbackPath, viewport, presentation, lowGpu, cancellation), cancellation);
+        candidate.PlaybackLease = cached?.Lease;
+        try { await OpenVideoAsync(candidate, cached?.Lease.Name ?? playbackPath, cached, cancellation); }
+        catch (Exception error) when (cached != null && error is InvalidOperationException or InvalidDataException or IOException or
+          NotSupportedException or ArgumentException or System.Runtime.InteropServices.COMException)
         {
-          if (video.Disposed) return;
-          try
-          {
-            video.SourceSize = new Size(player.NaturalVideoWidth, player.NaturalVideoHeight);
-            video.DecodedSize = video.SourceSize;
-            NativeWallpaperHost.ValidateSourceSize(video.SourceSize);
-            ((WpfMedia.VideoDrawing)video.Drawing!).Rect = new Wpf.Rect(0, 0, video.SourceSize.Width, video.SourceSize.Height);
-            opened.TrySetResult();
-          }
-          catch (Exception exception) { Fail(video, exception); opened.TrySetException(exception); }
-        };
-        player.MediaFailed += (_, args) =>
-        {
-          if (video.Disposed || !ReferenceEquals(video.Player, player)) return;
-          var exception = new InvalidOperationException("此视频无法由 Windows 播放，请换一份 MP4 或 WebM 壁纸。", args.ErrorException);
-          Fail(video, exception);
-          opened.TrySetException(exception);
-        };
-        player.MediaEnded += (_, _) =>
-        {
-          if (video.Disposed || !video.Playing || !ReferenceEquals(video.Player, player)) return;
-          try { player.Position = TimeSpan.Zero; player.Play(); UpdatePlaybackResolution(); }
-          catch (Exception exception) { Fail(video, exception); }
-        };
-        player.Open(new Uri(playbackPath, UriKind.Absolute));
-        try { await opened.Task.WaitAsync(TimeSpan.FromSeconds(12), cancellation); }
-        catch (TimeoutException exception) { throw new InvalidOperationException("视频加载超时。", exception); }
+          // A verified file can still be rejected by this machine's decoder. Retry the same original.
+          if (candidate.Player is { } failed) ClosePlayer(failed);
+          candidate.PlaybackLease?.Dispose();
+          candidate.PlaybackLease = null;
+          candidate.Failure = null;
+          candidate.ProxyFailed = true;
+          await OpenVideoAsync(candidate, playbackPath, null, cancellation);
+        }
       }
       cancellation.ThrowIfCancellationRequested();
       ObjectDisposedException.ThrowIf(_disposed, this);
@@ -240,6 +225,55 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
       candidate?.Dispose();
       if (ReferenceEquals(_loading, loading)) _loading = null;
     }
+  }
+
+  private async Task OpenVideoAsync(MediaContent video, string path, WallpaperPlaybackProxy.Cached? cached, CancellationToken token)
+  {
+    token.ThrowIfCancellationRequested();
+    var player = new WpfMedia.MediaPlayer();
+    video.Player = player;
+    var drawing = new WpfMedia.VideoDrawing { Player = player };
+    video.Drawing = drawing;
+    ConfigurePlayer(player, Presentation, allowAudio: false);
+    var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    player.MediaOpened += (_, _) =>
+    {
+      if (video.Disposed || !ReferenceEquals(video.Player, player)) return;
+      try
+      {
+        video.DecodedSize = new Size(player.NaturalVideoWidth, player.NaturalVideoHeight);
+        if (cached != null && (video.DecodedSize != cached.DecodedSize || player.HasAudio || !player.NaturalDuration.HasTimeSpan ||
+            (player.NaturalDuration.TimeSpan - cached.Duration).Duration() > TimeSpan.FromMilliseconds(100)))
+          throw new InvalidDataException("播放副本的尺寸、音轨或时长与原片不符。");
+        video.SourceSize = cached?.SourceSize ?? video.DecodedSize;
+        NativeWallpaperHost.ValidateSourceSize(video.SourceSize);
+        drawing.Rect = new Wpf.Rect(0, 0, video.SourceSize.Width, video.SourceSize.Height);
+        opened.TrySetResult();
+      }
+      catch (Exception error) { Fail(video, error); opened.TrySetException(error); }
+    };
+    player.MediaFailed += (_, args) =>
+    {
+      if (video.Disposed || !ReferenceEquals(video.Player, player)) return;
+      var failure = new InvalidOperationException("此视频无法由 Windows 播放，请换一份 MP4 或 WebM 壁纸。", args.ErrorException);
+      if (cached != null && ReferenceEquals(video, _content))
+      {
+        video.ProxyFailed = true;
+        CancelResolutionChange();
+        UpdatePlaybackResolution();
+      }
+      else Fail(video, failure);
+      opened.TrySetException(failure);
+    };
+    player.MediaEnded += (_, _) =>
+    {
+      if (video.Disposed || !video.Playing || !ReferenceEquals(video.Player, player)) return;
+      try { player.Position = TimeSpan.Zero; player.Play(); UpdatePlaybackResolution(); }
+      catch (Exception error) { Fail(video, error); }
+    };
+    player.Open(new Uri(path, UriKind.Absolute));
+    try { await opened.Task.WaitAsync(TimeSpan.FromSeconds(12), token); }
+    catch (TimeoutException error) { throw new InvalidOperationException("视频加载超时。", error); }
   }
 
   internal TimeSpan? BorrowedPosition => _content?.BorrowedDrawing?.Player?.Position;

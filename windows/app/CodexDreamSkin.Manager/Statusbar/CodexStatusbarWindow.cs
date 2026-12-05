@@ -13,7 +13,7 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
   private StatusbarPills _pills;
   private Rectangle _slot;
   private StatusbarWindowTarget _target;
-  private StatusbarChip? _hover, _open;
+  private StatusbarChip? _hover, _pressed, _open;
   private int _held;
   private nint _foreground;
   private bool _observingMouse;
@@ -92,9 +92,9 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
       g.Clear(Color.Transparent);
       g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
       g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-      StatusbarDraw.PaintChip(g, next.Speed, StatusbarChip.Session, next.SpeedText, next.IconSize,
+      StatusbarDraw.PaintChip(g, next.Speed, StatusbarChip.Session, next.SpeedReadout, next.IconSize,
         _open == StatusbarChip.Session || _hover == StatusbarChip.Session, type, palette, null);
-      StatusbarDraw.PaintChip(g, next.Cache, StatusbarChip.Context, next.CacheText, next.IconSize,
+      StatusbarDraw.PaintChip(g, next.Cache, StatusbarChip.Context, next.CacheReadout, next.IconSize,
         _open == StatusbarChip.Context || _hover == StatusbarChip.Context, type, palette, data.CachedInputPercent);
     }
     if (_surfaceDc == 0) _surfaceDc = CreateCompatibleDC(0);
@@ -151,10 +151,20 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
     RepaintReadings();
   }
 
+  protected override void OnMouseDown(MouseEventArgs e)
+  {
+    base.OnMouseDown(e);
+    if (e.Button == MouseButtons.Left) _pressed = ChipAt(e.Location);
+  }
+
   protected override void OnMouseUp(MouseEventArgs e)
   {
     base.OnMouseUp(e);
-    if (e.Button == MouseButtons.Left && ChipAt(e.Location) is { } chip) Toggle(chip);
+    if (e.Button != MouseButtons.Left) return;
+    var pressed = _pressed;
+    _pressed = null;
+    // A live rate may move the boundary while the pointer is down.
+    if (pressed is { } chip && ChipAt(e.Location) == chip) Toggle(chip);
   }
 
   private void Toggle(StatusbarChip chip)
@@ -297,7 +307,7 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
   protected override void OnVisibleChanged(EventArgs e)
   {
     base.OnVisibleChanged(e);
-    if (!Visible) { _hover = null; Dismiss(); }
+    if (!Visible) { _hover = null; _pressed = null; Dismiss(); }
   }
 
   protected override void WndProc(ref Message message)

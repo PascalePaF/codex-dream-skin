@@ -23,6 +23,7 @@ internal interface IWallpaperHost : IDisposable
   Task ApplyOriginalAsync(WorkshopOriginalStream source, IReadOnlyCollection<string> clients, CancellationToken token,
     WallpaperPresentation? presentation) => ApplyAsync(source.MediaPath, WallpaperKind.Video, clients, token, presentation);
   void SetReveal(int percent);
+  void SetLowGpuPlayback(bool enabled) { }
   void Pause();
   void Resume();
   void Remove();
@@ -45,6 +46,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
   private bool _suspended;
   private bool _applying;
   private bool _handlingPlaybackFailure;
+  private bool _lowGpuPlayback;
 
   public NativeWallpaperHost(string? cacheRoot = null)
   {
@@ -64,6 +66,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
   public long ActiveGeneration { get; private set; }
   public long FallbackGeneration => _fallback?.Generation ?? 0;
   internal IntPtr TargetHandle => _target?.Handle ?? IntPtr.Zero;
+  internal WallpaperDisplaySession? DisplaySession { get; init; }
   internal IntPtr UnderlayHandle => _window?.Handle ?? IntPtr.Zero;
   internal int? TargetProcessId => _target?.ProcessId;
   internal SharedWallpaperVideo? SharePlayingVideo() => IsActive && !_suspended ? _window?.SharePlayingVideo() : null;
@@ -111,6 +114,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     try
     {
       candidate = new WallpaperWindow(rectangle.Size, requested);
+      candidate.SetLowGpuPlayback(_lowGpuPlayback);
       candidate.PlaybackFailed += OnPlaybackFailed;
       await candidate.PrepareAsync(path, kind, _cacheRoot, cancellationToken, original);
       await candidate.ConfirmPlaybackAsync(cancellationToken);
@@ -150,7 +154,8 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
         candidateLease = _lease;
         reuseLease = true;
       }
-      var automaticReason = EvaluateAutomaticPause(requested, target);
+      var automaticReason = EvaluateAutomaticPause(requested, target, candidate);
+      candidate.SetLowGpuPlayback(_lowGpuPlayback);
       candidate.PositionBehind(target);
       candidateLease.SetAlpha(AlphaForReveal(requested.RevealPercent));
       if (automaticReason is null) candidate.Play();
@@ -200,6 +205,14 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     finally { _applying = false; }
   }
 
+  public void SetLowGpuPlayback(bool enabled)
+  {
+    CheckThread();
+    _lowGpuPlayback = enabled;
+    _window?.SetLowGpuPlayback(enabled);
+    _fallback?.Window.SetLowGpuPlayback(enabled);
+  }
+
   public void SetReveal(int percent)
   {
     CheckThread();
@@ -232,7 +245,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       throw new InvalidOperationException("请先选择一张壁纸。");
     if (IsActive) return;
     _target.GetClientBounds(requireVisible: true);
-    var automaticReason = EvaluateAutomaticPause(Presentation, _target);
+    var automaticReason = EvaluateAutomaticPause(Presentation, _target, _window);
     NativeOpacityLease? lease = null;
     try
     {
@@ -298,7 +311,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
         _suspended = true;
         return;
       }
-      var automaticReason = EvaluateAutomaticPause(Presentation, _target);
+      var automaticReason = EvaluateAutomaticPause(Presentation, _target, _window);
       var shouldResumeMedia = AutomaticPauseReason is null ||
         AutomaticPausePolicy.MayAutomaticallyResume(_paused, AutomaticPauseReason, automaticReason);
       AutomaticPauseReason = automaticReason;
@@ -343,9 +356,12 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       throw new InvalidOperationException("整窗壁纸操作必须在管理器界面线程执行。");
   }
 
-  private static string? EvaluateAutomaticPause(WallpaperPresentation presentation, NativeWallpaperTarget target) =>
-    !presentation.PauseOnBattery && !presentation.PauseWhenFullscreen ? null :
+  private string? EvaluateAutomaticPause(WallpaperPresentation presentation, NativeWallpaperTarget target, WallpaperWindow window)
+  {
+    if (window.HasVideo && window.PlaybackCanBeSilenced && DisplaySession?.PauseReason is { } reason) return reason;
+    return !presentation.PauseOnBattery && !presentation.PauseWhenFullscreen ? null :
       AutomaticPausePolicy.Evaluate(presentation, AutomaticPausePolicy.Capture(target.Handle, target.ProcessId));
+  }
 
   private sealed record FallbackMedia(WallpaperWindow Window, NativeWallpaperTarget Target, long Generation,
     WallpaperPresentation Presentation);
@@ -371,7 +387,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       fallback.Window.ThrowIfFailed();
       if (!fallback.Target.IsAlive()) throw new InvalidOperationException("上一张壁纸对应的窗口已经关闭。");
 
-      var automaticReason = _paused ? null : EvaluateAutomaticPause(fallback.Presentation, fallback.Target);
+      var automaticReason = _paused ? null : EvaluateAutomaticPause(fallback.Presentation, fallback.Target, fallback.Window);
       var shouldDisplay = !_paused && fallback.Target.IsVisible();
       var sameTarget = _target?.Same(fallback.Target) == true;
       if (!sameTarget || !shouldDisplay)
@@ -432,6 +448,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     private Size _regionSize;
     private bool _regionMaximized;
     private WallpaperPresentation _presentation;
+    private bool _lowGpuPlayback;
     public event EventHandler<string>? PlaybackFailed;
     public Exception? LastFailure { get; private set; }
     internal bool BorderSuppressed { get; private set; }
@@ -480,6 +497,8 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     {
       _ = Handle;
       _surface = new WallpaperPreviewSurface(cacheRoot) { IsHitTestVisible = false };
+      _surface.SetLowGpuPlayback(_lowGpuPlayback);
+      _surface.SetPlaybackViewport(ClientSize);
       _surface.SetPresentation(_presentation);
       _surface.MediaFailed += (_, message) => RecordFailure(new InvalidOperationException(message));
       _mediaHost = new ElementHost
@@ -545,6 +564,11 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     }
 
     public bool IsPlaying => _surface?.IsPlaying == true;
+    public void SetLowGpuPlayback(bool enabled)
+    {
+      _lowGpuPlayback = enabled;
+      _surface?.SetLowGpuPlayback(enabled);
+    }
     public bool HasVideo => _surface?.HasVideo == true;
     public bool PlaybackCanBeSilenced => _surface?.PlaybackCanBeSilenced == true;
     public SharedWallpaperVideo? SharePlayingVideo() => _surface?.SharePlayingVideo();

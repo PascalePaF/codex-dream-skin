@@ -14,6 +14,17 @@ internal sealed partial class ManagerViewModel
     _recyclingProjects.Count == 0 && _libraryOperations == 0 && _sceneReferenceSync.IsCompleted && !_stoppingGeneration;
   public bool CanEditLibrary => !_cacheBusy && !IsUpdateReserved && !_stoppingGeneration;
   public string CacheDirectory => _service.NativeDataRoot;
+  internal WallpaperDisplaySession DisplaySession => _service.DisplaySession;
+  public bool LowGpuPlayback
+  {
+    get => _settings.LowGpuPlayback;
+    set
+    {
+      if (_disposed || value == LowGpuPlayback) return;
+      ChangeSettings(s => s.LowGpuPlayback = value, nameof(LowGpuPlayback), invalidatePlaylist: false);
+      _service.SetLowGpuPlayback(_settings.LowGpuPlayback);
+    }
+  }
   public string CacheSummary => _cacheSummary;
   public string CacheResult => _cacheResult;
   public int CacheLimitGiB

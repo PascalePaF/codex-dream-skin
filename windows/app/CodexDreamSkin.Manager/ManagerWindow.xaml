@@ -507,6 +507,8 @@
           <TextBlock x:Name="SettingsPerformanceHeading" Text="性能控制" Style="{StaticResource SettingsHeading}" />
           <Border x:Name="PerformanceSection" Style="{StaticResource SettingsSection}">
             <StackPanel>
+              <CheckBox x:Name="LowGpuPlaybackCheckBox" Content="低 GPU 动态壁纸播放" IsChecked="{Binding LowGpuPlayback, Mode=TwoWay}"
+                        ToolTip="兼容的无音轨 H.264 视频使用长边不超过 1280 像素的播放副本。原尺寸与平铺模式使用原片。" Margin="0,0,0,16" />
               <CheckBox x:Name="ResourceUsageCheckBox" Content="显示管理器 CPU、GPU 和内存占用" IsChecked="{Binding ShowManagerResourceUsage, Mode=TwoWay}"
                         ToolTip="关闭后停止占用率采样并收起左下角读数。" Margin="0,0,0,18" />
               <CheckBox Content="仅接通电源时自动生成" IsChecked="{Binding GenerateOnlyOnAcPower, Mode=TwoWay}" />

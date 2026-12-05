@@ -92,6 +92,7 @@ internal static class ManagerA17MetricsSelfTest
     CheckVisibleSession();
     CheckChildContextAndHistory();
     CheckRequestCache();
+    CheckLatestMeasurements();
     CheckApiPricingAndRollout();
     CheckModelCostDisplay();
   }
@@ -136,6 +137,70 @@ internal static class ManagerA17MetricsSelfTest
     Require(Current().ContextRows.Any(r => r is { Label: "整段会话累计", Value: "200 / 250", Percent: 80 }) &&
       !withoutSession.SessionRows.Any(r => r.Label == "整段会话累计") && withoutSession.CachedInputValue == "100%",
       "A delayed legacy event cannot regress the thread cache; hiding its optional row leaves request hits independent");
+  }
+
+  private static void CheckLatestMeasurements()
+  {
+    const string thread = "desktop-1";
+    var state = new RolloutStreamState(thread);
+    StatusbarDashboard Read() => StatusbarDashboard.From(new(CodexStatusbarReading.From(state, null), "当前会话"), new());
+    void Start(string turn) => Event(state, new { type = "task_started", turn_id = turn });
+    void Item(string id, string type, long start, long end, long? count = null) => Event(state,
+      new { type = "item_completed", turn_id = "two", started_at_ms = start, completed_at_ms = end,
+        content_token_count = count, item = new { id, type } });
+    void Request(string id, int output, int cached, int requests, int cumulativeOutput, string owner = thread) =>
+      state.ObserveRecord(JsonSerializer.SerializeToUtf8Bytes(new { type = "token_usage_record", payload = new {
+        turn_id = "two", thread_id = owner, response_id = id,
+        usage = new { input_tokens = 100, cached_input_tokens = cached, output_tokens = output, total_tokens = 100 + output },
+        thread_token_usage = new { total_tokens = requests * 100 + cumulativeOutput, input_tokens = requests * 100,
+          output_tokens = cumulativeOutput } } }));
+    Start("one");
+    Event(state, new { type = "item_completed", turn_id = "one", started_at_ms = 1000, completed_at_ms = 2000,
+        content_token_count = 50, item = new { id = "one-text", type = "AgentMessage" } });
+    Start("two");
+    Require(Read().SpeedValue == "50 tok/s", "A new turn can hold this thread's latest completed text");
+    Item("two-text", "AgentMessage", 3000, 4000, 60);
+    Request("first", 60, 90, 1, 60);
+    Require(Read() is { SpeedValue: "60 tok/s", CachedInputValue: "90%" }, "Exact text is available before any later model estimate");
+    Item("two-reasoning", "Reasoning", 4000, 7000);
+    Require(Read().SpeedValue == "60 tok/s", "A new interval without output counts cannot advance speed");
+    Request("second", 100, 95, 2, 160);
+    Require(Read() is { SpeedValue: "40 tok/s", CachedInputValue: "95%" } &&
+      Read().SessionRows.Any(r => r is { Label: "本轮模型输出速度（含推理）", Value: "40 tok/s" }) &&
+      Read().SpeedHistory.SequenceEqual([50d, 60d]), "A newer measured same-turn model rate supersedes the old text; the text trend stays comparable");
+    Request("first", 60, 90, 1, 60);
+    Event(state, new { type = "token_count", info = new { total_token_usage = new { total_tokens = 160 },
+      last_token_usage = new { input_tokens = 100, cached_input_tokens = 90, output_tokens = 60 } } });
+    Event(state, new { type = "token_count", info = new {
+      last_token_usage = new { input_tokens = 100, cached_input_tokens = 88, output_tokens = 60 } } });
+    Request("someone-else", 200, 1, 3, 360, "desktop-2");
+    Require(Read() is { SpeedValue: "40 tok/s", CachedInputValue: "95%" }, "Older, duplicate, ambiguous legacy and foreign records cannot replace newer measurements");
+    Item("tool", "CommandExecution", 7000, 9000);
+    Request("third", 17, 0, 3, 177);
+    Require(Read() is { SpeedValue: "40 tok/s", CachedInputValue: "0%" }, "Cache can update independently while tools provide no model timing");
+    Item("two-text-new", "AgentMessage", 9000, 11000, 180);
+    Require(Read().SpeedValue == "90 tok/s" && Read().SessionRows.Any(r => r.Label == "最近正文输出速度"),
+      "A newer exact text segment takes priority again immediately");
+    Start("three");
+    Require(Read().SpeedValue == "90 tok/s", "Held speed is scoped to its own conversation");
+    state = new("new-conversation");
+    Require(Read() is { SpeedValue: "— tok/s", CachedInputValue: "—%" } &&
+      Read().SessionRows.Any(r => r.Value == "等待可测的输出"), "An empty conversation cannot inherit speed or cache");
+    state = new(thread);
+    Item("tail", "Reasoning", 1000, 2000);
+    Request("tail-usage", 50, 85, 1, 50);
+    Require(Read() is { SpeedValue: "— tok/s", CachedInputValue: "85%" },
+      "A tail that missed the start cannot claim a measured whole-turn speed");
+    state = new(thread);
+    Start("two");
+    Item("reason-1", "Reasoning", 1000, 2000);
+    Event(state, new { type = "token_count", info = new { total_token_usage = new { input_tokens = 100, output_tokens = 20, total_tokens = 120 },
+      last_token_usage = new { input_tokens = 100, cached_input_tokens = 40, output_tokens = 20, total_tokens = 120 } } });
+    Request("twin-a", 20, 40, 1, 20);
+    Item("reason-2", "Reasoning", 2000, 3000);
+    Request("twin-b", 20, 40, 2, 40);
+    Require(state.Tps.TurnOutputTokens == 40 && Read().SpeedValue == "20 tok/s",
+      "Matching carriers count once; distinct request IDs with identical token counts each count once");
   }
 
   private static void CheckApiPricingAndRollout()
@@ -317,6 +382,17 @@ internal static class ManagerA17MetricsSelfTest
       File.WriteAllText(parentFile, parentHeader + message);
       var stream = new StatusbarRollout(parentFile, parent);
       Require(stream.Poll(), "Accept parent for speed recovery");
+      var accepted = stream.State;
+      var records = accepted.LineCount;
+      Require(stream.Poll() && accepted == stream.State && accepted.LineCount == records,
+        "An idle poll retains its cursor without decoding the tail again");
+      var request = Row("event_msg", new { type = "token_count",
+        info = new { last_token_usage = new { input_tokens = 200, cached_input_tokens = 198 } } });
+      File.AppendAllText(parentFile, request[..12]);
+      Require(stream.Poll() && accepted.LineCount == records, "An incomplete append leaves metrics intact");
+      File.AppendAllText(parentFile, request[12..]);
+      Require(stream.Poll() && accepted == stream.State && accepted.LineCount == records + 1 &&
+        accepted.History.Snapshot().LastMeasuredCache?.Percent == 99, "Only the finished appended line updates the cache");
       File.AppendAllText(parentFile, new string(' ', 4 * 1024 * 1024 + 1) + "\n" +
         Row("event_msg", new { type = "task_started", turn_id = "two" }));
       Require(stream.Poll() && stream.State.History.Snapshot().Samples is [{ Tokens: 60, DurationMs: 2000 }],
@@ -324,6 +400,22 @@ internal static class ManagerA17MetricsSelfTest
       File.WriteAllText(parentFile, parentHeader);
       Require(stream.Poll() && stream.State.History.Snapshot().Samples.Count == 0,
         "Truncating the rollout cannot resurrect obsolete speed observations");
+      File.WriteAllText(parentFile, parentHeader + message + request);
+      Require(stream.Poll() && stream.State.History.Snapshot().LastMeasuredCache?.Percent == 99,
+        "Ordinary append remains usable after truncation");
+      var written = File.GetLastWriteTimeUtc(parentFile);
+      var replacement = (parentHeader + message + request).Replace(parent, child, StringComparison.Ordinal);
+      File.WriteAllText(parentFile, replacement);
+      File.SetLastWriteTimeUtc(parentFile, written);
+      Require(!stream.Poll() && stream.State.History.Snapshot() is { Samples.Count: 0, LastMeasuredCache: null },
+        "Same size and timestamps with another desktop header must invalidate the reader");
+      File.WriteAllText(parentFile, parentHeader + message + request);
+      Require(stream.Poll(), "A verified original session can be reopened after replacement");
+      File.WriteAllText(parentFile, replacement + new string(' ', 4 * 1024 * 1024 + 1) + "\n");
+      Require(!stream.Poll() && stream.State.History.Snapshot() is { Samples.Count: 0, LastMeasuredCache: null },
+        "Larger replacement is not an append and must not retain an earlier conversation's data");
+      File.Delete(parentFile);
+      Require(!stream.Poll() && !stream.Accepted, "A missing file clears verified metrics");
     }
     finally { File.Delete(childFile); File.Delete(parentFile); root.Delete(false); }
   }

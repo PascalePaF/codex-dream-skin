@@ -8,6 +8,46 @@ internal sealed partial class WallpaperPreviewSurface
   private Size _playbackViewport;
   private Size _requestedDecode;
   private CancellationTokenSource? _resolutionChange;
+  private bool _lowGpuPlayback;
+  private string? _previewPlaybackCache;
+  internal bool LowGpuPlayback => _lowGpuPlayback;
+
+  internal void SetLowGpuPlayback(bool enabled)
+  {
+    if (_lowGpuPlayback == enabled) return;
+    _lowGpuPlayback = enabled;
+    UpdatePlaybackResolution();
+  }
+
+  internal void UsePreviewPlaybackViewport(string sharedCache)
+  {
+    _previewPlaybackCache = Path.GetFullPath(sharedCache);
+    UpdatePreviewViewport();
+  }
+
+  protected override void OnRenderSizeChanged(System.Windows.SizeChangedInfo sizeInfo)
+  {
+    base.OnRenderSizeChanged(sizeInfo);
+    UpdatePreviewViewport();
+  }
+
+  protected override void OnDpiChanged(System.Windows.DpiScale oldDpi, System.Windows.DpiScale newDpi)
+  {
+    base.OnDpiChanged(oldDpi, newDpi);
+    UpdatePreviewViewport();
+  }
+
+  private void UpdatePreviewViewport()
+  {
+    if (_previewPlaybackCache is null || !(ActualWidth > 0 && ActualHeight > 0)) return;
+    var dpi = Media.VisualTreeHelper.GetDpi(this);
+    // The expanded canvas sizes its host to the visible fraction of the full preview.
+    var region = CanvasRegion;
+    if (!region.IsEmpty && (region.Width <= 0 || region.Height <= 0)) return;
+    static int Pixels(double value) => (int)Math.Clamp(Math.Ceiling(value), 1, 32768);
+    SetPlaybackViewport(new Size(Pixels(ActualWidth * dpi.DpiScaleX / (region.IsEmpty ? 1 : region.Width)),
+      Pixels(ActualHeight * dpi.DpiScaleY / (region.IsEmpty ? 1 : region.Height))));
+  }
 
   internal void SetPlaybackViewport(Size physicalSize)
   {
@@ -31,11 +71,8 @@ internal sealed partial class WallpaperPreviewSurface
     var video = _content;
     if (_disposed || _playbackViewport.IsEmpty || video?.Player == null || video.ValidatedVideoPath == null ||
         !video.Playing || video.Disposed || video.Failure != null) return;
-    var required = WallpaperPlaybackSizing.Required(video.SourceSize, _playbackViewport, Presentation);
-    bool insufficient = video.DecodedSize != video.SourceSize &&
-      (video.DecodedSize.Width < required.Width || video.DecodedSize.Height < required.Height);
-    var wanted = video.ProxyFailed || video.Player.HasAudio || insufficient ? video.SourceSize :
-      WallpaperPlaybackSizing.Choose(video.SourceSize, _playbackViewport, Presentation);
+    var wanted = video.ProxyFailed || video.Player.HasAudio ? video.SourceSize :
+      WallpaperPlaybackSizing.Choose(video.SourceSize, _playbackViewport, Presentation, _lowGpuPlayback);
     if (wanted == _requestedDecode) return;
     CancelResolutionChange();
     _requestedDecode = wanted;
@@ -58,8 +95,17 @@ internal sealed partial class WallpaperPreviewSurface
       {
         // A drag across monitor boundaries should not create a separate job at each resize.
         await Task.Delay(500, token);
-        path = await WallpaperPlaybackProxy.GetOrCreateAsync(_cacheRoot, path, video.SourceSize, wanted, token);
-        if (path == null) return;
+        path = await WallpaperPlaybackProxy.GetOrCreateAsync(_previewPlaybackCache ?? _cacheRoot, path, video.SourceSize, wanted, token);
+        if (path == null)
+        {
+          if (video.DecodedSize.Width < wanted.Width || video.DecodedSize.Height < wanted.Height)
+          {
+            // Keep full detail when the revised window needs a larger proxy that could not be created.
+            video.ProxyFailed = true;
+            UpdatePlaybackResolution();
+          }
+          return;
+        }
         SettingsStore.EnsureNoReparsePoints(path);
         candidateLease = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
       }
@@ -184,7 +230,11 @@ internal sealed partial class WallpaperPreviewSurface
         if (video.ProxyFailed) Fail(video, error);
         else _requestedDecode = Size.Empty;
       }
-      else video.ProxyFailed = true;
+      else
+      {
+        video.ProxyFailed = true;
+        if (video.DecodedSize != video.SourceSize) UpdatePlaybackResolution();
+      }
     }
     finally
     {

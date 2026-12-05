@@ -32,9 +32,7 @@ internal sealed class StatusbarType : IDisposable
   internal readonly Font Normal, Strong, Small, Heading, Readout;
   internal readonly float Scale;
   internal readonly int DigitWidth;
-  internal readonly int CompactRateWidth;
   private readonly int[] _digitAdvances;
-  private readonly int _unitSpace;
   private int _measuredHeight;
   private float _digitMidline;
 
@@ -48,24 +46,12 @@ internal sealed class StatusbarType : IDisposable
     Readout = new Font("Segoe UI Semibold", 12 * Scale, FontStyle.Regular, GraphicsUnit.Pixel);
     _digitAdvances = Enumerable.Range('0', 10).Select(i => StatusbarDraw.TextWidth(((char)i).ToString(), Readout)).ToArray();
     DigitWidth = _digitAdvances.Max();
-    CompactRateWidth = StatusbarDraw.ReadoutWidth("99.9 tok/s", this);
-    _unitSpace = StatusbarDraw.TextWidth(" tok/s", Readout) - StatusbarDraw.TextWidth("tok/s", Readout);
   }
 
   internal int Px(double logical) => (int)Math.Round(logical * Scale, MidpointRounding.AwayFromZero);
   internal int IconGap => (int)Math.Floor(5 * Scale); // The anti-aliased ring and numeral supply the remaining optical space.
   internal int LeadingCellInset(string text) => text.Length > 0 && char.IsAsciiDigit(text[0])
     ? (DigitWidth - _digitAdvances[text[0] - '0']) / 2 : 0;
-  internal int UnitSpaceTrim(string text, int advance)
-  {
-    if (!text.EndsWith(" tok/s", StringComparison.Ordinal)) return 0;
-    // GDI rounds advances at each scale. Borrow only spare space before the unit when needed
-    // to keep the complete dial and the final glyph clear of the rounded ends of the chip.
-    int padding = 2 * Px(1);
-    int cell = advance <= CompactRateWidth ? Px(75) : Math.Max(Px(75), advance + Px(14) + IconGap + padding);
-    int overflow = advance + Px(16) + IconGap - LeadingCellInset(text) + padding - cell;
-    return Math.Clamp(overflow, 0, Math.Max(0, _unitSpace - 1));
-  }
 
   internal float DigitMidline(int height)
   {
@@ -88,9 +74,47 @@ internal sealed class StatusbarType : IDisposable
   public void Dispose() { Normal.Dispose(); Strong.Dispose(); Small.Dispose(); Heading.Dispose(); Readout.Dispose(); }
 }
 
-internal readonly record struct StatusbarPills(Rectangle Bounds, Rectangle Speed, Rectangle Cache,
-  string SpeedText, string CacheText, int IconSize)
+internal sealed class StatusbarReadout
 {
+  private readonly record struct Run(string Text, int Width, bool Digit);
+  private readonly List<Run> _runs = [];
+  internal string Text { get; }
+  internal int Width { get; }
+
+  internal StatusbarReadout(string text, StatusbarType type)
+  {
+    Text = text;
+    int width = 0;
+    for (int i = 0; i < text.Length;)
+    {
+      int start = i++;
+      bool digit = char.IsAsciiDigit(text[start]);
+      if (!digit) while (i < text.Length && !char.IsAsciiDigit(text[i])) i++;
+      string run = text[start..i];
+      int advance = digit ? type.DigitWidth : StatusbarDraw.TextWidth(run, type.Readout);
+      _runs.Add(new(run, advance, digit));
+      width += advance;
+    }
+    Width = width;
+  }
+
+  internal void Draw(Graphics g, int x, Rectangle bounds, Font font, Color ink)
+  {
+    const TextFormatFlags flags = StatusbarDraw.TextFlags & ~TextFormatFlags.EndEllipsis;
+    foreach (var run in _runs)
+    {
+      TextRenderer.DrawText(g, run.Text, font, new Rectangle(x, bounds.Top, run.Width, bounds.Height),
+        ink, flags | (run.Digit ? TextFormatFlags.HorizontalCenter : 0));
+      x += run.Width;
+    }
+  }
+}
+
+internal readonly record struct StatusbarPills(Rectangle Bounds, Rectangle Speed, Rectangle Cache,
+  StatusbarReadout SpeedReadout, StatusbarReadout CacheReadout, int IconSize)
+{
+  internal string SpeedText => SpeedReadout?.Text ?? "";
+  internal string CacheText => CacheReadout?.Text ?? "";
   internal bool Available => Bounds.Width > 0 && Bounds.Height > 0;
   internal bool Icons => IconSize > 0;
   internal Rectangle Chip(StatusbarChip chip) => chip == StatusbarChip.Session ? Speed : Cache;
@@ -98,27 +122,25 @@ internal readonly record struct StatusbarPills(Rectangle Bounds, Rectangle Speed
   internal static StatusbarPills Arrange(Rectangle slot, StatusbarType type, StatusbarDashboard data)
   {
     int h = Math.Min(type.Px(28), slot.Height);
-    if (h < type.Px(18)) return default;
-    var speed = data.SpeedValue;
-    var cache = data.CachedInputValue;
+    if (h < type.Px(18) || slot.Width <= 0) return default;
+    var speed = new StatusbarReadout(data.SpeedValue, type);
+    var cache = new StatusbarReadout(data.CachedInputValue, type);
     int gap = type.Px(2);
-    int halfSlot = (slot.Width - gap) / 2;
-    int rateWidth = StatusbarDraw.ReadoutWidth(speed, type);
-    int cacheWidth = StatusbarDraw.ReadoutWidth(cache, type);
-    int content = Math.Max(rateWidth, cacheWidth);
-    int visibleRate = rateWidth - type.UnitSpaceTrim(speed, rateWidth);
-    int inset = type.Px(1);
-    int iconGap = type.IconGap;
-    int textAndGap = Math.Max(visibleRate - type.LeadingCellInset(speed), cacheWidth - type.LeadingCellInset(cache)) + iconGap;
-    int desired = content <= type.CompactRateWidth ? type.Px(75) :
-      Math.Max(Math.Max(type.Px(75), content + type.Px(14) + iconGap + 2 * inset), textAndGap + type.Px(16));
-    int width = Math.Min(halfSlot, desired);
-    if (width - 2 * inset < Math.Max(visibleRate, cacheWidth)) return default;
-    // A normal row always has two full-sized icons; only an actually constrained slot reduces the shared icon canvas.
-    int iconSize = width == desired ? type.Px(16) : Math.Min(type.Px(16), width - 2 * inset - textAndGap);
+    int minPadding = type.Px(2), minTarget = type.Px(24);
+    int spare = slot.Width - gap - speed.Width - cache.Width;
+    // Both labels keep their native font and full units. Reserve their actual advances before sizing the artwork.
+    int iconSize = Math.Min(type.Px(16), (spare - 4 * minPadding) / 2 - type.IconGap);
     if (iconSize < type.Px(12)) iconSize = 0;
-    return new(new Rectangle(slot.X, slot.Y + (slot.Height - h) / 2, 2 * width + gap, h),
-      new Rectangle(0, 0, width, h), new Rectangle(width + gap, 0, width, h), speed, cache, iconSize);
+    int iconSpace = iconSize == 0 ? 0 : iconSize + type.IconGap;
+    int padding = Math.Clamp((spare - 2 * iconSpace) / 4, minPadding, type.Px(5));
+    int TargetWidth(int textWidth) => Math.Max(minTarget, textWidth + iconSpace + 2 * padding);
+    while (padding > minPadding && TargetWidth(speed.Width) + gap + TargetWidth(cache.Width) > slot.Width)
+      padding--;
+    int speedWidth = TargetWidth(speed.Width), cacheWidth = TargetWidth(cache.Width);
+    int total = speedWidth + gap + cacheWidth;
+    if (total > slot.Width) return default;
+    return new(new Rectangle(slot.X, slot.Y + (slot.Height - h) / 2, total, h),
+      new Rectangle(0, 0, speedWidth, h), new Rectangle(speedWidth + gap, 0, cacheWidth, h), speed, cache, iconSize);
   }
 }
 
@@ -147,20 +169,7 @@ internal static class StatusbarDraw
     return p;
   }
 
-  internal static int ReadoutWidth(string text, StatusbarType type)
-  {
-    int total = 0;
-    for (int i = 0; i < text.Length;)
-    {
-      if (char.IsAsciiDigit(text[i])) { total += type.DigitWidth; i++; continue; }
-      int start = i++;
-      while (i < text.Length && !char.IsAsciiDigit(text[i])) i++;
-      total += TextWidth(text[start..i], type.Readout);
-    }
-    return total;
-  }
-
-  internal static void PaintChip(Graphics g, Rectangle bounds, StatusbarChip chip, string text,
+  internal static void PaintChip(Graphics g, Rectangle bounds, StatusbarChip chip, StatusbarReadout readout,
     int iconSize, bool hot, StatusbarType type, StatusbarPalette colors, double? percent)
   {
     Color ink = colors == StatusbarPalette.Dark ? Color.FromArgb(122, 174, 102) : colors.Green;
@@ -173,10 +182,8 @@ internal static class StatusbarDraw
       g.DrawPath(edge, shape);
     }
     // A narrow leading digit (notably 1) already has space on its tabular advance. Count it in the optical gap.
-    int iconAdvance = iconSize == 0 ? 0 : iconSize + type.IconGap - type.LeadingCellInset(text);
-    int advance = ReadoutWidth(text, type);
-    int unitTrim = type.UnitSpaceTrim(text, advance);
-    int x = bounds.Left + (bounds.Width - (advance - unitTrim) - iconAdvance) / 2;
+    int iconAdvance = iconSize == 0 ? 0 : iconSize + type.IconGap - type.LeadingCellInset(readout.Text);
+    int x = bounds.Left + (bounds.Width - readout.Width - iconAdvance) / 2;
     if (iconSize > 0)
     {
       float u = iconSize / 24f;
@@ -203,19 +210,7 @@ internal static class StatusbarDraw
       }
       x += iconAdvance;
     }
-    // GDI's default Segoe numerals are proportional. Place digits on equal advances in both readings.
-    for (int i = 0; i < text.Length;)
-    {
-      bool digit = char.IsAsciiDigit(text[i]);
-      int start = i++;
-      if (!digit) while (i < text.Length && !char.IsAsciiDigit(text[i])) i++;
-      string run = text[start..i];
-      int width = digit ? type.DigitWidth : TextWidth(run, type.Readout);
-      if (unitTrim > 0 && run == " tok/s") x -= unitTrim;
-      TextRenderer.DrawText(g, run, type.Readout, new Rectangle(x, bounds.Top, width, bounds.Height), ink,
-        (TextFlags & ~TextFormatFlags.EndEllipsis) | (digit ? TextFormatFlags.HorizontalCenter : 0));
-      x += width;
-    }
+    readout.Draw(g, x, bounds, type.Readout, ink);
   }
 
   internal static void Band(Graphics g, Rectangle bounds, double percent, Color track, Color ink)

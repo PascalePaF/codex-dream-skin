@@ -141,7 +141,11 @@ internal sealed class CodexStatusbarRuntime : IDisposable
           previous = frame;
           nextVisibilityCheck = clock.Elapsed + TimeSpan.FromMilliseconds(750);
         }
-        await Task.Delay(focused || slot.HasValue ? 320 : 1000, token).ConfigureAwait(false);
+        var visibilityTick = Task.Delay(focused || slot.HasValue ? 320 : 1000, token);
+        // A completed read can be shown immediately. Continue validating its window/route
+        // on the next iteration while leaving the background sampling cadence unchanged.
+        if (pendingRead != null) await Task.WhenAny(pendingRead, visibilityTick).ConfigureAwait(false);
+        else await visibilityTick.ConfigureAwait(false);
       }
     }
     finally

@@ -196,6 +196,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     _thumbnailCache = thumbnailCache ?? new WallpaperThumbnailCache();
     _fileRemoval = fileRemoval ?? new WallpaperFileRemoval(Path.Combine(service.NativeDataRoot, "file-removal-journal"));
     _settings = store.Load();
+    _service.SetLowGpuPlayback(_settings.LowGpuPlayback);
     _draft = WallpaperPresentation.Default;
     _presentationStore = new WallpaperPresentationProfiles(Path.Combine(service.NativeDataRoot, "wallpaper-presentations.json"));
     try { _presentations = _presentationStore.Load(); }

@@ -6,7 +6,7 @@ Image and video wallpapers for a normally launched official Codex desktop window
 
 [简体中文](README.md) · [Downloads](https://github.com/PascalePaF/codex-dream-skin/releases) · [Changes](CUSTOM_CHANGELOG.md) · [Issues](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.0.A22**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
+This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.0.A23**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
 
 ## Features
 
@@ -20,10 +20,10 @@ This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-D
 - Local images, videos and downloaded Wallpaper Engine projects, with groups, reordering, rename and search.
 - Filter by type, source and favorites; sort, mark ranges with Ctrl/Shift, assign groups and remove library references in batches.
 - Removing a library item preserves the other cards, decoded thumbnails, scroll position and unaffected preview.
-- Enable session metrics under **Codex 状态栏** to show two green readings in the composer. The output speed in tok/s opens session statistics. The latest request’s input cache hit percentage opens context usage. Click outside to dismiss the panel. This feature is off by default.
+- Enable session metrics under **Codex 状态栏** to show two green readings in the composer. Each adjusts to its own text. Click the output speed in tok/s to inspect the measurement, or click the latest request’s input cache hit percentage to see context usage. Click outside to dismiss the panel. This feature is off by default.
 - Both panels compare the latest request’s input cache hit rate with the rate across the chat. Session statistics show minimum, average and peak output speeds, the estimated total in US dollars, and each model’s priced request count and subtotal.
 - Click the tray icon to show or hide the manager. The opacity control has a larger drag target in both previews. CPU, GPU and memory each have an equal-width column.
-- Compatible silent H.264 wallpapers can use a cached video sized for the visible window. The player returns to the full source when the window or preview needs its original detail.
+- Compatible H.264 videos without an audio track use playback copies sized for the wallpaper window, thumbnail preview or expanded canvas. In **Settings → Performance**, the low-GPU playback option limits the copy’s long edge to 1280 pixels. Original-size and tiled layouts use the source video.
 - Visible thumbnails load first, with bounded parallel decoding and memory reuse across scrolling, filtering and group changes; original aspect ratios are retained.
 - Settings includes a fixed section outline with click-to-jump navigation and scroll-synchronized highlighting.
 - Steam manifest changes wait for a stable snapshot; successful source/output verification clears resolved historical errors while retaining genuine unresolved failures.

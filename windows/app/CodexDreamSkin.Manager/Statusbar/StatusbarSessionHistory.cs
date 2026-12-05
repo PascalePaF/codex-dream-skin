@@ -19,6 +19,8 @@ internal sealed record StatusbarSessionSnapshot(long Turns, long Steps, long Too
   internal long? RequestOutput { get; init; }
   internal long? RequestReasoning { get; init; }
   internal StatusbarRequestCache? LastMeasuredCache { get; init; }
+  internal TextSpeedSample? LatestModelRate { get; init; }
+  internal bool ModelRateFromCurrentTurn { get; init; }
 }
 
 /// <summary>Numeric observations from this reader only. No message or tool contents are retained.</summary>
@@ -32,7 +34,9 @@ internal sealed class StatusbarSessionHistory
   private readonly List<(long Start, long End)> _toolIntervals = new();
   private IReadOnlyList<TextSpeedSample> _history = Array.Empty<TextSpeedSample>();
   private IReadOnlyList<TextSpeedSample> _modelHistory = Array.Empty<TextSpeedSample>();
-  private string? _turn, _modelTurn;
+  private string? _turn, _modelTurn, _lastTextTurn, _lastRateTurn;
+  private TextSpeedSample? _latestModelRate;
+  private bool _newModelTiming, _newText;
   private bool _started, _hasUntimedTools, _partial;
   private long _turns, _steps, _tools;
   private long? _requestInput, _requestCached, _requestOutput, _requestReasoning;
@@ -53,6 +57,7 @@ internal sealed class StatusbarSessionHistory
     {
       _turn = id;
       _started = false;
+      _newModelTiming = _newText = false;
       _hasUntimedTools = false;
       _toolIntervals.Clear();
       _snapshot = null;
@@ -63,7 +68,7 @@ internal sealed class StatusbarSessionHistory
     _snapshot = null;
   }
 
-  public void ObserveRequest(JsonElement usage)
+  public void ObserveRequest(JsonElement usage, TpsTracker tracker, bool repeated = false)
   {
     var input = Number(usage, "input_tokens");
     var cached = Number(usage, "cached_input_tokens");
@@ -74,7 +79,14 @@ internal sealed class StatusbarSessionHistory
     // Empty notifications may precede actual usage during generation. A measured zero-hit
     // request still has a positive input count, so zero cached tokens remains a real update.
     if (input is not > 0 && output is not > 0) return;
-    if (input == _requestInput && cached == _requestCached && output == _requestOutput && reasoning == _requestReasoning) return;
+    if (!repeated && _newModelTiming && !_newText && output is > 0 && MeasuredTurn(tracker) is { } sample)
+    {
+      // The request supplies an official output count, but only the turn has a measured
+      // union of model intervals. Never assign request tokens to a single reasoning item.
+      _latestModelRate = sample;
+      _lastRateTurn = _turn;
+    }
+    if (!repeated) _newModelTiming = _newText = false;
     if (input is > 0 && cached.HasValue) _lastMeasuredCache = new(input.Value, cached.Value);
     _requestInput = input;
     _requestCached = cached;
@@ -85,13 +97,22 @@ internal sealed class StatusbarSessionHistory
 
   public void CompleteTurn(TpsTracker tracker)
   {
-    if (!_started || _turn == _modelTurn || !tracker.TurnItemsComplete || tracker.TurnOutputTokens <= 0 ||
-        tracker.TurnGenerationMs <= 0) return;
-    var sample = new TextSpeedSample(tracker.TurnOutputTokens, tracker.TurnGenerationMs);
-    if (sample.PerSecond > TpsRules.ImplausibleTps) return;
+    if (!_started || _turn == _modelTurn || MeasuredTurn(tracker) is not { } sample) return;
     _modelTurn = _turn;
     _modelHistory = AppendSample(_modelTurns, sample);
+    if (_lastTextTurn != _turn || _latestModelRate.HasValue)
+    {
+      _latestModelRate = sample;
+      _lastRateTurn = _turn;
+    }
     _snapshot = null;
+  }
+
+  private static TextSpeedSample? MeasuredTurn(TpsTracker tracker)
+  {
+    if (!tracker.TurnItemsComplete || tracker.TurnOutputTokens <= 0 || tracker.TurnGenerationMs <= 0) return null;
+    var sample = new TextSpeedSample(tracker.TurnOutputTokens, tracker.TurnGenerationMs);
+    return sample.PerSecond <= TpsRules.ImplausibleTps ? sample : null;
   }
 
   public void ObserveItem(JsonElement payload, JsonElement item, string type)
@@ -111,14 +132,19 @@ internal sealed class StatusbarSessionHistory
     if (_itemOrder.Count > 512) _items.Remove(_itemOrder.Dequeue());
     _steps++;
     _snapshot = null;
-    if (type == "AgentMessage" && Number(payload, "content_token_count") is long count && count > 0 &&
-        start is not null && end > start)
+    var timedModel = type is "AgentMessage" or "Reasoning" && start is >= 0 && end > start &&
+      TpsRules.NormalizeItemDuration(start.Value, end.Value) > 0;
+    _newModelTiming |= timedModel;
+    if (type == "AgentMessage" && timedModel && Number(payload, "content_token_count") is long count && count > 0)
     {
       // A completed text item's own official token count and timestamps are self-contained. This
       // remains an exact segment measurement when a long thread was opened in the middle of a turn.
-      var sample = new TextSpeedSample(count, end.Value - start.Value);
+      var sample = new TextSpeedSample(count, end!.Value - start!.Value);
       if (sample.PerSecond > TpsRules.ImplausibleTps) return;
       _history = AppendSample(_speeds, sample);
+      _latestModelRate = null;
+      _lastTextTurn = _turn;
+      _newText = true;
     }
     else if (type is "CommandExecution" or "FileChange" or "McpToolCall" or "WebSearch")
     {
@@ -142,6 +168,7 @@ internal sealed class StatusbarSessionHistory
     _history = earlier.Samples;
     _modelHistory = earlier.ModelTurns;
     _lastMeasuredCache = earlier.LastMeasuredCache;
+    _latestModelRate = earlier.LatestModelRate;
     _snapshot = null;
   }
 
@@ -164,7 +191,8 @@ internal sealed class StatusbarSessionHistory
   public StatusbarSessionSnapshot Snapshot() => _snapshot ??= new(_turns, _steps, _tools, _partial,
     _requestInput, _requestCached, _history, _modelHistory,
     _started && !_hasUntimedTools && _toolIntervals.Count > 0 ? _toolIntervals.Sum(i => i.End - i.Start) : null)
-    { RequestOutput = _requestOutput, RequestReasoning = _requestReasoning, LastMeasuredCache = _lastMeasuredCache };
+    { RequestOutput = _requestOutput, RequestReasoning = _requestReasoning, LastMeasuredCache = _lastMeasuredCache,
+      LatestModelRate = _latestModelRate, ModelRateFromCurrentTurn = _turn != null && _lastRateTurn == _turn };
 
   private static long? Number(JsonElement item, string name) =>
     item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number &&

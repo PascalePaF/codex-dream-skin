@@ -22,12 +22,13 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
     var reading = current ? sample.Reading : new CodexStatusbarReading();
     var history = reading.History;
     var knownContext = reading.Context is >= 0 and <= 100 ? reading.Context : null;
-    // A newly started turn has no measured text yet. Retain the most recent real segment
-    // from this very reader, without carrying its TTFT or duration forward to the new turn.
     var latestText = history?.Samples is { Count: > 0 } text ? text[^1] : (TextSpeedSample?)null;
     var textBasis = latestText.HasValue;
     var speeds = (textBasis ? history?.Samples : history?.ModelTurns) ?? [];
-    var speed = latestText?.PerSecond ?? reading.Speed ?? (speeds.Count > 0 ? speeds[^1].PerSecond : null);
+    // History advances only at a measured text segment or a completed usage boundary.
+    // Keep the trend on one basis even when a newer turn measurement is displayed above it.
+    var speed = history?.LatestModelRate?.PerSecond ?? latestText?.PerSecond ??
+      (speeds.Count > 0 ? speeds[^1].PerSecond : history == null ? reading.Speed : null);
     string? averageValue = null;
     var rows = new List<StatusbarDetailRow>();
     var range = history?.Partial == true ? "已读记录" : "会话";
@@ -36,7 +37,10 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
     if (options.Total && reading.Total is long total && total >= 0)
       rows.Add(new("会话累计 token", Count(total)));
     AddCacheComparison(rows, reading, options.Cache);
-    rows.Add(new(textBasis ? "最近正文输出速度" : "模型输出速度（含推理）", Rate(speed)));
+    var speedLabel = history?.LatestModelRate != null
+      ? (history.ModelRateFromCurrentTurn ? "本轮模型输出速度（含推理）" : "最近模型输出速度（含推理）")
+      : textBasis ? "最近正文输出速度" : "模型输出速度（含推理）";
+    rows.Add(new(speedLabel, speed.HasValue ? Rate(speed) : "等待可测的输出"));
     if (speeds.Count > 0)
     {
       var rangeLabel = $"近 {speeds.Count}" + (textBasis ? " 段正文" : " 个已完成轮次");

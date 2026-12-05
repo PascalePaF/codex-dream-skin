@@ -65,6 +65,16 @@ internal static partial class WallpaperVideoEncoder
     return new Com(ptr);
   }
 
+  // Read native track metadata without allocating a decoder or reading any video samples.
+  internal static (Size Size, TimeSpan Duration)? GetSilentPlaybackInfo(string source)
+  {
+    using var runtime = new MediaRuntime();
+    using var reader = OpenPlaybackReader(source, false);
+    using var native = NativeVideoType(reader);
+    return GetPlaybackFormat(reader, native) is { } format
+      ? (format.Size, TimeSpan.FromTicks(format.DurationTicks)) : null;
+  }
+
   internal static bool CreatePlaybackProxy(string source, Size original, Size outputSize, string destination,
     CancellationToken token)
   {

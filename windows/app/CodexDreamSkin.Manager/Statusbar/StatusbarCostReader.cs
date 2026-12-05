@@ -78,7 +78,7 @@ internal sealed class StatusbarCostReader(string path, string thread)
       if (_length >= 0 && (length < _length || _created != created ||
           (length == _length && _written != written) || !HasPreviousBytes(stream))) Reset();
       bool changedLength = length != _length;
-      if (changedLength) SampleFile(stream, length, _fileSample);
+      if (changedLength) StatusbarRollout.SampleFile(stream, length, _fileSample);
       if (!changedLength && (_offset == length || _waitingForAppend)) return _snapshot;
       _length = length; _created = created; _written = written;
       if ((changedLength || !_verified) && !(_verified = StatusbarRollout.IsDesktopThread(stream, thread)))
@@ -142,24 +142,8 @@ internal sealed class StatusbarCostReader(string path, string thread)
   private bool HasPreviousBytes(FileStream stream)
   {
     Span<byte> sample = stackalloc byte[SHA256.HashSizeInBytes];
-    SampleFile(stream, _length, sample);
+    StatusbarRollout.SampleFile(stream, _length, sample);
     return sample.SequenceEqual(_fileSample);
-  }
-
-  private static void SampleFile(FileStream stream, long length, Span<byte> digest)
-  {
-    const int prefix = 2048, suffix = 256;
-    int head = (int)Math.Min(length, prefix);
-    int tail = (int)Math.Min(length - head, suffix);
-    Span<byte> sample = stackalloc byte[prefix + suffix];
-    stream.Position = 0;
-    stream.ReadExactly(sample[..head]);
-    if (tail > 0)
-    {
-      stream.Position = length - tail;
-      stream.ReadExactly(sample.Slice(head, tail));
-    }
-    SHA256.HashData(sample[..(head + tail)], digest);
   }
 
   private void Reset()

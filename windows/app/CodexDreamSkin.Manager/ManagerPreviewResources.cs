@@ -25,7 +25,9 @@ public partial class ManagerWindow
       var viewport = new System.Drawing.Size(
         (int)Math.Ceiling(view.ActualWidth * dpi.DpiScaleX / (visible.IsEmpty ? 1 : visible.Width)),
         (int)Math.Ceiling(view.ActualHeight * dpi.DpiScaleY / (visible.IsEmpty ? 1 : visible.Height)));
-      var needed = WallpaperPlaybackSizing.Required(video.Size, viewport, _viewModel.DraftPresentation);
+      var needed = _previewSurface.LowGpuPlayback
+        ? WallpaperPlaybackSizing.Choose(video.Size, viewport, _viewModel.DraftPresentation, lowGpu: true)
+        : WallpaperPlaybackSizing.Required(video.Size, viewport, _viewModel.DraftPresentation);
       if (needed.Width > video.DecodedSize.Width || needed.Height > video.DecodedSize.Height) return null;
     }
     // A preview with an established independent timeline keeps its current frame and speed.
@@ -34,6 +36,7 @@ public partial class ManagerWindow
 
   private void InitializePreviewResources()
   {
+    _previewSurface.UsePreviewPlaybackViewport(_viewModel.CacheDirectory);
     SmallPreviewHost.SizeChanged += (_, _) => SchedulePreviewSize();
     _previewSizeDelay.Tick += (_, _) => { _previewSizeDelay.Stop(); UpdatePreview(); };
     Activated += (_, _) => UpdatePreviewPlayback();

@@ -614,6 +614,15 @@ internal sealed class TpsTracker
 /// </summary>
 internal sealed class RolloutStreamState
 {
+    private readonly string? _expectedThread;
+    private long? _explicitRequestTotal;
+    private bool _hasExplicitRequest, _hasCumulativeOutput;
+    private string? _lastLegacyUsage, _lastLegacyTurn;
+    private readonly HashSet<string> _responseIds = new(StringComparer.Ordinal);
+    private readonly Queue<string> _responseOrder = new();
+
+    public RolloutStreamState(string? expectedThread = null) => _expectedThread = expectedThread;
+
     private static readonly HashSet<string> KnownRecordTypes = new(StringComparer.Ordinal)
     {
         "session_meta", "turn_context", "response_item", "event_msg",
@@ -731,6 +740,9 @@ internal sealed class RolloutStreamState
             }
 
             var recordType = typeElement.GetString() ?? string.Empty;
+            if (_expectedThread != null && root.TryGetProperty("payload", out var owner) &&
+                owner.ValueKind == JsonValueKind.Object && GetString(owner, "thread_id") is { Length: > 0 } thread &&
+                !string.Equals(thread, _expectedThread, StringComparison.OrdinalIgnoreCase)) return;
             if (recordType == "event_msg") VisibleText.Observe(root);
             switch (recordType)
             {
@@ -820,7 +832,7 @@ internal sealed class RolloutStreamState
         History.FollowTurn(turnId, started: true);
         if (TryGetLong(payload, "model_context_window") is long window && window > 0)
             ContextWindowTokens = window;
-        Tps.BeginTurn(turnId, itemsComplete: true, OutputTokens, HasCumulativeUsage);
+        Tps.BeginTurn(turnId, itemsComplete: true, OutputTokens, _hasCumulativeOutput);
     }
 
     private void ObserveTaskComplete(JsonElement payload)
@@ -828,7 +840,7 @@ internal sealed class RolloutStreamState
         var turnId = GetString(payload, "turn_id");
         if (!string.IsNullOrWhiteSpace(turnId))
         {
-            if (CurrentTurnId != turnId) Tps.BeginTurn(turnId, itemsComplete: false, OutputTokens, HasCumulativeUsage);
+            if (CurrentTurnId != turnId) Tps.BeginTurn(turnId, itemsComplete: false, OutputTokens, _hasCumulativeOutput);
             CurrentTurnId = turnId;
             History.FollowTurn(turnId);
         }
@@ -845,32 +857,32 @@ internal sealed class RolloutStreamState
             return;
         }
 
-        if (info.TryGetProperty("total_token_usage", out var total) && total.ValueKind == JsonValueKind.Object)
-        {
-            // Cumulative for the whole thread. Redundant with token_usage_record on 0.159 and the
-            // only carrier on older Codex, so "last one wins in file order" is right for both.
-            ApplyCumulativeUsage(total, "token_count");
-        }
-
         if (TryGetLong(info, "model_context_window") is long window && window > 0)
         {
             ContextWindowTokens = window;
         }
 
+        bool hasTotal = info.TryGetProperty("total_token_usage", out var total) && total.ValueKind == JsonValueKind.Object;
+        long? totalTokens = hasTotal ? TryGetLong(total, "total_tokens") : null;
+        // The compatibility event often arrives one request behind the explicit record. It can
+        // still deliver window size, but older counts must not replace either current capsule.
+        if (_hasExplicitRequest && (!totalTokens.HasValue || !_explicitRequestTotal.HasValue ||
+            totalTokens <= _explicitRequestTotal)) return;
+        if (hasTotal) ApplyCumulativeUsage(total, "token_count");
+
         if (info.TryGetProperty("last_token_usage", out var last) && last.ValueKind == JsonValueKind.Object)
         {
             ContextUsedTokens = ReadRequestSize(last);
-            History.ObserveRequest(last);
-
             var lastOutput = GetLong(last, "output_tokens");
             if (lastOutput > 0)
             {
-                // Older Codex (0.151) has no token_usage_record, so the per-response official count
-                // exists only here. The dedup key is derived from the VALUES rather than from the
-                // carrier: 0.159 emits both carriers with byte-identical usage for one response, so a
-                // carrier-specific key would count every response twice (measured: exactly 2x).
-                Tps.ObserveResponseOutput(ResponseSampleKey(last), lastOutput);
+                _lastLegacyUsage = ResponseSampleKey(last);
+                _lastLegacyTurn = CurrentTurnId;
+                // The cumulative counter distinguishes two older-client requests with identical usage.
+                var key = totalTokens is > 0 ? "total:" + totalTokens : _lastLegacyUsage;
+                Tps.ObserveResponseOutput(key, lastOutput);
             }
+            History.ObserveRequest(last, Tps);
         }
 
         Tps.RefreshMeasurement();
@@ -883,6 +895,25 @@ internal sealed class RolloutStreamState
             return;
         }
 
+        bool hasThreadUsage = payload.TryGetProperty("thread_token_usage", out var threadUsage)
+            && threadUsage.ValueKind == JsonValueKind.Object;
+        long? totalTokens = hasThreadUsage ? TryGetLong(threadUsage, "total_tokens") : null;
+        if (totalTokens < _explicitRequestTotal) return;
+        var responseId = GetString(payload, "response_id");
+        bool hasRequest = payload.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object &&
+            (GetLong(usage, "input_tokens") > 0 || GetLong(usage, "output_tokens") > 0);
+        if (hasRequest)
+        {
+            if (responseId is { Length: > 0 and <= 256 })
+            {
+                if (!_responseIds.Add(responseId)) return;
+                _responseOrder.Enqueue(responseId);
+                if (_responseOrder.Count > 128) _responseIds.Remove(_responseOrder.Dequeue());
+            }
+            else if (_hasExplicitRequest && totalTokens.HasValue && totalTokens == _explicitRequestTotal) return;
+            _hasExplicitRequest = true;
+            if (totalTokens.HasValue) _explicitRequestTotal = totalTokens;
+        }
         var turnId = GetString(payload, "turn_id");
         if (!string.IsNullOrWhiteSpace(turnId))
         {
@@ -892,16 +923,15 @@ internal sealed class RolloutStreamState
                 // A turn whose task_started we never saw: mark it incomplete so its TPS stays unknown.
                 VisibleText.FollowTurn(turnId);
                 CurrentTurnId = turnId;
-                Tps.BeginTurn(turnId, itemsComplete: false, OutputTokens, HasCumulativeUsage);
+                Tps.BeginTurn(turnId, itemsComplete: false, OutputTokens, _hasCumulativeOutput);
             }
             else if (Tps.TurnId is null)
             {
-                Tps.BeginTurn(turnId, itemsComplete: false, OutputTokens, HasCumulativeUsage);
+                Tps.BeginTurn(turnId, itemsComplete: false, OutputTokens, _hasCumulativeOutput);
             }
         }
 
-        if (payload.TryGetProperty("thread_token_usage", out var threadUsage)
-            && threadUsage.ValueKind == JsonValueKind.Object)
+        if (hasThreadUsage)
         {
             if (TryGetLong(threadUsage, "input_tokens") is long input && input > 0 &&
                 TryGetLong(threadUsage, "cached_input_tokens") is long cached && cached >= 0 && cached <= input)
@@ -923,12 +953,19 @@ internal sealed class RolloutStreamState
             Tps.ObserveTurnUsageOutput(GetLong(turnUsage, "output_tokens"));
         }
 
-        if (payload.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
+        if (hasRequest)
         {
             // "Context used" is the size of the current request, never the conversation total.
             ContextUsedTokens = ReadRequestSize(usage);
-            History.ObserveRequest(usage);
-            Tps.ObserveResponseOutput(ResponseSampleKey(usage), GetLong(usage, "output_tokens"));
+            var values = ResponseSampleKey(usage);
+            bool fromLegacy = _lastLegacyTurn == CurrentTurnId && _lastLegacyUsage == values;
+            if (!fromLegacy)
+            {
+                var key = responseId is { Length: > 0 and <= 256 } ? "response:" + responseId : values;
+                Tps.ObserveResponseOutput(key, GetLong(usage, "output_tokens"));
+            }
+            _lastLegacyUsage = null;
+            History.ObserveRequest(usage, Tps, repeated: fromLegacy);
         }
 
         Tps.RefreshMeasurement();
@@ -941,7 +978,7 @@ internal sealed class RolloutStreamState
         if (!string.IsNullOrWhiteSpace(turnId) && !string.Equals(CurrentTurnId, turnId, StringComparison.Ordinal))
         {
             CurrentTurnId = turnId;
-            Tps.BeginTurn(turnId, itemsComplete: false, OutputTokens, HasCumulativeUsage);
+            Tps.BeginTurn(turnId, itemsComplete: false, OutputTokens, _hasCumulativeOutput);
         }
 
         var itemType = payload.TryGetProperty("item", out var item) && item.ValueKind == JsonValueKind.Object
@@ -978,7 +1015,8 @@ internal sealed class RolloutStreamState
     {
         var total = GetLong(usage, "total_tokens");
         var input = GetLong(usage, "input_tokens");
-        var output = GetLong(usage, "output_tokens");
+        var reportedOutput = TryGetLong(usage, "output_tokens");
+        var output = reportedOutput ?? 0;
         if (total <= 0 && input <= 0 && output <= 0)
         {
             return;
@@ -993,7 +1031,8 @@ internal sealed class RolloutStreamState
         // counted and reported so a future Codex change that starts emitting deltas is visible
         // instead of silently corrupting the totals.
         if (HasCumulativeUsage && total == TotalTokens && input == InputTokens
-            && cached == CachedInputTokens && output == OutputTokens && hasCacheSplit == HasCacheBreakdown)
+            && cached == CachedInputTokens && output == OutputTokens && hasCacheSplit == HasCacheBreakdown &&
+            _hasCumulativeOutput == (reportedOutput is >= 0))
         {
             DuplicateUsageReadingsIgnored++;
             return;
@@ -1016,7 +1055,8 @@ internal sealed class RolloutStreamState
         ReasoningOutputTokens = GetLong(usage, "reasoning_output_tokens");
         HasCumulativeUsage = true;
         HasRolloutUsage = true;
-        Tps.ObserveThreadCumulativeOutput(output, hasCumulative: true);
+        _hasCumulativeOutput = reportedOutput is >= 0;
+        if (_hasCumulativeOutput) Tps.ObserveThreadCumulativeOutput(output, hasCumulative: true);
     }
 
     /// <summary>Applies a baseline recovered from state_5.sqlite when the rollout tail had nothing.</summary>

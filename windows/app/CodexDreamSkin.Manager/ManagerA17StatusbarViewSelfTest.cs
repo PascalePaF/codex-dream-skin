@@ -17,44 +17,56 @@ internal static class ManagerA17StatusbarViewSelfTest
       Require(full.Available && slot.Contains(full.Bounds) && full.SpeedText == "109.5 tok/s" && full.CacheText == "97.9%" &&
         full.Chip(StatusbarChip.Session) == full.Speed && full.Chip(StatusbarChip.Context) == full.Cache &&
         full.Speed.Right < full.Cache.Left && full.Icons, "Two numeric readings use the correct units, order and detail targets.");
-      Require(full.Speed.Width >= type.Px(75) && full.Speed.Width <= type.Px(86) && full.Speed.Height == type.Px(28) &&
-        full.Speed.Size == full.Cache.Size && full.Speed.Top == full.Cache.Top && full.IconSize >= type.Px(12),
-        "A three-digit rate expands the equal-sized capsules only enough to fit complete readings.");
-      Require(StatusbarDraw.ReadoutWidth("1111", type) == StatusbarDraw.ReadoutWidth("8980", type),
+      int decoration = 2 * type.Px(5) + type.Px(16) + type.IconGap;
+      Require(full.Speed.Width == full.SpeedReadout.Width + decoration && full.Cache.Width == full.CacheReadout.Width + decoration &&
+        full.Speed.Height == type.Px(28) && full.Cache.Height == full.Speed.Height && full.Speed.Top == full.Cache.Top,
+        "Each capsule fits its own reading, icon and padding at the original shared height.");
+      Require(new StatusbarReadout("1111", type).Width == new StatusbarReadout("8980", type).Width,
         "Digits have identical advance widths on both controls.");
       var screenshotPair = StatusbarPills.Arrange(slot, type, data with { SpeedValue = "37 tok/s", CachedInputPercent = 99.5 });
-      Require(screenshotPair.Speed.Size == new Size(type.Px(75), type.Px(28)) && screenshotPair.Cache.Size == screenshotPair.Speed.Size,
-        "A short speed and a decimal percentage each use the original compact cache width.");
+      Require(screenshotPair.Speed.Width < full.Speed.Width && screenshotPair.Cache.Size == full.Cache.Size &&
+        screenshotPair.Cache.Left == screenshotPair.Speed.Right + type.Px(2), "A shorter rate leaves the cache width alone.");
       var fractional = StatusbarPills.Arrange(slot, type, data with { SpeedValue = "44.9 tok/s", CachedInputPercent = 99.9 });
       var live = StatusbarPills.Arrange(slot, type, data with { SpeedValue = "48.4 tok/s", CachedInputPercent = 99.8 });
       var confirmed = StatusbarPills.Arrange(slot, type, data with { SpeedValue = "50 tok/s", CachedInputPercent = 99.9 });
-      Require(fractional.Speed == screenshotPair.Speed && fractional.Cache == screenshotPair.Cache &&
-        live.Speed == confirmed.Speed && live.Cache == confirmed.Cache && screenshotPair.IconSize == type.Px(16) &&
-        fractional.IconSize == screenshotPair.IconSize && live.IconSize == confirmed.IconSize && live.IconSize == screenshotPair.IconSize,
-        "An ordinary decimal rate keeps the accepted integer layout and the same full-size 16-DIP icon canvases.");
+      Require(fractional.Speed.Width > screenshotPair.Speed.Width && fractional.Cache.Width == screenshotPair.Cache.Width &&
+        fractional.Speed == live.Speed && fractional.Cache == live.Cache &&
+        screenshotPair.Speed == confirmed.Speed && screenshotPair.Cache == confirmed.Cache &&
+        screenshotPair.IconSize == type.Px(16) && live.IconSize == screenshotPair.IconSize,
+        "Decimal readings size independently while equal-length changes keep the icon and click areas stationary.");
       if (!SystemInformation.HighContrast)
       {
         RequireAlignedReadout(fractional, StatusbarChip.Session, type);
         RequireAlignedReadout(fractional, StatusbarChip.Context, type);
       }
-      var changing = StatusbarPills.Arrange(slot, type, data with { SpeedValue = "1.2 tok/s", CachedInputPercent = 100 });
-      Require(changing.Speed == screenshotPair.Speed && changing.Cache == screenshotPair.Cache && changing.Bounds == screenshotPair.Bounds,
-        "Ordinary compact readings keep both click targets in place.");
+      var changing = StatusbarPills.Arrange(slot, type, data with { SpeedValue = "37 tok/s", CachedInputPercent = 8 });
+      Require(changing.Speed == screenshotPair.Speed && changing.Cache.Left == screenshotPair.Cache.Left &&
+        changing.Cache.Width < screenshotPair.Cache.Width, "A short percentage only shrinks its own hit target.");
       slot.Width = type.Px(165);
       var compact = StatusbarPills.Arrange(slot, type, data);
       Require(compact.Available && slot.Contains(compact.Bounds) && compact.SpeedText == "109.5 tok/s" &&
-        compact.CacheText == "97.9%" && compact.Speed.Right < compact.Cache.Left && compact.Speed.Size == compact.Cache.Size &&
-        compact.Speed.Width >= StatusbarDraw.ReadoutWidth(compact.SpeedText, type) +
-          (compact.Icons ? compact.IconSize + type.IconGap - type.LeadingCellInset(compact.SpeedText) : 0),
+        compact.CacheText == "97.9%" && compact.Speed.Right < compact.Cache.Left &&
+        compact.Speed.Width >= compact.SpeedReadout.Width && compact.Cache.Width >= compact.CacheReadout.Width,
         "Compact chips preserve both complete readings.");
+      var unequalData = data with { SpeedValue = "12345.6 tok/s", CachedInputPercent = 8 };
+      var unequal = StatusbarPills.Arrange(slot, type, unequalData);
+      var narrow = slot with { Width = unequal.SpeedReadout.Width + 2 * type.Px(2) + type.Px(2) +
+        Math.Max(type.Px(24), unequal.CacheReadout.Width + 2 * type.Px(2)) };
+      var bare = StatusbarPills.Arrange(narrow, type, unequalData);
+      Require(bare.Available && !bare.Icons && narrow.Contains(bare.Bounds) && bare.Speed.Width > narrow.Width / 2 &&
+        bare.Speed.Width >= bare.SpeedReadout.Width + 2 * type.Px(2) && bare.Cache.Width >= type.Px(24) &&
+        bare.Cache.Width >= bare.CacheReadout.Width + 2 * type.Px(2) && bare.Cache.Right == bare.Bounds.Width,
+        "A long rate can use the short percentage's spare room while keeping both complete and clickable.");
+      Require(!StatusbarPills.Arrange(narrow with { Width = narrow.Width - 1 }, type, unequalData).Available,
+        "An actually unusable slot leaves the official toolbar free.");
       Require(StatusbarPills.Arrange(new(1, 1, type.Px(55), type.Px(28)), type, data).Available == false &&
         StatusbarPills.Arrange(new(1, 1, type.Px(300), type.Px(12)), type, data).Available == false,
         "Never overpaint native controls when the slot is unusable.");
       var recent = StatusbarPills.Arrange(slot, type, data with { SourceLabel = "最近的桌面会话",
         SpeedValue = "— tok/s", AverageSpeedValue = null, CachedInputPercent = null });
       Require(recent.Available && recent.SpeedText == "— tok/s" && recent.CacheText == "—%" &&
-        recent.Speed == screenshotPair.Speed && recent.Cache == screenshotPair.Cache,
-        "Missing data has an explicit placeholder in each reading.");
+        recent.Speed.Width == recent.SpeedReadout.Width + decoration && recent.Cache.Width == recent.CacheReadout.Width + decoration &&
+        recent.Cache.Width < screenshotPair.Cache.Width, "Each placeholder keeps its unit and fits its own content.");
       var area = new Rectangle(-1300, -625, type.Px(520), type.Px(520));
       foreach (var entryY in new[] { area.Y + type.Px(8), area.Bottom - type.Px(45) })
       {
@@ -86,13 +98,13 @@ internal static class ManagerA17StatusbarViewSelfTest
 
   private static void RequireAlignedReadout(StatusbarPills layout, StatusbarChip chip, StatusbarType type)
   {
-    var bounds = new Rectangle(Point.Empty, layout.Speed.Size);
+    var bounds = new Rectangle(Point.Empty, layout.Chip(chip).Size);
     using var bitmap = new Bitmap(bounds.Width, bounds.Height);
     using (var g = Graphics.FromImage(bitmap))
     {
       g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
       g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-      StatusbarDraw.PaintChip(g, bounds, chip, chip == StatusbarChip.Session ? layout.SpeedText : layout.CacheText,
+      StatusbarDraw.PaintChip(g, bounds, chip, chip == StatusbarChip.Session ? layout.SpeedReadout : layout.CacheReadout,
         layout.IconSize, false, type, StatusbarPalette.Dark, 99.9);
     }
     var columns = Enumerable.Range(0, bounds.Width).Select(x => Enumerable.Range(0, bounds.Height).Where(y =>

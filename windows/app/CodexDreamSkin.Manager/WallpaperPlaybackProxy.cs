@@ -7,6 +7,7 @@ namespace CodexDreamSkin.Manager;
 
 internal static class WallpaperPlaybackProxy
 {
+  internal sealed record Cached(FileStream Lease, Size SourceSize, Size DecodedSize, TimeSpan Duration);
   private const long MaximumCacheBytes = 512L * 1024 * 1024;
   private static readonly SemaphoreSlim Encoder = new(1);
   private static readonly Regex CacheName = new(
@@ -22,6 +23,56 @@ internal static class WallpaperPlaybackProxy
   // Windows media decoders on installations nested several directories deep.
   private static string FileKey(string hexDigest) =>
     Convert.ToBase64String(Convert.FromHexString(hexDigest)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+  private static bool OptionalFailure(Exception error) => error is IOException or UnauthorizedAccessException or
+    System.ComponentModel.Win32Exception or CryptographicException or InvalidDataException or COMException or
+    OverflowException or NotSupportedException;
+
+  private static string Key(Stream source, Size size, CancellationToken token) =>
+    string.Create(CultureInfo.InvariantCulture, $"v1-{FileKey(Digest(source, token))}-{size.Width}x{size.Height}-");
+
+  private static FileStream? OpenVerified(string cache, string key, CancellationToken token)
+  {
+    foreach (var entry in new DirectoryInfo(cache).EnumerateFiles(key + "*.mp4"))
+    {
+      token.ThrowIfCancellationRequested();
+      if (!entry.Name.StartsWith(key, StringComparison.Ordinal) || !CacheName.IsMatch(entry.Name) ||
+          entry.Length is <= 0 or > WallpaperVideoEncoder.MaximumBytes) continue;
+      SettingsStore.EnsureNoReparsePoints(entry.FullName);
+      var file = entry.OpenRead();
+      try
+      {
+        if (OutputDigest(entry.Name) != Digest(file, token)) { file.Dispose(); continue; }
+        file.Position = 0;
+        try { File.SetLastWriteTimeUtc(entry.FullName, DateTime.UtcNow); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        return file;
+      }
+      catch { file.Dispose(); throw; }
+    }
+    return null;
+  }
+
+  internal static Cached? FindReady(string root, string source, Size viewport, WallpaperPresentation presentation,
+    bool lowGpu, CancellationToken token)
+  {
+    if (viewport.IsEmpty || presentation.Fit is WallpaperFitMode.Center or WallpaperFitMode.Tile ||
+        !Path.GetExtension(source).Equals(".mp4", StringComparison.OrdinalIgnoreCase)) return null;
+    try
+    {
+      var cache = Path.Combine(root, "playback-proxies");
+      SettingsStore.EnsureNoReparsePoints(cache);
+      if (!Directory.Exists(cache) || !Directory.EnumerateFiles(cache, "v1-*.mp4").Any()) return null;
+      SettingsStore.EnsureNoReparsePoints(source);
+      using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read);
+      if (input.Length is < 16 or > 512L * 1024 * 1024 || WallpaperVideoEncoder.GetSilentPlaybackInfo(source) is not { } info) return null;
+      var wanted = WallpaperPlaybackSizing.Choose(info.Size, viewport, presentation, lowGpu);
+      if (wanted == info.Size) return null;
+      var lease = OpenVerified(cache, Key(input, wanted, token), token);
+      return lease == null ? null : new Cached(lease, info.Size, wanted, info.Duration);
+    }
+    catch (Exception error) when (OptionalFailure(error)) { return null; }
+  }
 
   internal static async Task<string?> GetOrCreateAsync(string cacheRoot, string validatedPath,
     Size originalSize, Size proxySize, CancellationToken token)
@@ -41,8 +92,7 @@ internal static class WallpaperPlaybackProxy
     {
       return await Task.Run(() => FindOrEncode(cacheRoot, validatedPath, originalSize, proxySize, token), token).ConfigureAwait(false);
     }
-    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or CryptographicException or
-      InvalidDataException or COMException or OverflowException or NotSupportedException) { return null; }
+    catch (Exception ex) when (OptionalFailure(ex)) { return null; }
     finally { Encoder.Release(); }
   }
 
@@ -60,21 +110,9 @@ internal static class WallpaperPlaybackProxy
     input.ReadExactly(header);
     if (!header[4..8].SequenceEqual("ftyp"u8)) return null;
     input.Position = 0;
-    var key = string.Create(CultureInfo.InvariantCulture, $"v1-{FileKey(Digest(input, token))}-{wanted.Width}x{wanted.Height}-");
-    foreach (var existing in new DirectoryInfo(cache).EnumerateFiles(key + "*.mp4"))
-    {
-      token.ThrowIfCancellationRequested();
-      if (!existing.Name.StartsWith(key, StringComparison.Ordinal) || !CacheName.IsMatch(existing.Name) ||
-          existing.Length is <= 0 or > WallpaperVideoEncoder.MaximumBytes) continue;
-      SettingsStore.EnsureNoReparsePoints(existing.FullName);
-      using var file = existing.OpenRead();
-      if (OutputDigest(existing.Name) != Digest(file, token)) continue;
-      file.Close();
-      try { File.SetLastWriteTimeUtc(existing.FullName, DateTime.UtcNow); }
-      catch (IOException) { /* An open player may deny timestamp writes. */ }
-      catch (UnauthorizedAccessException) { }
-      return existing.FullName;
-    }
+    var key = Key(input, wanted, token);
+    using (var cached = OpenVerified(cache, key, token))
+      if (cached != null) return cached.Name;
     if (!ReserveSpace(cache, token)) return null;
     var temporary = Path.Combine(cache, $"pending-{Guid.NewGuid():N}.mp4");
     try
