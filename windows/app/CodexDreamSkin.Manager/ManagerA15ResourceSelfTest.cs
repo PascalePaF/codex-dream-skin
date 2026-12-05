@@ -71,10 +71,9 @@ internal static class ManagerA15ResourceSelfTest
       theme.Register(status.Resources);
       status.Present(new(99.9, .01, 1023L * 1024 * 1024, true));
       double narrowHeight = 0;
-      foreach (var themeName in new[] { "classic", "winter" })
       foreach (var light in new[] { false, true })
       {
-        theme.Apply(light, themeName);
+        theme.Apply(light);
         foreach (var width in new[] { 104, 172, 240 })
         {
           status.Measure(new Wpf.Size(width, double.PositiveInfinity));
@@ -95,7 +94,7 @@ internal static class ManagerA15ResourceSelfTest
       }
       status.Present(default);
       Require(((Controls.TextBlock)status.FindName("MemoryValue")).Text == "—", "Unavailable memory must display a dash.");
-      report.Add("PASS: all three readings fit at 104/172/240 DIP in classic and winter, both light and dark.");
+      report.Add("PASS: all three readings fit at 104/172/240 DIP in light and dark modes.");
       VerifyVisibility();
       report.Add("PASS: visible/hidden/minimized/restored/offscreen manager lifetime, rapid toggles and final sample disposal.");
     }
@@ -114,6 +113,10 @@ internal static class ManagerA15ResourceSelfTest
     {
       window.Show();
       WaitUntil(() => value.Text != "—");
+      status.Visibility = Wpf.Visibility.Collapsed;
+      WaitUntil(() => !status.HasSamplingSession);
+      status.Visibility = Wpf.Visibility.Visible;
+      WaitUntil(() => value.Text != "—" && status.HasSamplingSession);
       window.Hide();
       WaitUntil(() => !status.HasSamplingSession);
       window.Show();

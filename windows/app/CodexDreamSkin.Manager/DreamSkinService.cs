@@ -9,6 +9,7 @@ internal sealed partial class DreamSkinService : IDisposable
 {
   private readonly RuntimeProvisioner _runtime;
   private readonly IWallpaperHost _wallpaperHost;
+  private (WallpaperItem Item, long Generation)? _previewVideoOwner;
   private readonly Func<bool> _clientRunningProbe;
   private readonly string _nativeDataRoot;
   private readonly Func<IReadOnlyCollection<string>> _steamLibraries;
@@ -201,6 +202,15 @@ internal sealed partial class DreamSkinService : IDisposable
   public WallpaperPresentation GetPresentation() => _wallpaperHost.IsActive || _wallpaperHost.IsPaused
     ? _wallpaperHost.Presentation : _savedPresentation;
 
+  internal SharedWallpaperVideo? VideoForPreview(WallpaperItem item, WallpaperPresentation draft)
+  {
+    if (_previewVideoOwner is not { } owner || _wallpaperHost is not NativeWallpaperHost host ||
+        owner.Generation != host.ActiveGeneration || draft.MediaMode == WallpaperMediaMode.Still ||
+        draft.PlaybackSpeed != host.Presentation.PlaybackSpeed ||
+        owner.Item != item) return null;
+    return host.SharePlayingVideo();
+  }
+
   internal async Task<IReadOnlyCollection<string>> GetOfficialPreviewExecutablesAsync(CancellationToken cancellationToken) =>
     await ReadOfficialClientsAsync(cancellationToken, reportProgress: false);
 
@@ -244,6 +254,7 @@ internal sealed partial class DreamSkinService : IDisposable
       if (_appliedTheme is not null)
       {
         _appliedTheme = _appliedTheme with { Name = item.Name };
+        _previewVideoOwner = _appliedTheme.Kind == WallpaperKind.Video ? (item, _wallpaperHost.ActiveGeneration) : null;
         _appliedHistory[_wallpaperHost.ActiveGeneration] = (_appliedTheme, _appliedMediaPath!);
       }
     }

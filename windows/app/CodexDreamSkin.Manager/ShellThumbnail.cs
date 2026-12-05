@@ -8,17 +8,28 @@ internal static class ShellThumbnail
 {
   internal static System.Windows.Media.Imaging.BitmapSource? GetSource(string path, int width, int height)
   {
+    if (width <= 0 || height <= 0) throw new ArgumentOutOfRangeException(nameof(width));
+    if (WallpaperCatalog.GetKind(path) != WallpaperKind.Video)
+    {
+      try
+      {
+        var pixels = WallpaperImageSource.Read(path, new Size(width, height)).Pixels;
+        if (pixels.Format == System.Windows.Media.PixelFormats.Pbgra32) return pixels;
+        var converted = new System.Windows.Media.Imaging.FormatConvertedBitmap(pixels, System.Windows.Media.PixelFormats.Pbgra32, null, 0);
+        converted.Freeze();
+        return converted;
+      }
+      catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or NotSupportedException or
+        InvalidOperationException or ArgumentException or ExternalException)
+      { /* Some image formats are only available through Explorer's installed decoder. */ }
+    }
     using var image = Get(path, width, height) as Bitmap;
     if (image is null) return null;
     var data = image.LockBits(new Rectangle(0, 0, image.Width, image.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
     try
     {
-      var stride = checked(image.Width * 4);
-      var pixels = new byte[checked(stride * image.Height)];
-      for (var row = 0; row < image.Height; row++)
-        Marshal.Copy(IntPtr.Add(data.Scan0, row * data.Stride), pixels, row * stride, stride);
       var source = System.Windows.Media.Imaging.BitmapSource.Create(image.Width, image.Height, 96, 96,
-        System.Windows.Media.PixelFormats.Pbgra32, null, pixels, stride);
+        System.Windows.Media.PixelFormats.Pbgra32, null, data.Scan0, checked(data.Stride * image.Height), data.Stride);
       source.Freeze(); return source;
     }
     finally { image.UnlockBits(data); }

@@ -134,26 +134,22 @@ internal static class ManagerA14LibrarySelfTest
       report.Add("PASS active, empty, paused and failed status chips / exact applied clipboard title independent of selection / centered transient feedback / clipboard-busy handling");
 
       var logo = Descendants(view).OfType<Controls.Image>().Single(image => image.Name == "BrandLogo");
-      foreach (var theme in new[] { "classic", "winter" })
+      foreach (var light in new[] { false, true })
       {
-        model.AppearanceThemeId = theme;
-        foreach (var light in new[] { false, true })
-        {
-          model.IsLightTheme = light; Layout(view, size);
-          var source = (Imaging.BitmapSource)logo.Source;
-          var pixels = new byte[source.PixelWidth * source.PixelHeight];
-          source.CopyPixels(pixels, source.PixelWidth, 0);
-          var background = (byte)(light ? 255 : 0);
-          Require(source.IsFrozen && source.Format == Media.PixelFormats.Gray8 && pixels[0] == background &&
-            pixels[^1] == background && pixels.Count(p => p == background) > pixels.Length / 4 &&
-            pixels.Count(p => p == 255 - background) > pixels.Length / 60 && ReferenceEquals(source, BrandResources.CaptionLogo(light)),
-            "The actual caption did not display contrasting suit and background in " + theme);
-          Render(view, size, $"codex-a14-library-{theme}-{(light ? "light" : "dark")}.png");
-        }
+        model.IsLightTheme = light; Layout(view, size);
+        var source = (Imaging.BitmapSource)logo.Source;
+        var pixels = new byte[source.PixelWidth * source.PixelHeight];
+        source.CopyPixels(pixels, source.PixelWidth, 0);
+        var background = (byte)(light ? 255 : 0);
+        Require(source.IsFrozen && source.Format == Media.PixelFormats.Gray8 && pixels[0] == background &&
+          pixels[^1] == background && pixels.Count(p => p == background) > pixels.Length / 4 &&
+          pixels.Count(p => p == 255 - background) > pixels.Length / 60 && ReferenceEquals(source, BrandResources.CaptionLogo(light)),
+          "The actual caption did not display contrasting suit and background in " + (light ? "light" : "dark"));
+        Render(view, size, $"codex-a14-library-{(light ? "light" : "dark")}.png");
       }
       var compact = new Wpf.Size(1040, 700);
       Layout(view, compact);
-      Render(view, compact, "codex-a14-library-winter-light-compact.png");
+      Render(view, compact, "codex-a14-library-light-compact.png");
       foreach (var width in new double[] { 700, 450, 205, 126 })
       {
         var toolbar = (Controls.Panel)window.FindName("FilterBar");
@@ -167,7 +163,7 @@ internal static class ManagerA14LibrarySelfTest
       }
       Require(new System.Windows.Interop.WindowInteropHelper(window).Handle == IntPtr.Zero && !window.IsVisible && host.Applies == 2,
         "A test created a desktop window or applied unexpected media.");
-      report.Add("PASS palette-driven light and dark suit art in classic/winter / right-edge actions across four widths / offscreen WPF rendering and private fake clipboard only");
+      report.Add("PASS palette-driven light and dark suit art / right-edge actions across four widths / offscreen WPF rendering and private fake clipboard only");
     }
     catch (Exception error) { report.Add("FAIL " + error); throw; }
     finally

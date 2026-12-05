@@ -322,7 +322,7 @@ internal static class ManagerA7UiSelfTest
       fixture.ClientRunning = true; Pump(fixture.Model.ApplyAsync()); Drain();
       var local = Named<Controls.Button>(fixture.View, "ImportButton"); var workshop = Named<Controls.Button>(fixture.View, "WallpaperEngineButton");
       Require(Color(local.Background) != Color(workshop.Background), "The import actions lost their separate colors.");
-      Require(Color(Named<Controls.TextBlock>(fixture.View, "ApplyStatusLabel").Foreground) == Color(Resource(fixture.View, "SuccessBrush")),
+      Require(Color(Named<Controls.TextBlock>(fixture.View, "ApplyStatusLabel").Foreground) == Color(Resource(fixture.View, "StatusSuccessTextBrush")),
         "Successful application text is not green.");
       foreach (var expanded in new[] { false, true })
       {

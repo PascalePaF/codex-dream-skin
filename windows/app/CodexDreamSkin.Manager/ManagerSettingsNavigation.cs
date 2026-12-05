@@ -8,6 +8,11 @@ internal sealed record SettingsNavigationEntry(string Label, Wpf.FrameworkElemen
 
 public partial class ManagerWindow
 {
+  private enum SidebarTab { Workspace, Settings, Statusbar }
+  private sealed record SidebarLocation(SidebarTab Tab, int Section = 0, double OffsetWithinSection = 0);
+  private readonly List<SidebarLocation> _sidebarHistory = new();
+  private SidebarTab _settingsTab = SidebarTab.Settings;
+  private int _navigationRequest;
   private SettingsNavigationEntry[] _settingsSections = Array.Empty<SettingsNavigationEntry>();
   private bool _syncingSettingsOutline, _settingsScrollUpdateQueued;
   private int _settingsSectionIndex;
@@ -23,10 +28,80 @@ public partial class ManagerWindow
       new SettingsNavigationEntry("软件更新", SettingsUpdateHeading),
       new SettingsNavigationEntry("壁纸库", SettingsLibraryHeading),
       new SettingsNavigationEntry("管理器", SettingsManagerHeading),
+      new SettingsNavigationEntry("Codex 状态栏", SettingsStatusbarHeading),
       new SettingsNavigationEntry("已保存主题", SettingsThemesHeading),
     };
     SettingsOutline.ItemsSource = _settingsSections;
     SelectSettingsOutline(0);
+  }
+
+  private void OnSettings(object sender, Wpf.RoutedEventArgs args) => OpenSettingsTab(SidebarTab.Settings);
+  private void OnStatusbarTab(object sender, Wpf.RoutedEventArgs args) => OpenSettingsTab(SidebarTab.Statusbar);
+
+  private SidebarLocation CurrentSidebarLocation()
+  {
+    if (!_viewModel.IsSettingsPage) return new(SidebarTab.Workspace);
+    return new(_settingsTab, _settingsSectionIndex,
+      Math.Max(0, SettingsScroll.VerticalOffset - SettingsHeadingOffset(_settingsSectionIndex) + 12));
+  }
+
+  private void OpenSettingsTab(SidebarTab target, int? section = null)
+  {
+    var current = CurrentSidebarLocation();
+    if (current.Tab == target && section is null) { GoBackFromSettings(); return; }
+    if (current.Tab != SidebarTab.Workspace && !CommitSettingsEditors()) return;
+    var previous = _sidebarHistory.FindLastIndex(location => location.Tab == target);
+    var destination = new SidebarLocation(target, target == SidebarTab.Statusbar
+      ? Array.FindIndex(_settingsSections, entry => entry.Heading == SettingsStatusbarHeading) : 0);
+    if (current.Tab != target)
+    {
+      if (previous >= 0)
+      {
+        destination = _sidebarHistory[previous];
+        _sidebarHistory.RemoveRange(previous, _sidebarHistory.Count - previous);
+      }
+      else _sidebarHistory.Add(current);
+    }
+    ShowSidebarLocation(section is int index ? new(target, index) : destination);
+  }
+
+  private void GoBackFromSettings()
+  {
+    if (!CommitSettingsEditors()) return;
+    var previous = _sidebarHistory.Count - 1;
+    if (previous < 0) { _viewModel.IsSettingsPage = false; return; }
+    var destination = _sidebarHistory[previous];
+    _sidebarHistory.RemoveAt(previous);
+    ShowSidebarLocation(destination);
+  }
+
+  private void ShowSidebarLocation(SidebarLocation location)
+  {
+    if (location.Tab == SidebarTab.Workspace) { _viewModel.IsSettingsPage = false; return; }
+    _settingsTab = location.Tab;
+    _viewModel.IsSettingsPage = true;
+    RefreshSidebarSelection();
+    var request = ++_navigationRequest;
+    // Allow the previously collapsed settings viewport to acquire its new size.
+    Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+    {
+      if (_disposed || request != _navigationRequest || !_viewModel.IsSettingsPage) return;
+      if (NavigateSettingsSection(location.Section) && location.OffsetWithinSection > 0)
+        SettingsScroll.ScrollToVerticalOffset(Math.Max(0, SettingsHeadingOffset(location.Section) - 12 + location.OffsetWithinSection));
+    }));
+  }
+
+  private void RefreshSidebarSelection()
+  {
+    SettingsButton.Tag = _viewModel.IsSettingsPage && _settingsTab == SidebarTab.Settings ? "selected" : null;
+    StatusbarTabButton.Tag = _viewModel.IsSettingsPage && _settingsTab == SidebarTab.Statusbar ? "selected" : null;
+  }
+
+  private void ClearSidebarNavigation()
+  {
+    _sidebarHistory.Clear();
+    _settingsTab = SidebarTab.Settings;
+    _navigationRequest++;
   }
 
   private void OnSettingsSectionChanged(object sender, Controls.SelectionChangedEventArgs args)
@@ -38,7 +113,17 @@ public partial class ManagerWindow
 
   internal bool NavigateSettingsSection(int index)
   {
-    if (_disposed || index < 0 || index >= _settingsSections.Length) return false;
+    if (_disposed || index < 0 || index >= _settingsSections.Length || !CommitSettingsEditors()) return false;
+    SettingsScroll.UpdateLayout();
+    UpdateSettingsEndSpacing();
+    SettingsScroll.UpdateLayout();
+    SelectSettingsOutline(index);
+    SettingsScroll.ScrollToVerticalOffset(Math.Max(0, SettingsHeadingOffset(index) - 12));
+    return true;
+  }
+
+  private bool CommitSettingsEditors()
+  {
     // Do not move an unfinished numeric edit out of view. Valid entered values
     // are committed by the same controls as Enter; invalid values remain editable.
     foreach (var editor in EnumerateVisuals(SettingsContents).OfType<DraftNumberSlider>())
@@ -46,11 +131,6 @@ public partial class ManagerWindow
       editor.CompleteEditingGesture();
       if (!editor.CommitEdit()) return false;
     }
-    SettingsScroll.UpdateLayout();
-    UpdateSettingsEndSpacing();
-    SettingsScroll.UpdateLayout();
-    SelectSettingsOutline(index);
-    SettingsScroll.ScrollToVerticalOffset(Math.Max(0, SettingsHeadingOffset(index) - 12));
     return true;
   }
 

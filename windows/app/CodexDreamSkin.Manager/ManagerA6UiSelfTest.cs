@@ -551,7 +551,7 @@ internal static class ManagerA6UiSelfTest
     var apply = Named<Controls.Button>(view, "ApplyButton");
     Require(SameColor(remove.Background, Resource(view, "DangerBrush")) &&
       SameColor(restore.Background, Resource(view, "SuccessBrush")) && SameColor(apply.Background, Resource(view, "AccentBrush")),
-      "The red Remove, green Restore or pink Apply button colors changed.");
+      "The red Remove, green Restore or primary Apply button colors changed.");
     Require(Contrast(Color(remove.Foreground), Color(remove.Background)) > 3 &&
       Contrast(Color(restore.Foreground), Color(restore.Background)) > 3,
       "Colored action buttons have unreadable labels.");

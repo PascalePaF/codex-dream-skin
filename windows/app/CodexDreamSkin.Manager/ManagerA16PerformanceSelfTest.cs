@@ -1,0 +1,148 @@
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Media = System.Windows.Media;
+
+namespace CodexDreamSkin.Manager;
+
+internal static class ManagerA16PerformanceSelfTest
+{
+  internal static void Run()
+  {
+    var root = Directory.CreateTempSubdirectory("codex-a16-performance-").FullName;
+    var previous = SynchronizationContext.Current;
+    SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+    try
+    {
+      CheckImageDecoding(root);
+      CheckOrientation(root);
+      CheckPlaybackOwnership(root);
+      CheckLibraryWorkingSet(root);
+    }
+    finally
+    {
+      SynchronizationContext.SetSynchronizationContext(previous);
+      SettingsStore.EnsureNoReparsePoints(root);
+      Directory.Delete(root, recursive: true);
+    }
+  }
+
+  private static void CheckImageDecoding(string root)
+  {
+    var path = Path.Combine(root, "landscape.png");
+    using (var image = new Bitmap(2400, 1200))
+    {
+      using (var graphics = Graphics.FromImage(image)) graphics.Clear(Color.CornflowerBlue);
+      image.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+    }
+    var compact = WallpaperImageSource.Read(path, new Size(320, 180), cover: true);
+    Require(compact.Pixels.IsFrozen && compact.OriginalSize == new Size(2400, 1200) &&
+      compact.Pixels.PixelWidth == 360 && compact.Pixels.PixelHeight == 180, "Compact preview lost its logical source geometry.");
+    var complete = WallpaperImageSource.Read(path);
+    Require(complete.Pixels.PixelWidth == 2400 && complete.Pixels.PixelHeight == 1200, "Applied or expanded wallpaper lost full resolution.");
+    using var exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+  }
+
+  private static void CheckOrientation(string root)
+  {
+    // Four corner markers, including mirrored EXIF orientations 5 and 7.
+    const int width = 120, height = 60;
+    var pixels = new byte[width * height * 4];
+    var markers = new[] { Color.Red, Color.Lime, Color.Blue, Color.Yellow };
+    for (var y = 0; y < height; y++)
+      for (var x = 0; x < width; x++)
+      {
+        var color = markers[(x >= width / 2 ? 1 : 0) + (y >= height / 2 ? 2 : 0)];
+        var i = 4 * (y * width + x);
+        pixels[i] = color.B; pixels[i + 1] = color.G; pixels[i + 2] = color.R; pixels[i + 3] = 255;
+      }
+    var initial = BitmapSource.Create(width, height, 96, 96, Media.PixelFormats.Bgra32, null, pixels, 4 * width);
+    // Expected first (upper-left) source marker followed by the upper-right marker.
+    var corners = new[] { "01", "10", "32", "23", "02", "20", "31", "13" };
+    for (ushort orientation = 1; orientation <= 8; orientation++)
+    {
+      var path = Path.Combine(root, "orientation-" + orientation + ".jpg");
+      var metadata = new BitmapMetadata("jpg");
+      metadata.SetQuery("/app1/ifd/{ushort=274}", orientation);
+      var encoder = new JpegBitmapEncoder { QualityLevel = 96 };
+      encoder.Frames.Add(BitmapFrame.Create(initial, null, metadata, null));
+      using (var output = File.Create(path)) encoder.Save(output);
+      var image = WallpaperImageSource.Read(path, new Size(48, 48));
+      Require(image.OriginalSize == (orientation < 5 ? new Size(width, height) : new Size(height, width)), "EXIF dimensions changed.");
+      var bgr = new FormatConvertedBitmap(image.Pixels, Media.PixelFormats.Bgr32, null, 0);
+      for (var corner = 0; corner <= 1; corner++)
+      {
+        var sample = new byte[4];
+        bgr.CopyPixels(new System.Windows.Int32Rect(corner == 0 ? 2 : bgr.PixelWidth - 3, 2, 1, 1), sample, 4, 0);
+        var color = markers[corners[orientation - 1][corner] - '0'];
+        Require(Math.Abs(color.B - sample[0]) + Math.Abs(color.G - sample[1]) + Math.Abs(color.R - sample[2]) < 50,
+          "EXIF corner orientation mismatch: " + orientation);
+      }
+    }
+  }
+
+  private static void CheckPlaybackOwnership(string root)
+  {
+    var player = new Media.MediaPlayer { SpeedRatio = 1, IsMuted = false, Volume = .65 };
+    using var surface = new WallpaperPreviewSurface(root) { AllowAudio = false };
+    try
+    {
+      surface.DisplaySharedVideo(new SharedWallpaperVideo(player, new Size(1920, 1080), Path.Combine(root, "fixture.mp4")));
+      Require(surface.HasVideo && surface.IsReady && surface.IsPlaying && surface.SharePlayingVideo() is null,
+        "The silent preview took ownership of the wallpaper player.");
+      surface.Pause();
+      surface.SetPresentation(WallpaperPresentation.Default with { IsMuted = true, PlaybackSpeed = 1.5 });
+      surface.Play();
+      surface.CloseMedia();
+      Require(!surface.IsReady && player.SpeedRatio == 1 && !player.IsMuted && player.Volume == .65,
+        "Hiding, editing or releasing the preview modified wallpaper playback.");
+    }
+    finally { player.Close(); }
+  }
+
+  private static void CheckLibraryWorkingSet(string root)
+  {
+    var items = Enumerable.Range(0, 100).Select(index => new WallpaperItem(Path.Combine(root, index + ".png"),
+      index.ToString("D3"), ".png", WallpaperKind.Image, 10, DateTime.UnixEpoch)).ToArray();
+    var pixels = BitmapSource.Create(1, 1, 96, 96, Media.PixelFormats.Pbgra32, null, new byte[4], 4);
+    pixels.Freeze();
+    using var cache = new WallpaperThumbnailCache((_, _) => pixels);
+    var store = new SettingsStore(Path.Combine(root, "settings.json"));
+    store.Save(new AppSettings { LibraryPath = root, AutoCheckUpdates = false });
+    using var service = new DreamSkinService(new RuntimeProvisioner(Path.Combine(root, "runtime")),
+      (_, _, _) => throw new InvalidOperationException("Unexpected client call."), nativeDataRoot: Path.Combine(root, "native"), clientRunningProbe: () => false);
+    using var model = new ManagerViewModel(service, store, enableStartupIntegration: false, thumbnailCache: cache,
+      loadLibrary: (_, _, _) => Task.FromResult<IReadOnlyList<WallpaperItem>>(items));
+    Wait(model.ReloadLibraryAsync());
+    Wait(model.ThumbnailsReady);
+    Require(model.Wallpapers.Count == 100 && model.ThumbnailStatistics.Decodes == 12, "Opening a large library decoded distant rows.");
+    var first = model.Wallpapers.Take(8).ToArray();
+    var last = model.Wallpapers.TakeLast(8).ToArray();
+    model.PrioritizeWallpaperThumbnails(last);
+    Wait(Until(() => last.All(card => card.Thumbnail is not null)));
+    Require(first.All(card => card.Thumbnail is null) && model.Wallpapers.Count(card => card.Thumbnail is not null) == 8,
+      "Offscreen image controls kept distant rows alive.");
+    var count = model.ThumbnailStatistics.Decodes;
+    model.PrioritizeWallpaperThumbnails(first);
+    Require(first.All(card => card.Thumbnail is not null) && model.ThumbnailStatistics.Decodes == count,
+      "Scrolling back decoded warm thumbnails again.");
+  }
+
+  private static async Task Until(Func<bool> condition)
+  {
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+    while (!condition()) await Task.Delay(10, timeout.Token);
+  }
+
+  private static void Wait(Task task)
+  {
+    var dispatcher = Dispatcher.CurrentDispatcher;
+    var frame = new DispatcherFrame();
+    var bounded = task.WaitAsync(TimeSpan.FromSeconds(12));
+    _ = bounded.ContinueWith(_ => dispatcher.BeginInvoke(new Action(() => frame.Continue = false)), TaskScheduler.Default);
+    Dispatcher.PushFrame(frame);
+    bounded.GetAwaiter().GetResult();
+  }
+
+  private static void Require(bool condition, string message)
+  { if (!condition) throw new InvalidOperationException("A16 media performance: " + message); }
+}

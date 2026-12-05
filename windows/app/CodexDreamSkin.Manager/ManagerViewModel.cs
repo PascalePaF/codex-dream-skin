@@ -133,6 +133,10 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   private readonly Dictionary<WallpaperCard, (long Revision, Task Task)> _thumbnailLoads = new();
   private readonly object _thumbnailLoadGate = new();
   private readonly WallpaperThumbnailCache _thumbnailCache;
+  private readonly HashSet<WallpaperCard> _thumbnailViewport = new();
+  // Small collections stay warm across groups. A large catalog only binds pixels near the viewport.
+  private const int WarmLibraryLimit = 80;
+  internal bool UsesViewportThumbnailBudget => Wallpapers.Count > WarmLibraryLimit;
   internal (long Bytes, int Entries, int Decodes, int Hits, int PeakWorkers, int PeakPending) ThumbnailStatistics => _thumbnailCache.Statistics;
   private readonly bool _enableStartupIntegration;
   private readonly bool _enableAutoRender;
@@ -206,6 +210,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     new FitChoice(WallpaperFitMode.Tile, "平铺"),
   };
   public ObservableCollection<WallpaperCard> Wallpapers { get; } = new();
+  internal SharedWallpaperVideo? VideoForPreview(WallpaperCard card) => _service.VideoForPreview(card.Item, DraftPresentation);
   public ObservableCollection<LibraryGroup> Groups { get; } = new();
   public Task ThumbnailsReady { get; private set; } = Task.CompletedTask;
   public WallpaperCard? SelectedWallpaper
@@ -861,7 +866,18 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       if (_disposed || revision != _libraryRevision) return false;
       ReconcileWallpapers(items);
       RefreshPlaylistPanelIfNeeded();
-      ThumbnailsReady = LoadThumbnailsAsync(Wallpapers.ToArray(), token);
+      if (UsesViewportThumbnailBudget)
+      {
+        _thumbnailViewport.IntersectWith(Wallpapers);
+        if (_thumbnailViewport.Count == 0) _thumbnailViewport.UnionWith(Wallpapers.Take(12));
+        ClearDistantThumbnails();
+        ThumbnailsReady = LoadThumbnailsAsync(_thumbnailViewport.ToArray(), token);
+      }
+      else
+      {
+        _thumbnailViewport.Clear();
+        ThumbnailsReady = LoadThumbnailsAsync(Wallpapers.ToArray(), token);
+      }
       return true;
     }
     catch (OperationCanceledException) { }
@@ -890,7 +906,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
         if (card.Refresh(entry.Item, entry.Source) && ReferenceEquals(card, SelectedWallpaper)) refreshPreview = true;
       }
       else card = new WallpaperCard(entry.Item, entry.Source);
-      if (card.Thumbnail is null && _thumbnailCache.TryGet(entry.Source, out var cached)) card.Thumbnail = cached;
+      if (items.Count <= WarmLibraryLimit && card.Thumbnail is null && _thumbnailCache.TryGet(entry.Source, out var cached)) card.Thumbnail = cached;
       card.IsSelected = SameItem(card.Item, SelectedWallpaper?.Item);
       next.Add(card);
     }
@@ -976,14 +992,27 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   internal void PrioritizeWallpaperThumbnails(IReadOnlyList<WallpaperCard> cards)
   {
     if (_disposed) return;
-    // The viewport is already measured by the view; no file access occurs in
-    // this UI callback. Existing completed images are never cleared on scroll.
+    if (UsesViewportThumbnailBudget && cards.Count > 0)
+    {
+      _thumbnailViewport.Clear();
+      _thumbnailViewport.UnionWith(cards);
+      ClearDistantThumbnails();
+    }
+    // The viewport includes neighboring rows. Warm pixels can be rebound synchronously on scroll.
     foreach (var card in cards.Take(96).Reverse())
     {
       if (card.Thumbnail is not null) continue;
+      if (_thumbnailCache.TryGet(card.ThumbnailSource, out var cached)) { card.Thumbnail = cached; continue; }
       _thumbnailCache.Prioritize(card.ThumbnailSource);
       _ = EnsureThumbnailAsync(card, priority: true);
     }
+  }
+
+  private void ClearDistantThumbnails()
+  {
+    foreach (var card in Wallpapers)
+      if (card.Thumbnail is not null && !ReferenceEquals(card, SelectedWallpaper) && !_thumbnailViewport.Contains(card))
+        card.Thumbnail = null;
   }
 
   private Task EnsureThumbnailAsync(WallpaperCard card, bool priority = false)
@@ -1005,7 +1034,8 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
         // A newer list scan may stop waiting, but unchanged cards can reuse the
         // same in-flight decode instead of starting all thumbnails over again.
         var thumbnail = await _thumbnailCache.GetAsync(source, _lifetime.Token, priority);
-        if (_disposed || revision != card.ThumbnailRevision) return;
+        if (_disposed || revision != card.ThumbnailRevision || (UsesViewportThumbnailBudget &&
+            !_thumbnailViewport.Contains(card) && !ReferenceEquals(SelectedWallpaper, card))) return;
         card.Thumbnail = thumbnail;
         if (SelectedWallpaper is { Thumbnail: null } selected && SameItem(selected.Item, item) &&
             selected.ThumbnailSource.SameAs(card.ThumbnailSource)) selected.Thumbnail = thumbnail;
@@ -1380,9 +1410,18 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     catch (Exception error) { ReportError(error); }
   }
   public void ResetLayout() => SaveLayout(0.18, 54d / 82d);
-  private void ChangeSettings(Action<AppSettings> action, string property)
+  public bool ShowManagerResourceUsage
   {
-    try { SaveSettings(action); Changed(property); }
+    get => _settings.ShowManagerResourceUsage;
+    set
+    {
+      if (!_disposed && value != ShowManagerResourceUsage)
+        ChangeSettings(settings => settings.ShowManagerResourceUsage = value, nameof(ShowManagerResourceUsage), invalidatePlaylist: false);
+    }
+  }
+  private void ChangeSettings(Action<AppSettings> action, string property, bool invalidatePlaylist = true)
+  {
+    try { SaveSettings(action, invalidatePlaylist); Changed(property); }
     catch (Exception error) { Changed(property); ReportError(error); }
   }
   private AppSettings CloneSettings() => JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(_settings))

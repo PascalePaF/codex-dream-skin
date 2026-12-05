@@ -1,10 +1,11 @@
 using System.Diagnostics;
-using System.Drawing.Imaging;
 using Wpf = System.Windows;
 using WpfMedia = System.Windows.Media;
 using WpfImaging = System.Windows.Media.Imaging;
 
 namespace CodexDreamSkin.Manager;
+
+internal sealed record SharedWallpaperVideo(WpfMedia.MediaPlayer Player, Size Size, string SourcePath);
 
 // Reusable in the manager and in the native underlay's ElementHost. It owns
 // one player, one drawing, and either a disposable cache copy or a validated
@@ -33,12 +34,18 @@ internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, ID
 
   public WallpaperPresentation Presentation { get; private set; } = WallpaperPresentation.Default;
   public string? SourcePath { get; private set; }
+  internal Size CompactImageBounds { get; set; }
+  internal bool HasVideo => _content?.Drawing is WpfMedia.VideoDrawing;
+  internal Size DecodedImageSize => _content?.Drawing is WpfMedia.ImageDrawing { ImageSource: WpfImaging.BitmapSource image }
+    ? new Size(image.PixelWidth, image.PixelHeight) : Size.Empty;
   public Size SourcePixelSize => _content?.SourceSize ?? Size.Empty;
   public bool IsReady => !_disposed && _content is not null && _content.Failure is null;
   public bool IsPlaying => !_disposed && _content?.Playing == true;
   public Exception? LastFailure { get; private set; }
   public event EventHandler<string>? MediaFailed;
   internal Wpf.FrameworkElement MediaVisual => _visual;
+  internal SharedWallpaperVideo? SharePlayingVideo() => _content is { Playing: true, Failure: null, Player: { } player } content && SourcePath is { } path
+    ? new SharedWallpaperVideo(player, content.SourceSize, path) : null;
   internal double ActualPlaybackSpeed => _content?.Player?.SpeedRatio ?? Presentation.PlaybackSpeed;
   internal bool ActualIsMuted => _content?.Player?.IsMuted ?? (!_allowAudio || Presentation.IsMuted);
 
@@ -93,6 +100,7 @@ internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, ID
     value.Validate();
     // Shader initialization happens before committing the new draft. If the
     // platform cannot provide it, keep the preceding display and report failure.
+    if (value == Presentation) return;
     WallpaperImageEffects.ApplyTo(_visual, value);
     var background = WallpaperImageEffects.CanvasBackground(value);
     var brush = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromRgb(background.R, background.G, background.B));
@@ -104,7 +112,7 @@ internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, ID
   }
 
   public async Task SetSourceAsync(WallpaperItem? item, WpfMedia.ImageSource? fallback = null,
-    CancellationToken token = default)
+    CancellationToken token = default, TimeSpan? resumePosition = null)
   {
     VerifyAccess();
     token.ThrowIfCancellationRequested();
@@ -119,7 +127,12 @@ internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, ID
     try
     {
       await LoadAsync(item.Path, item.Kind, token, item.OriginalStream);
-      if (!_disposed && _sourceRevision == expectedRevision) Play();
+      if (!_disposed && _sourceRevision == expectedRevision)
+      {
+        if (resumePosition is { } position && _content?.Player is { } player && player.NaturalDuration.HasTimeSpan &&
+            position > TimeSpan.Zero && position < player.NaturalDuration.TimeSpan) player.Position = position;
+        Play();
+      }
     }
     catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
     catch (Exception exception) when (exception is not OperationCanceledException)
@@ -151,8 +164,9 @@ internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, ID
       SettingsStore.EnsureNoReparsePoints(full);
       if (kind == WallpaperKind.Image)
       {
-        var image = await Task.Run(() => DecodeImage(full), cancellation);
-        candidate = MediaContent.FromImage(image);
+        var bounds = CompactImageBounds;
+        var image = await Task.Run(() => WallpaperImageSource.Read(full, bounds, cover: true), cancellation);
+        candidate = MediaContent.FromImage(image.Pixels, image.OriginalSize);
       }
       else
       {
@@ -219,6 +233,28 @@ internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, ID
     }
   }
 
+  internal TimeSpan? BorrowedPosition => _content?.BorrowedPlayer?.Position;
+
+  internal bool CanFollowClock(SharedWallpaperVideo video)
+  {
+    if (_content?.Player is not { } independent) return true;
+    var difference = (independent.Position - video.Player.Position).Duration();
+    var duration = independent.NaturalDuration;
+    return difference <= TimeSpan.FromMilliseconds(100) ||
+      (duration.HasTimeSpan && (duration.TimeSpan - difference).Duration() <= TimeSpan.FromMilliseconds(100));
+  }
+
+  internal void DisplaySharedVideo(SharedWallpaperVideo video)
+  {
+    VerifyAccess();
+    CloseMedia();
+    var drawing = new WpfMedia.VideoDrawing { Rect = new Wpf.Rect(0, 0, video.Size.Width, video.Size.Height) };
+    _content = new MediaContent { BorrowedPlayer = video.Player, Drawing = drawing, SourceSize = video.Size };
+    SourcePath = video.SourcePath;
+    _visual.SetSource(drawing, video.Size);
+    Play();
+  }
+
   public bool TrySetStaticPreview(WpfMedia.ImageSource? source)
   {
     VerifyAccess();
@@ -271,7 +307,7 @@ internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, ID
   {
     VerifyAccess();
     ThrowIfFailed();
-    if (_content is not null) StartPlayback(_content, allowAudio: true);
+    if (_content is { } content && (!content.Playing || !content.AudioAllowed)) StartPlayback(content, allowAudio: true);
   }
 
   public void Pause()
@@ -279,6 +315,7 @@ internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, ID
     VerifyAccess();
     if (_content is not { } content || !content.Playing) return;
     content.Player?.Pause();
+    if (content.BorrowedPlayer is not null && content.Drawing is WpfMedia.VideoDrawing shared) shared.Player = null;
     content.Playing = false;
     content.AudioAllowed = false;
     if (content.Player is not null) content.Player.IsMuted = true;
@@ -321,6 +358,7 @@ internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, ID
   private void StartPlayback(MediaContent content, bool allowAudio)
   {
     content.AudioAllowed = allowAudio;
+    if (content.BorrowedPlayer is { } borrowed && content.Drawing is WpfMedia.VideoDrawing shared) shared.Player = borrowed;
     if (content.Player is not null)
     {
       ConfigurePlayer(content.Player, Presentation, allowAudio, _allowAudio);
@@ -344,20 +382,6 @@ internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, ID
     if (!ReferenceEquals(content, _content)) return;
     LastFailure = content.Failure;
     MediaFailed?.Invoke(this, content.Failure.Message);
-  }
-
-  private static WpfImaging.BitmapSource DecodeImage(string path)
-  {
-    using var image = NativeWallpaperHost.LoadOriginalImage(path);
-    var data = image.LockBits(new Rectangle(Point.Empty, image.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
-    try
-    {
-      var source = WpfImaging.BitmapSource.Create(image.Width, image.Height, 96, 96,
-        WpfMedia.PixelFormats.Pbgra32, null, data.Scan0, checked(data.Stride * image.Height), data.Stride);
-      source.Freeze();
-      return source;
-    }
-    finally { image.UnlockBits(data); }
   }
 
   private async Task<string> CopyVideoAsync(string path, CancellationToken token)
@@ -414,18 +438,18 @@ internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, ID
 
   private sealed class MediaContent : IDisposable
   {
-    public WpfMedia.MediaPlayer? Player;
+    public WpfMedia.MediaPlayer? Player, BorrowedPlayer;
     public WpfMedia.Drawing? Drawing;
     public Size SourceSize;
     public string? CachePath;
     public FileStream? OriginalLease;
     public Exception? Failure;
     public bool Disposed, Playing, AudioAllowed;
-    public static MediaContent FromImage(WpfImaging.BitmapSource source) => new()
+    public static MediaContent FromImage(WpfImaging.BitmapSource source, Size? original = null)
     {
-      SourceSize = new Size(source.PixelWidth, source.PixelHeight),
-      Drawing = new WpfMedia.ImageDrawing(source, new Wpf.Rect(0, 0, source.PixelWidth, source.PixelHeight)),
-    };
+      var size = original ?? new Size(source.PixelWidth, source.PixelHeight);
+      return new MediaContent { SourceSize = size, Drawing = new WpfMedia.ImageDrawing(source, new Wpf.Rect(0, 0, size.Width, size.Height)) };
+    }
     public void Dispose()
     {
       if (Disposed) return;
@@ -435,6 +459,7 @@ internal sealed class WallpaperPreviewSurface : System.Windows.Controls.Grid, ID
       if (Drawing is WpfMedia.VideoDrawing video) video.Player = null;
       if (Drawing is WpfMedia.ImageDrawing image) image.ImageSource = null;
       Player = null;
+      BorrowedPlayer = null;
       Drawing = null;
       OriginalLease?.Dispose();
       OriginalLease = null;

@@ -61,13 +61,15 @@ internal sealed record NativeWallpaperTarget(int ProcessId, long StartedUtcTicks
     catch { return false; }
   }
 
-  public bool IsVisible() => IsAlive() && NativeWallpaperWindows.IsWindowVisible(Handle) &&
+  public bool IsVisible() => IsAlive() && HasVisibleWindow();
+
+  internal bool HasVisibleWindow() => NativeWallpaperWindows.IsWindowVisible(Handle) &&
     !NativeWallpaperWindows.IsIconic(Handle) &&
     NativeWallpaperWindows.DwmGetWindowAttribute(Handle, 14, out var cloaked, 4) == 0 && cloaked == 0;
 
   public Rectangle GetClientBounds(bool requireVisible)
   {
-    if (!IsAlive() || (requireVisible && !IsVisible()))
+    if (!IsAlive() || (requireVisible && !HasVisibleWindow()))
       throw new InvalidOperationException("ChatGPT 窗口已关闭、最小化或隐藏，壁纸没有应用。");
     var origin = Point.Empty;
     if (!NativeWallpaperWindows.GetClientRect(Handle, out var client) ||

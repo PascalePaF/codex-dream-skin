@@ -6,7 +6,7 @@
 
 [English](README.en.md) · [下载安装包](https://github.com/PascalePaF/codex-dream-skin/releases) · [版本记录](CUSTOM_CHANGELOG.md) · [问题反馈](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.0.A15**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
+这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.0.A16**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
 
 ## 功能
 
@@ -22,6 +22,7 @@
 - 库内移除只更新对应卡片，其余缩略图、滚动位置和未受影响的预览保持。
 - 缩略图优先加载当前可见区域，有界并行解码与内存复用减少滚动、筛选及分组切换时的重复处理，保持完整比例。
 - 设置页提供固定分类大纲，点击跳转，滚动时同步高亮当前分类。
+- 在「Codex 状态栏」中可开启本机用量与首个 token 耗时浮层。默认关闭。
 - Steam 更新下载清单时自动等待稳定快照；成功重新核验来源与成品后清除已恢复的旧错误，保留未解决的真实错误。
 - 导入在独立后台队列执行，可继续追加，导入窗可最小化或关闭；正常退出保留未完成任务。
 - Wallpaper Engine 导入提供完整比例预览、多选与搜索；场景项目自动渲染原画布并保存本地 PNG，支持进度、取消及逐项失败说明。
@@ -35,7 +36,7 @@
 - 高级面板分组提供曝光、色温、色调、高光、阴影、白色色阶、黑色色阶、自然饱和度及原有亮度、对比度、饱和度、色相、Gamma；图片和视频共用实时预览效果。
 - 高级数值支持「− / ＋」逐步微调、直接输入、滑块、键盘和聚焦滚轮；保留缩放、位置、视频速度、静音，以及电池/其他应用全屏时自动暂停。
 - 每张壁纸独立记住参数，未配置时使用默认值；高级栏底部固定撤销、重做按钮，支持 Ctrl+Z / Ctrl+Y。一次连续拖动算一步，默认保留 20 步，可在设置中调整至 1–100 步。
-- 左侧「主题」提供经典和冬日外观；冬日使用冰蓝配色与原创静态雪花，支持深色、浅色模式。
+- 管理器采用统一的浅色和深色外观。点击「设置」或「Codex 状态栏」后，再点一次即可回到之前的界面。
 - 大预览按比例显示官方窗口全貌，随面板宽度缩放。点击「应用」提交参数，进度完成后保持绿色成功状态。左侧状态栏显示管理器的 CPU、GPU 和内存占用。
 - 暂停、移除、恢复原样；管理器异常退出后由独立守护恢复窗口原有透明状态。
 - 安装、升级和卸载保留媒体、分组与设置；普通库移除只删除引用，删除 Wallpaper Engine 源项目是单独的回收站操作。

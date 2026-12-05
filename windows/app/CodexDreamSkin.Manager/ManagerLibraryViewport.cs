@@ -52,7 +52,7 @@ public partial class ManagerWindow
     var candidates = new List<(WallpaperCard Card, bool Visible, double Distance)>();
     for (var index = 0; index < WallpaperItems.Items.Count; index++)
     {
-      if (WallpaperItems.Items[index] is not WallpaperCard card || card.Thumbnail is not null ||
+      if (WallpaperItems.Items[index] is not WallpaperCard card || (card.Thumbnail is not null && !_viewModel.UsesViewportThumbnailBudget) ||
           WallpaperItems.ItemContainerGenerator.ContainerFromIndex(index) is not FrameworkElement container || container.RenderSize.Height <= 0) continue;
       var bounds = container.TransformToAncestor(WallpaperItems).TransformBounds(new Rect(container.RenderSize));
       if (nearby.IntersectsWith(bounds)) candidates.Add((card, visible.IntersectsWith(bounds), Math.Abs(bounds.Top + bounds.Height / 2 - height / 2)));

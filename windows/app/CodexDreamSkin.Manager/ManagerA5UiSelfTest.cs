@@ -692,7 +692,11 @@ internal static class ManagerA5UiSelfTest
       var libraryColors = Count(Bounds(view, Named<Wpf.FrameworkElement>(view, "WallpaperItems")), FixtureColor);
       var previewColors = Count(Bounds(view, Named<Wpf.FrameworkElement>(view, "SmallPreviewFrame")), FixtureColor);
       var toolbarText = Count(Bounds(view, Named<Wpf.FrameworkElement>(view, "LibraryToolbar")), Light);
-      var applyText = Count(Bounds(view, Named<Wpf.FrameworkElement>(view, "ApplyButton")), Light);
+      var apply = Named<Controls.Button>(view, "ApplyButton");
+      var ink = ((Media.SolidColorBrush)view.FindResource("OnAccentBrush")).Color;
+      var label = Bounds(view, apply);
+      label.Inflate(-label.Width / 4, -label.Height / 4);
+      var applyText = Count(label, (r, g, b) => Math.Abs(r - ink.R) + Math.Abs(g - ink.G) + Math.Abs(b - ink.B) < 45);
       Require(libraryColors > 40 && previewColors > 40 && toolbarText > 10 && applyText > 3,
         $"Incomplete library render: cards={libraryColors}, preview={previewColors}, toolbar={toolbarText}, Apply={applyText}.");
       report.Add($"PASS rendered library {size}: cards={libraryColors}; preview={previewColors}; toolbar={toolbarText}; Apply={applyText}; status={statusText}");

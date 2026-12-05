@@ -151,50 +151,27 @@ internal static class ManagerA8UiSelfTest
     history.CancelEdit(); model.ClearMessage(); model.UndoHistoryLimit = 20;
     Require(!window.HandleShortcut(Input.Key.Z, Input.ModifierKeys.Control, view), "Settings navigation triggered wallpaper undo.");
 
-    Click(Named<Controls.Button>(view, "ThemesButton")); Layout(view, new Wpf.Size(1360, 840));
-    Require(window.IsThemesPage && Named<Controls.Border>(view, "SettingsPage").Visibility == Wpf.Visibility.Collapsed &&
-      Named<Controls.Border>(view, "ThemesPage").Visibility == Wpf.Visibility.Visible &&
-      Named<Wpf.FrameworkElement>(view, "LibraryPage").Visibility == Wpf.Visibility.Collapsed,
-      "The theme page did not replace the merged content area.");
-    var settingsBounds = Bounds(view, Named<Controls.Button>(view, "SettingsButton"));
-    var themeBounds = Bounds(view, Named<Controls.Button>(view, "ThemesButton"));
-    var modeBounds = Bounds(view, Named<Controls.Button>(view, "ManagerThemeButton"));
-    Require(settingsBounds.Bottom <= themeBounds.Top + .5 && themeBounds.Bottom <= modeBounds.Top + .5,
-      "The theme entry is not between settings and the light/dark switch.");
-    var page = Named<ManagerThemePage>(view, "AppearanceThemePage");
-    Click(page.WinterCardButton); Drain();
-    Require(model.AppearanceThemeId == "winter" && window.Theme.ThemeId == "winter" && page.SelectedThemeId == "winter" &&
-      fixture.Store.Load().AppearanceThemeId == "winter", "The real winter theme card failed to save and apply.");
+    Require(view.FindName("ThemesPage") is null && view.FindName("WinterHeaderDecoration") is null &&
+      view.FindName("WinterSidebarDecoration") is null, "A retired seasonal visual is still loaded.");
+    var mode = Named<Controls.Button>(view, "ManagerThemeButton");
     var draft = model.DraftPresentation;
-    foreach (var light in new[] { false, true })
+    var originalMode = model.IsLightTheme;
+    var settingsBefore = File.ReadAllBytes(fixture.Store.SettingsPath);
+    using (new FileStream(fixture.Store.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.Read)) Click(mode);
+    Require(model.IsLightTheme == originalMode && window.Theme.IsLight == originalMode &&
+      File.ReadAllBytes(fixture.Store.SettingsPath).SequenceEqual(settingsBefore), "A failed mode save changed appearance or settings.");
+    model.ClearMessage();
+    Click(Named<Controls.Button>(view, "BackToLibraryButton")); Layout(view, new Wpf.Size(1360, 840));
+    foreach (var light in new[] { !originalMode, originalMode })
     {
-      model.IsLightTheme = light; Layout(view, new Wpf.Size(1360, 840));
-      Require(window.Theme.IsLight == light && window.Theme.ThemeId == "winter" && model.DraftPresentation == draft,
-        "Changing winter light/dark mode changed wallpaper parameters or lost the theme selection.");
-      SaveA11Snapshot(view, "themes-" + (light ? "light" : "dark"));
-    }
-    Click(Named<Controls.Primitives.ToggleButton>(view, "LibraryTitleToggle")); Layout(view, new Wpf.Size(1360, 840));
-    Require(!model.IsSettingsPage, "The theme page could not return to the library.");
-    foreach (var light in new[] { false, true })
-    {
-      model.IsLightTheme = light; Layout(view, new Wpf.Size(1360, 840));
+      Click(mode); Layout(view, new Wpf.Size(1360, 840));
+      Require(window.Theme.IsLight == light && fixture.Store.Load().IsLightTheme == light && model.DraftPresentation == draft,
+        "The mode switch failed to persist, change the visible palette or preserve wallpaper adjustments.");
       SaveA11Snapshot(view, "library-" + (light ? "light" : "dark"));
     }
-    foreach (var name in new[] { "WinterHeaderDecoration", "WinterSidebarDecoration" })
-      Require(!Named<WinterThemeDecoration>(view, name).IsHitTestVisible, "A winter decoration intercepted input.");
-    Click(Named<Controls.Button>(view, "ThemesButton")); Layout(view, new Wpf.Size(1360, 840));
-    var settingsBefore = File.ReadAllBytes(fixture.Store.SettingsPath);
-    using (new FileStream(fixture.Store.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.Read)) Click(page.ClassicCardButton);
-    Require(model.AppearanceThemeId == "winter" && page.SelectedThemeId == "winter" && window.Theme.ThemeId == "winter" &&
-      File.ReadAllBytes(fixture.Store.SettingsPath).SequenceEqual(settingsBefore), "A failed theme save changed the visible theme or user settings.");
-    model.ClearMessage(); Click(page.ClassicCardButton); Drain();
-    Require(model.AppearanceThemeId == "classic" && window.Theme.ThemeId == "classic", "Classic theme could not be restored.");
-    Click(Named<Controls.Button>(view, "SettingsButton")); Layout(view, new Wpf.Size(1360, 840));
-    Require(!window.IsThemesPage && Named<Controls.Border>(view, "SettingsPage").Visibility == Wpf.Visibility.Visible,
-      "Settings could not reopen after theme navigation.");
-    Click(Named<Controls.Button>(view, "BackToLibraryButton")); model.IsLightTheme = false; model.ResetAdvancedSettings();
+    model.IsLightTheme = false; model.ResetAdvancedSettings();
     Pump(window.PreviewReady); Layout(view, new Wpf.Size(1360, 840));
-    report.Add("PASS A11 real window history shortcuts/buttons, pending-editor selection isolation, configurable history, winter page persistence/failure rollback and classic return");
+    report.Add("PASS A11 real window history shortcuts/buttons, pending-editor selection isolation, configurable history, independent light/dark mode persistence and failure rollback");
 
     static void Click(Controls.Primitives.ButtonBase button) => button.RaiseEvent(new Wpf.RoutedEventArgs(Controls.Primitives.ButtonBase.ClickEvent));
   }

@@ -450,7 +450,7 @@ internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
     var mark = new Controls.Border { CornerRadius = new Wpf.CornerRadius(10), Width = 22, Height = 22,
       HorizontalAlignment = Wpf.HorizontalAlignment.Right, VerticalAlignment = Wpf.VerticalAlignment.Top, Margin = new Wpf.Thickness(5),
       Child = new Controls.TextBlock { Text = "✓", HorizontalAlignment = Wpf.HorizontalAlignment.Center, VerticalAlignment = Wpf.VerticalAlignment.Center } };
-    mark.SetResourceReference(Controls.Border.BackgroundProperty, "AccentBrush"); mark.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "OnColorBrush");
+    mark.SetResourceReference(Controls.Border.BackgroundProperty, "AccentBrush"); mark.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "OnAccentBrush");
     mark.SetBinding(VisibilityProperty, new Binding(nameof(WallpaperImportCard.IsSelected)) { Converter = new Controls.BooleanToVisibilityConverter() }); picture.Children.Add(mark);
     var background = new Controls.Border { CornerRadius = new Wpf.CornerRadius(6), Child = picture };
     background.SetResourceReference(Controls.Border.BackgroundProperty, "PreviewCanvasBrush"); frame.Child = background; content.Children.Add(frame);

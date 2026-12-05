@@ -35,7 +35,6 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   private long _officialPreviewRequest;
   private bool _advancedOpen;
   private bool _expandedPreview;
-  private bool _themesPageOpen;
   private readonly double _designMinWidth;
   private readonly double _designMinHeight;
   private readonly ManagerTheme _theme;
@@ -57,7 +56,6 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   internal Task PreviewReady { get; private set; } = Task.CompletedTask;
   internal bool IsAdvancedOpen => _advancedOpen;
   internal bool IsExpandedPreview => _expandedPreview;
-  internal bool IsThemesPage => _viewModel.IsSettingsPage && _themesPageOpen;
   public static readonly DependencyProperty OfficialPreviewMessageProperty = DependencyProperty.Register(nameof(OfficialPreviewMessage),
     typeof(string), typeof(ManagerWindow), new PropertyMetadata(""));
   public string OfficialPreviewMessage { get => (string)GetValue(OfficialPreviewMessageProperty); private set => SetValue(OfficialPreviewMessageProperty, value); }
@@ -67,10 +65,11 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   {
     _viewModel = viewModel; _minimized = minimized; _enableTray = enableTray;
     _writeClipboardText = clipboardWriter ?? System.Windows.Clipboard.SetText;
-    _theme = new ManagerTheme(viewModel.IsLightTheme, viewModel.AppearanceThemeId);
+    _theme = new ManagerTheme(viewModel.IsLightTheme);
     _previewSurface = previewCacheRoot is null ? new WallpaperPreviewSurface() : new WallpaperPreviewSurface(previewCacheRoot);
     _previewSurface.AllowAudio = false;
     InitializeComponent();
+    InitializePreviewResources();
     RefreshCanvasTools();
     _designMinWidth = MinWidth;
     _designMinHeight = MinHeight;
@@ -113,7 +112,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
       new UiChoice<int>(15, "15 秒"), new UiChoice<int>(30, "30 秒") };
     RestorePaneLayout();
     _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
-    _statusTimer.Tick += (_, _) => _viewModel.RefreshStatus();
+    _statusTimer.Tick += (_, _) => { _viewModel.RefreshStatus(); UpdatePreviewPlayback(); };
     _previewTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
     _previewTimer.Tick += (_, _) => UpdateOfficialPreview();
     _viewModel.PropertyChanged += ViewModelChanged;
@@ -139,6 +138,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     UpdatePreview();
     UpdateContentVisibility();
     UpdateLibraryEmptyState();
+    if (enableTray) _viewModel.InitializeCodexStatusbar();
   }
 
   private async void OnLoaded(object sender, RoutedEventArgs args)
@@ -195,6 +195,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     if (_disposed) return;
     DisposeWindowPlacement();
     _disposed = true;
+    _viewModel.DisposeCodexStatusbar();
     ResourceStatusCard.Dispose();
     _copyNoticeTimer?.Stop();
     DisposeThumbnailViewport();
@@ -203,6 +204,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     _previewCancellation?.Cancel();
     _statusTimer.Stop();
     _previewTimer.Stop();
+    _previewSizeDelay.Stop();
     _viewModel.PropertyChanged -= ViewModelChanged;
     _viewModel.WallpaperSelectionChanging -= OnWallpaperSelectionChanging;
     _viewModel.Wallpapers.CollectionChanged -= WallpapersChanged;
@@ -246,22 +248,25 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   {
     if (args.PropertyName == nameof(ManagerViewModel.PlaylistRunning)) _playlistTimer.IsEnabled = _viewModel.PlaylistRunning;
     if (args.PropertyName == nameof(ManagerViewModel.IsApplying) && _viewModel.IsApplying) ApplicationProgress.ResetForApplication();
-    if (args.PropertyName == nameof(ManagerViewModel.SelectedWallpaper)) UpdatePreview();
+    if (args.PropertyName == nameof(ManagerViewModel.SelectedWallpaper) ||
+        (args.PropertyName == nameof(ManagerViewModel.IsApplying) && !_viewModel.IsApplying)) UpdatePreview();
     if (args.PropertyName == nameof(ManagerViewModel.SelectedGroup)) SetExpandedPreview(false);
     if (args.PropertyName == nameof(ManagerViewModel.DraftPresentation))
     {
-      if (_previewMode != _viewModel.DraftPresentation.MediaMode) UpdatePreview();
+      if (_previewMode != _viewModel.DraftPresentation.MediaMode || (_requestedPreview is { } current &&
+          !ReferenceEquals(current.SharedPlayer, CompatiblePreviewVideo(current.Card)?.Player))) UpdatePreview();
       else SetPreviewPresentation();
       UpdateOfficialPreview();
     }
     if (args.PropertyName == nameof(ManagerViewModel.IsSettingsPage))
     {
-      if (_viewModel.IsSettingsPage) { SetExpandedPreview(false); SetAdvancedOpen(false); }
+      if (!_viewModel.IsSettingsPage) ClearSidebarNavigation();
       UpdateContentVisibility();
       UpdatePreview();
+      if (IsVisible) UpdatePreviewVisibility();
     }
-    if (args.PropertyName is nameof(ManagerViewModel.IsLightTheme) or nameof(ManagerViewModel.AppearanceThemeId))
-    { _theme.Apply(_viewModel.IsLightTheme, _viewModel.AppearanceThemeId); UpdateTrayTheme(); }
+    if (args.PropertyName == nameof(ManagerViewModel.IsLightTheme))
+    { _theme.Apply(_viewModel.IsLightTheme); UpdateTrayTheme(); }
     if (args.PropertyName is nameof(ManagerViewModel.SearchText) or nameof(ManagerViewModel.SelectedGroup)) UpdateLibraryEmptyState();
   }
 
@@ -315,6 +320,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
       foreach (var editor in editing) editor.CancelEdit();
       return true;
     }
+    if (_viewModel.IsSettingsPage) { GoBackFromSettings(); return true; }
     if (_playlistOpen) { SetPlaylistOpen(false); return true; }
     if (_advancedOpen) { SetAdvancedOpen(false); return true; }
     if (_expandedPreview) { SetExpandedPreview(false); return true; }
@@ -399,16 +405,45 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     }
     _previewMode = _viewModel.DraftPresentation.MediaMode;
     SetPreviewPresentation();
-    if (_viewModel.IsSettingsPage || (_previewCard is { } card && _previewExcludedProjects.Any(project => IsPathInside(card.Item.Path, project))))
-    { _previewRequest++; _previewCancellation?.Cancel(); _previewSurface.CloseMedia(); return; }
-    PreviewReady = LoadPreviewAsync();
+    if (_previewHidden || _releasedWhileCovered || _viewModel.IsSettingsPage || _previewCard is null ||
+        _previewExcludedProjects.Any(project => IsPathInside(_previewCard.Item.Path, project)))
+    {
+      if (_requestedPreview is not null) ReleaseManagerPreview();
+      return;
+    }
+    var shared = CompatiblePreviewVideo(_previewCard);
+    var request = new PreviewRequest(_previewCard, _previewCard.ThumbnailRevision, _previewMode,
+      _previewCard.Item.Kind == WallpaperKind.Scene && shared is null ? _previewCard.Thumbnail : null, shared?.Player);
+    var bounds = CompactPreviewBounds();
+    if (_requestedPreview == request && (_previewSurface.IsReady || _previewCancellation is not null))
+    {
+      // A video decoder has no bitmap resolution tier. A compact original may also already be full-size.
+      var previousBounds = _previewSurface.CompactImageBounds;
+      var increasing = !previousBounds.IsEmpty && bounds.Width >= previousBounds.Width && bounds.Height >= previousBounds.Height;
+      var fullImageFits = _previewSurface.DecodedImageSize == _previewSurface.SourcePixelSize && (bounds.IsEmpty || increasing);
+      if (previousBounds == bounds || (_previewSurface.IsReady && (_previewSurface.HasVideo || fullImageFits))) return;
+    }
+    var resumePosition = _requestedPreview is { SharedPlayer: not null } previous && ReferenceEquals(previous.Card, request.Card) &&
+      previous.Mode == request.Mode && previous.Revision == request.Revision ? _previewSurface.BorrowedPosition : null;
+    _requestedPreview = request;
+    _previewSurface.CompactImageBounds = bounds;
+    if (shared is not null)
+    {
+      _previewRequest++;
+      _previewCancellation?.Cancel();
+      _previewSurface.DisplaySharedVideo(shared);
+      PreviewReady = Task.CompletedTask;
+      UpdatePreviewPlayback();
+      UpdateOfficialPreview();
+    }
+    else PreviewReady = LoadPreviewAsync(resumePosition);
   }
   private void SetPreviewPresentation()
   {
-    try { _previewSurface.SetPresentation(_viewModel.DraftPresentation); }
+    try { _previewSurface.SetPresentation(_viewModel.DraftPresentation); SchedulePreviewSize(); }
     catch (Exception error) { _viewModel.ReportError(error); }
   }
-  private async Task LoadPreviewAsync()
+  private async Task LoadPreviewAsync(TimeSpan? resumePosition)
   {
     _previewCancellation?.Cancel();
     using var cancellation = new CancellationTokenSource();
@@ -421,9 +456,9 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
       if (item is not null && (item.Kind is WallpaperKind.Scene or WallpaperKind.Video || WorkshopProjectedCover.IsProject(item)))
         item = await _viewModel.ResolvePreviewSourceAsync(item, cancellation.Token);
       if (_disposed || request != _previewRequest || cancellation.IsCancellationRequested) return;
-      await _previewSurface.SetSourceAsync(item, card?.Thumbnail, cancellation.Token);
+      await _previewSurface.SetSourceAsync(item, card?.Thumbnail, cancellation.Token, resumePosition);
       if (_disposed || request != _previewRequest) return;
-      if (!IsVisible || WindowState == WindowState.Minimized) _previewSurface.Pause();
+      UpdatePreviewPlayback();
       UpdateOfficialPreview();
     }
     catch (OperationCanceledException) { }
@@ -512,6 +547,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     (expanded ? ExpandedPreviewHost : SmallPreviewHost).Content = _previewSurface;
     (expanded ? ExpandedProgressHost : LibraryProgressHost).Content = ApplyProgressArea;
     UpdateContentVisibility();
+    UpdatePreview();
     if (expanded)
     {
       UpdateOfficialPreview();
@@ -530,8 +566,9 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     var libraryVisible = !_expandedPreview && !_viewModel.IsSettingsPage;
     LibraryPage.Visibility = SmallPreviewPage.Visibility = PreviewSplitter.Visibility = libraryVisible ? Visibility.Visible : Visibility.Collapsed;
     ExpandedPreviewPage.Visibility = _expandedPreview && !_viewModel.IsSettingsPage ? Visibility.Visible : Visibility.Collapsed;
-    SettingsPage.Visibility = _viewModel.IsSettingsPage && !_themesPageOpen ? Visibility.Visible : Visibility.Collapsed;
-    ThemesPage.Visibility = IsThemesPage ? Visibility.Visible : Visibility.Collapsed;
+    SettingsPage.Visibility = _viewModel.IsSettingsPage ? Visibility.Visible : Visibility.Collapsed;
+    RefreshSidebarSelection();
+    ArrangePlaylistPane();
   }
   private async void OnRetryOfficialPreview(object sender, RoutedEventArgs args) => await ConnectOfficialPreviewAsync();
   private async Task ConnectOfficialPreviewAsync()
@@ -543,7 +580,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     try
     {
       var paths = await _viewModel.GetOfficialPreviewExecutablesAsync();
-      if (_disposed || request != _officialPreviewRequest || !_expandedPreview || !IsVisible) return;
+      if (_disposed || request != _officialPreviewRequest || !_expandedPreview || !IsVisible || _viewModel.IsSettingsPage || WindowState == WindowState.Minimized) return;
       _officialPreviewExecutables = paths;
       UpdateOfficialPreview();
       _previewTimer.Start();
@@ -556,10 +593,17 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   private void UpdatePreviewVisibility()
   {
     if (_disposed) return;
-    if (!IsVisible || WindowState == WindowState.Minimized || _viewModel.IsSettingsPage)
-    { _previewSurface.Pause(); HideOfficialPreview(); return; }
-    try { _previewSurface.Play(); }
-    catch (Exception error) { _viewModel.ReportError(error); }
+    var hidden = !IsVisible || WindowState == WindowState.Minimized;
+    if (hidden)
+    {
+      if (!_previewHidden) ReleaseManagerPreview();
+      _previewHidden = true;
+      HideOfficialPreview();
+      return;
+    }
+    if (_previewHidden) { _previewHidden = false; UpdatePreview(); }
+    if (_viewModel.IsSettingsPage) { HideOfficialPreview(); return; }
+    UpdatePreviewPlayback();
     if (_expandedPreview) _ = ConnectOfficialPreviewAsync();
   }
   private void HideOfficialPreview()
@@ -630,18 +674,8 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     if (total > 0 && rest > 0) _viewModel.SaveLayout(SidebarColumn.ActualWidth / total, LibraryColumn.ActualWidth / rest);
   }
   private void OnResetLayout(object sender, RoutedEventArgs args) { _viewModel.ResetLayout(); RestorePaneLayout(); }
-  private void OnSettings(object sender, RoutedEventArgs args)
-  { _themesPageOpen = false; _viewModel.IsSettingsPage = true; UpdateContentVisibility(); }
-  private void OnThemes(object sender, RoutedEventArgs args)
-  { _themesPageOpen = true; _viewModel.IsSettingsPage = true; UpdateContentVisibility(); }
-  private void OnAppearanceThemeSelected(object? sender, string themeId) => _viewModel.AppearanceThemeId = themeId;
   private void OnGenerationSettings(object sender, RoutedEventArgs args)
-  {
-    _themesPageOpen = false;
-    _viewModel.IsSettingsPage = true;
-    UpdateContentVisibility();
-    Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => { if (!_disposed) NavigateSettingsSection(0); }));
-  }
+    => OpenSettingsTab(SidebarTab.Settings, section: 0);
   private async void OnToggleGenerationPause(object sender, RoutedEventArgs args) => await _viewModel.ToggleGenerationPauseAsync();
   private void OnOpenGeneratedFolder(object sender, RoutedEventArgs args) => _viewModel.OpenGeneratedFolder();
   private void OnToggleManagerTheme(object sender, RoutedEventArgs args) => _viewModel.IsLightTheme = !_viewModel.IsLightTheme;
@@ -652,7 +686,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     _viewModel.IsSettingsPage = false;
     _viewModel.LibraryExpanded = true;
   }
-  private void OnBackToLibrary(object sender, RoutedEventArgs args) { SetExpandedPreview(false); _viewModel.IsSettingsPage = false; UpdatePreview(); }
+  private void OnBackToLibrary(object sender, RoutedEventArgs args) { SetExpandedPreview(false); _viewModel.IsSettingsPage = false; }
   private void OnDismissMessage(object sender, RoutedEventArgs args) => _viewModel.ClearMessage();
   private async void OnApply(object sender, RoutedEventArgs args)
   {
@@ -683,6 +717,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   {
     _groupDragOrigin = null; _dragGroupId = null;
     if (FindAncestor<WpfListBoxItem>(args.OriginalSource as DependencyObject) is not { DataContext: LibraryGroup group } row) return;
+    if (_viewModel.IsSettingsPage) SetExpandedPreview(false);
     _viewModel.IsSettingsPage = false;
     var editor = FindDescendant<InlineEditText>(row);
     if (FindAncestor<WpfTextBox>(args.OriginalSource as DependencyObject) is not null || editor?.IsEditing == true) return;

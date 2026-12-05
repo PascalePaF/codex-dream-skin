@@ -182,17 +182,8 @@ internal static class ModernWindowChrome
   private static void EnsurePalette(WpfWindow window)
   {
     if (window.TryFindResource("CaptionLogo") is null) window.Resources["CaptionLogo"] = BrandResources.CaptionLogo(isLight: false);
-    foreach (var (key, value) in new[]
-    {
-      ("SurfaceBrush", "#171A20"), ("TextBrush", "#F4F6FA"), ("MutedBrush", "#A5ADBC"),
-      ("LineBrush", "#303744"), ("HoverBrush", "#2C3441"), ("DangerBrush", "#C93E4D"), ("OnColorBrush", "#FFFFFF"),
-    })
-    {
-      if (window.TryFindResource(key) is not null) continue;
-      var brush = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(value));
-      brush.Freeze();
-      window.Resources[key] = brush;
-    }
+    foreach (var (key, brush) in ManagerTheme.DarkBrushes)
+      if (window.TryFindResource(key) is null) window.Resources[key] = brush;
   }
 
   private sealed class ChromeState

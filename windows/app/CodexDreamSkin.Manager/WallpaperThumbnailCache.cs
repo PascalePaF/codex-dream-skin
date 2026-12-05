@@ -23,7 +23,7 @@ internal sealed class WallpaperThumbnailCache : IDisposable
   private bool _disposed;
 
   internal WallpaperThumbnailCache(Func<WallpaperThumbnailSource, CancellationToken, BitmapSource?>? decode = null,
-    long byteLimit = 64L * 1024 * 1024, int entryLimit = 512, int workers = 2, int queued = 512)
+    long byteLimit = 48L * 1024 * 1024, int entryLimit = 512, int workers = 2, int queued = 512)
   {
     if (byteLimit < 1 || entryLimit < 1 || workers is < 1 or > 4 || queued < 1) throw new ArgumentOutOfRangeException(nameof(byteLimit));
     _byteLimit = byteLimit; _entryLimit = entryLimit; _workerLimit = workers; _queueLimit = queued; _token = _lifetime.Token;

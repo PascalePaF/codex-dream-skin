@@ -134,6 +134,7 @@ internal sealed record DreamSkinStatus(
 
 internal sealed class AppSettings
 {
+  public CodexStatusbarPreferences CodexStatusbar { get; set; } = new();
   public string LibraryPath { get; set; } = SettingsStore.DefaultLibraryPath;
   public bool StartWithWindows { get; set; }
   public bool MinimizeToTrayOnClose { get; set; } = true;
@@ -154,6 +155,7 @@ internal sealed class AppSettings
   public bool GenerateOnlyOnAcPower { get; set; }
   public bool GenerateOnlyWhenIdle { get; set; }
   public bool PauseGenerationWhenFullscreen { get; set; }
+  public bool ShowManagerResourceUsage { get; set; } = true;
   public int GenerationIdleSeconds { get; set; } = 60;
   public Dictionary<string, WallpaperGroupPlaylist> GroupPlaylists { get; set; } = new(StringComparer.Ordinal);
   public List<string> FavoriteWallpaperKeys { get; set; } = new();

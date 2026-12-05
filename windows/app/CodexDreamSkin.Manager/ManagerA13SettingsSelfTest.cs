@@ -21,6 +21,7 @@ internal static class ManagerA13SettingsSelfTest
       using var fixture = new Fixture(runtime, root);
       CheckNavigation(fixture, report);
       CheckPendingEdits(fixture, report);
+      CheckSidebarReturn(fixture, report);
       Require(fixture.Commands == 0 && fixture.Host.Applies == 0 && !fixture.Window.IsVisible &&
         new System.Windows.Interop.WindowInteropHelper(fixture.Window).Handle == IntPtr.Zero,
         "Settings navigation invoked a runtime command, applied wallpaper or created a desktop window.");
@@ -46,17 +47,17 @@ internal static class ManagerA13SettingsSelfTest
     var outline = Named<Controls.ListBox>(fixture, "SettingsOutline");
     var scroll = Named<Controls.ScrollViewer>(fixture, "SettingsScroll");
     var contents = Named<Controls.StackPanel>(fixture, "SettingsContents");
-    Require(outline.Items.Count == 7 && window.SettingsNavigationEntries.Select(item => item.Label).Distinct().Count() == 7,
+    Require(window.SettingsNavigationEntries.Select(item => item.Label).SequenceEqual(
+      new[] { "自动生成", "性能控制", "缓存管理", "软件更新", "壁纸库", "管理器", "Codex 状态栏", "已保存主题" }),
       "Settings outline is missing or duplicates existing categories.");
     Require(outline.Focusable && System.Windows.Input.KeyboardNavigation.GetTabNavigation(outline) == System.Windows.Input.KeyboardNavigationMode.Once,
       "The outline cannot participate in standard ListBox keyboard navigation.");
     Require(model.SelectedWallpaper is not null && model.DraftPresentation != WallpaperPresentation.Default && model.CanUndo,
       "The navigation fixture must contain a selected wallpaper with pending, undoable adjustments.");
     foreach (var light in new[] { false, true })
-    foreach (var theme in new[] { "classic", "winter" })
     foreach (var size in new[] { new Wpf.Size(1040, 680), new Wpf.Size(1380, 900) })
     {
-      model.IsLightTheme = light; model.AppearanceThemeId = theme;
+      model.IsLightTheme = light;
       model.SaveLayout(size.Width == 1040 ? .4 : .18, .65); window.RestorePaneLayout();
       model.IsSettingsPage = true; Layout(fixture, size);
       var before = File.ReadAllBytes(fixture.Store.SettingsPath); var draft = model.DraftPresentation; var selected = model.SelectedWallpaper;
@@ -89,17 +90,17 @@ internal static class ManagerA13SettingsSelfTest
       scroll.ScrollToVerticalOffset(performance + 1); Layout(fixture, size);
       Require(window.SettingsSectionIndex == 1 && outline.SelectedIndex == 1, "Manual right-pane scrolling did not update the highlighted category.");
       scroll.ScrollToEnd(); Layout(fixture, size);
-      Require(window.SettingsSectionIndex == 6, "The last section cannot be reached without losing its outline highlight.");
+      Require(window.SettingsSectionIndex == outline.Items.Count - 1, "The last section cannot be reached without losing its outline highlight.");
       Require(File.ReadAllBytes(fixture.Store.SettingsPath).SequenceEqual(before) && model.DraftPresentation == draft &&
         ReferenceEquals(model.SelectedWallpaper, selected) && model.CanUndo == canUndo && model.CanRedo == canRedo,
         "Outline navigation altered settings, wallpaper selection, unapplied parameters or edit history.");
-      if (size.Width == 1040 && theme == "winter")
+      if (size.Width == 1040)
       {
         Require(window.NavigateSettingsSection(2), "Cache navigation failed before render."); Layout(fixture, size);
-        Render(fixture.View, size, 144, "codex-a13-settings-winter-" + (light ? "light" : "dark") + "-1040-150dpi.png");
+        Render(fixture.View, size, 144, "codex-a13-settings-" + (light ? "light" : "dark") + "-1040-150dpi.png");
       }
     }
-    report.Add("PASS seven real outline selections / anchored content / manual scroll highlight / fixed header and index / 1040 narrow-pane and 1380 layouts / classic and winter in both palettes / 150-DPI renders / unchanged settings and wallpaper draft");
+    report.Add("PASS eight real outline selections / anchored content / manual scroll highlight / fixed header and index / 1040 narrow-pane and 1380 layouts / both light and dark modes / 150-DPI renders / unchanged settings and wallpaper draft");
   }
 
   private static void CheckPendingEdits(Fixture fixture, List<string> report)
@@ -128,6 +129,58 @@ internal static class ManagerA13SettingsSelfTest
       Named<Controls.ScrollViewer>(fixture, "SettingsScroll").VerticalOffset < 1,
       "The library's generation shortcut did not use the same indexed first section.");
     report.Add("PASS valid pending number commits once before navigation / invalid value remains visible and unsaved / cancellation recovers navigation / fixed back and generation shortcut retain their behavior");
+  }
+
+  private static void CheckSidebarReturn(Fixture fixture, List<string> report)
+  {
+    var window = fixture.Window;
+    var model = fixture.Model;
+    var size = new Wpf.Size(1480, 860);
+    var settings = Named<Controls.Button>(fixture, "SettingsButton");
+    var statusbar = Named<Controls.Button>(fixture, "StatusbarTabButton");
+    Click(Named<Controls.Button>(fixture, "BackToLibraryButton")); Layout(fixture, size);
+    Click(settings); Layout(fixture, size);
+    Click(settings); Layout(fixture, size);
+    Require(!model.IsSettingsPage && !window.IsExpandedPreview, "A second settings click did not return to the library.");
+    window.SetExpandedPreview(true);
+    window.SetAdvancedOpen(true);
+    window.ArrangeExpandedPreview(OfficialWindowPreviewStatus.Hidden, new System.Drawing.Rectangle(0, 0, 800, 450), new Wpf.DpiScale(1, 1));
+    Click(window.CanvasZoomIn);
+    var zoom = window.CanvasZoomLabel.Text; var selected = model.SelectedWallpaper; var draft = model.DraftPresentation;
+    Require(zoom == "125%", "The navigation fixture did not start with a zoomed canvas.");
+    Click(settings); Layout(fixture, size);
+    Require(window.NavigateSettingsSection(2), "Could not select the cache section."); Layout(fixture, size);
+    var usage = Named<Controls.CheckBox>(fixture, "ResourceUsageCheckBox");
+    Require(usage.IsChecked == true, "Older settings must keep the existing resource display.");
+    usage.SetCurrentValue(Controls.Primitives.ToggleButton.IsCheckedProperty, false);
+    Layout(fixture, size);
+    Require(!fixture.Store.Load().ShowManagerResourceUsage && window.ResourceStatusCard.Visibility == Wpf.Visibility.Collapsed,
+      "The resource display preference did not hide the sampler or persist.");
+    Click(statusbar); Layout(fixture, size);
+    Require(window.SettingsNavigationEntries[window.SettingsSectionIndex].Label == "Codex 状态栏" &&
+      window.AdvancedPage.Visibility == Wpf.Visibility.Collapsed && window.AdvancedColumn.ActualWidth < 1,
+      "The statusbar tab did not show its settings over the full work area.");
+    var enable = Descendants<CodexStatusbarSettingsPanel>(window.SettingsPage).Single().EnableStatusbar;
+    Require(enable.IsChecked == false, "Local session monitoring must be opt-in on upgrade.");
+    Render(fixture.View, size, 96, "codex-a16-statusbar-settings.png");
+    enable.SetCurrentValue(Controls.Primitives.ToggleButton.IsCheckedProperty, true);
+    Require(model.StatusbarEnabled && fixture.Store.Load().CodexStatusbar.Enabled, "The statusbar switch did not save its preference.");
+    enable.SetCurrentValue(Controls.Primitives.ToggleButton.IsCheckedProperty, false);
+    Click(statusbar); Layout(fixture, size);
+    Require(model.IsSettingsPage && window.SettingsSectionIndex == 2, "The previous settings section was lost.");
+    Require(window.HandleShortcut(System.Windows.Input.Key.Escape, System.Windows.Input.ModifierKeys.None), "Escape did not return from settings.");
+    Layout(fixture, size);
+    Require(!model.IsSettingsPage && window.IsExpandedPreview && window.IsAdvancedOpen &&
+      window.AdvancedPage.Visibility == Wpf.Visibility.Visible && window.ExpandedPreviewPage.Visibility == Wpf.Visibility.Visible &&
+      window.CanvasZoomLabel.Text == zoom && model.SelectedWallpaper == selected && model.DraftPresentation == draft,
+      "Returning from settings lost the canvas, zoom, advanced drawer, selection or unapplied edits.");
+    Click(statusbar); Layout(fixture, size);
+    Click(settings); Layout(fixture, size);
+    Click(settings); Layout(fixture, size);
+    Require(window.SettingsNavigationEntries[window.SettingsSectionIndex].Label == "Codex 状态栏", "Settings did not return to the statusbar tab.");
+    Click(Named<Controls.Button>(fixture, "BackToLibraryButton")); Layout(fixture, size);
+    Require(!model.IsSettingsPage && !window.IsExpandedPreview, "Explicit library navigation retained the expanded canvas.");
+    report.Add("PASS second-click and Escape navigation / sidebar history / canvas zoom, open drawer, selection and draft survive settings");
   }
 
   private static void Render(Wpf.FrameworkElement root, Wpf.Size size, double dpi, string name)

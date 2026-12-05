@@ -1,0 +1,103 @@
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace CodexDreamSkin.Manager;
+
+public partial class ManagerWindow
+{
+  private sealed record PreviewRequest(WallpaperCard Card, long Revision, WallpaperMediaMode Mode, ImageSource? Cover, MediaPlayer? SharedPlayer);
+  private PreviewRequest? _requestedPreview;
+  private bool _previewHidden;
+  private bool _releasedWhileCovered;
+  private long? _coveredSince;
+  private readonly DispatcherTimer _previewSizeDelay = new() { Interval = TimeSpan.FromMilliseconds(200) };
+
+  private SharedWallpaperVideo? CompatiblePreviewVideo(WallpaperCard card)
+  {
+    var video = _viewModel.VideoForPreview(card);
+    // A preview with an established independent timeline keeps its current frame and speed.
+    return video is not null && (!ReferenceEquals(_requestedPreview?.Card, card) || _previewSurface.CanFollowClock(video)) ? video : null;
+  }
+
+  private void InitializePreviewResources()
+  {
+    SmallPreviewHost.SizeChanged += (_, _) => SchedulePreviewSize();
+    _previewSizeDelay.Tick += (_, _) => { _previewSizeDelay.Stop(); UpdatePreview(); };
+    Activated += (_, _) => UpdatePreviewPlayback();
+    Deactivated += (_, _) => Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(UpdatePreviewPlayback));
+  }
+
+  private void SchedulePreviewSize()
+  {
+    if (_disposed || _expandedPreview || _previewHidden || _requestedPreview is null) return;
+    var bounds = CompactPreviewBounds();
+    if (_previewSurface.CompactImageBounds == bounds) return;
+    _previewSizeDelay.Stop();
+    _previewSizeDelay.Start();
+  }
+
+  private System.Drawing.Size CompactPreviewBounds()
+  {
+    var presentation = _viewModel.DraftPresentation;
+    if (_expandedPreview || presentation.Fit is WallpaperFitMode.Center or WallpaperFitMode.Tile) return System.Drawing.Size.Empty;
+    var dpi = VisualTreeHelper.GetDpi(SmallPreviewHost);
+    var zoom = Math.Max(1, presentation.ZoomPercent / 100d);
+    // Round up. Minor layout shifts and slider adjustments can reuse the same decoded image.
+    int Bucket(double pixels) => Math.Clamp((int)Math.Ceiling(pixels * zoom / 256) * 256, 256, 16384);
+    return new(Bucket((SmallPreviewHost.ActualWidth > 0 ? SmallPreviewHost.ActualWidth : 480) * dpi.DpiScaleX),
+      Bucket((SmallPreviewHost.ActualHeight > 0 ? SmallPreviewHost.ActualHeight : 270) * dpi.DpiScaleY));
+  }
+
+  private void ReleaseManagerPreview()
+  {
+    _previewSizeDelay.Stop();
+    _requestedPreview = null;
+    _previewRequest++;
+    _previewCancellation?.Cancel();
+    _previewSurface.CloseMedia();
+  }
+
+  private bool PreviewCovered()
+  {
+    if (IsActive || !IsVisible || PresentationSource.FromVisual(this) is not HwndSource source) return false;
+    var view = _expandedPreview ? ExpandedPreviewHost : SmallPreviewHost;
+    if (!view.IsVisible || view.ActualWidth <= 0 || view.ActualHeight <= 0) return false;
+    var tl = view.PointToScreen(new System.Windows.Point());
+    var br = view.PointToScreen(new System.Windows.Point(view.ActualWidth, view.ActualHeight));
+    return AutomaticPausePolicy.ForegroundCovers(source.Handle, System.Drawing.Rectangle.FromLTRB(
+      (int)Math.Floor(tl.X), (int)Math.Floor(tl.Y), (int)Math.Ceiling(br.X), (int)Math.Ceiling(br.Y)));
+  }
+
+  private void UpdatePreviewPlayback()
+  {
+    if (_disposed || _previewHidden || _viewModel.IsSettingsPage) return;
+    var covered = PreviewCovered();
+    if (!covered)
+    {
+      _coveredSince = null;
+      if (_releasedWhileCovered) { _releasedWhileCovered = false; UpdatePreview(); }
+    }
+    else if (_releasedWhileCovered) return;
+    else if (_previewSurface.HasVideo)
+    {
+      _coveredSince ??= Environment.TickCount64;
+      if (Environment.TickCount64 - _coveredSince >= 8000)
+      {
+        _releasedWhileCovered = true;
+        ReleaseManagerPreview();
+        return;
+      }
+    }
+    if (IsVisible && _requestedPreview is { } request && !ReferenceEquals(request.SharedPlayer, CompatiblePreviewVideo(request.Card)?.Player))
+      UpdatePreview();
+    if (!_previewSurface.IsReady) return;
+    try
+    {
+      if (!IsVisible || WindowState == WindowState.Minimized || _viewModel.IsSettingsPage || covered) _previewSurface.Pause();
+      else _previewSurface.Play();
+    }
+    catch (Exception error) { _viewModel.ReportError(error); }
+  }
+}

@@ -66,6 +66,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
   internal IntPtr TargetHandle => _target?.Handle ?? IntPtr.Zero;
   internal IntPtr UnderlayHandle => _window?.Handle ?? IntPtr.Zero;
   internal int? TargetProcessId => _target?.ProcessId;
+  internal SharedWallpaperVideo? SharePlayingVideo() => IsActive && !_suspended ? _window?.SharePlayingVideo() : null;
   internal bool TargetBorderSuppressed => _lease?.BorderSuppressed == true;
   internal bool UnderlayBorderSuppressed => _window?.BorderSuppressed == true;
 
@@ -176,7 +177,8 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       AutomaticPauseReason = automaticReason;
       LastError = null;
       _fallback = null;
-      if (previousWindow is not null && previousTarget is not null && previousWindow.LastFailure is null)
+      // A fully decoded still has no asynchronous decoder that could fail after commit.
+      if (kind == WallpaperKind.Video && previousWindow is not null && previousTarget is not null && previousWindow.LastFailure is null)
       {
         previousWindow.Pause();
         previousWindow.Hide();
@@ -287,7 +289,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     try
     {
       if (!_target.IsAlive()) { Remove(); return; }
-      if (!_target.IsVisible())
+      if (!_target.HasVisibleWindow())
       {
         _lease?.Dispose();
         _lease = null;
@@ -321,8 +323,9 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
         return;
       }
       _window.PositionBehind(_target);
-      if (automaticReason is not null) _window.Pause();
-      else if (shouldResumeMedia) _window.Play();
+      if (automaticReason is not null || (_window.HasVideo && Presentation.IsMuted && AutomaticPausePolicy.ForegroundCovers(_target.Handle, _window.Bounds)))
+        _window.Pause();
+      else if (shouldResumeMedia && !_window.IsPlaying) _window.Play();
     }
     catch (Exception exception)
     {
@@ -442,8 +445,8 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       ClientSize = size;
       Enabled = false;
       BackColor = Color.Black;
-      SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
-        ControlStyles.UserPaint, true);
+      // ElementHost supplies the full-client WPF surface and its composition buffer.
+      // An extra full-window WinForms back buffer only paints underneath that child.
     }
 
     protected override bool ShowWithoutActivation => true;
@@ -537,9 +540,11 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
         _regionSize = rectangle.Size;
         _regionMaximized = maximized;
       }
-      Invalidate();
     }
 
+    public bool IsPlaying => _surface?.IsPlaying == true;
+    public bool HasVideo => _surface?.HasVideo == true;
+    public SharedWallpaperVideo? SharePlayingVideo() => _surface?.SharePlayingVideo();
     public void Play() { ThrowIfFailed(); _surface?.Play(); }
     public void Pause() => _surface?.Pause();
 
@@ -569,66 +574,18 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
   }
   internal static Bitmap LoadOriginalImage(string path)
   {
-    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-    if (stream.Length is < 1 or > RenderedSceneFiles.MaximumBytes)
-      throw new InvalidDataException("整窗图片必须为非空文件且不能超过 64 MB。");
-    // OnDemand reads the decoder's real dimensions before copying any pixels.
-    // The independent bitmap releases the source file after this call returns.
-    var decoder = WpfImaging.BitmapDecoder.Create(stream, WpfImaging.BitmapCreateOptions.PreservePixelFormat,
-      WpfImaging.BitmapCacheOption.OnDemand);
-    if (decoder.Frames.Count == 0) throw new InvalidDataException("图片没有可以显示的画面。");
-    var frame = decoder.Frames[0];
-    ValidateSourceSize(new Size(frame.PixelWidth, frame.PixelHeight));
-    var orientation = RotateFlipType.RotateNoneFlipNone;
-    try { orientation = ReadOrientation(frame.Metadata as WpfImaging.BitmapMetadata); }
-    catch (Exception exception) when (exception is NotSupportedException or InvalidOperationException or
-      System.Runtime.InteropServices.COMException)
-    {
-      // Some installed WIC codecs decode pixels but do not expose metadata.
-    }
-    var converted = new WpfImaging.FormatConvertedBitmap(frame, WpfMedia.PixelFormats.Pbgra32, null, 0);
-    var bitmap = new Bitmap(frame.PixelWidth, frame.PixelHeight, PixelFormat.Format32bppPArgb);
+    var decoded = WallpaperImageSource.Read(path);
+    var pixels = new WpfImaging.FormatConvertedBitmap(decoded.Pixels, WpfMedia.PixelFormats.Pbgra32, null, 0);
+    var bitmap = new Bitmap(pixels.PixelWidth, pixels.PixelHeight, PixelFormat.Format32bppPArgb);
     try
     {
       bitmap.SetResolution(96, 96);
-      var data = bitmap.LockBits(new Rectangle(Point.Empty, bitmap.Size), ImageLockMode.WriteOnly,
-        PixelFormat.Format32bppPArgb);
-      try
-      {
-        converted.CopyPixels(System.Windows.Int32Rect.Empty, data.Scan0,
-          checked(data.Stride * bitmap.Height), data.Stride);
-      }
+      var data = bitmap.LockBits(new Rectangle(Point.Empty, bitmap.Size), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+      try { pixels.CopyPixels(System.Windows.Int32Rect.Empty, data.Scan0, checked(data.Stride * bitmap.Height), data.Stride); }
       finally { bitmap.UnlockBits(data); }
-      bitmap.RotateFlip(orientation);
       return bitmap;
     }
     catch { bitmap.Dispose(); throw; }
-  }
-
-  private static RotateFlipType ReadOrientation(WpfImaging.BitmapMetadata? metadata)
-  {
-    if (metadata is null) return RotateFlipType.RotateNoneFlipNone;
-    foreach (var query in new[] { "/app1/ifd/{ushort=274}", "/ifd/{ushort=274}" })
-    {
-      try
-      {
-        if (!metadata.ContainsQuery(query)) continue;
-        return Convert.ToUInt16(metadata.GetQuery(query), System.Globalization.CultureInfo.InvariantCulture) switch
-        {
-          2 => RotateFlipType.RotateNoneFlipX,
-          3 => RotateFlipType.Rotate180FlipNone,
-          4 => RotateFlipType.Rotate180FlipX,
-          5 => RotateFlipType.Rotate90FlipX,
-          6 => RotateFlipType.Rotate90FlipNone,
-          7 => RotateFlipType.Rotate270FlipX,
-          8 => RotateFlipType.Rotate270FlipNone,
-          _ => RotateFlipType.RotateNoneFlipNone,
-        };
-      }
-      catch (Exception exception) when (exception is NotSupportedException or ArgumentException or
-        InvalidOperationException or OverflowException or System.Runtime.InteropServices.COMException) { }
-    }
-    return RotateFlipType.RotateNoneFlipNone;
   }
 
   internal static void ValidateSourceSize(Size size)

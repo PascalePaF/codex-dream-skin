@@ -26,48 +26,47 @@ internal static class ManagerA15AppearanceSelfTest
       var apply = new Controls.Button { Content = "应用", MinWidth = 76, Height = 34, Margin = new Wpf.Thickness(0, 0, 0, 4), VerticalAlignment = Wpf.VerticalAlignment.Bottom };
       bar.Children.Add(pause);
       bar.Children.Add(apply);
-      foreach (var palette in new[] { ManagerTheme.ClassicId, ManagerTheme.WinterId })
-        foreach (var light in new[] { true, false })
+      foreach (var light in new[] { true, false })
+      {
+        theme.Apply(light);
+        foreach (var scale in new[] { 1d, 1.25, 1.5, 2d })
         {
-          theme.Apply(light, palette);
-          foreach (var scale in new[] { 1d, 1.25, 1.5, 2d })
+          Media.VisualTreeHelper.SetRootDpi(root, new Wpf.DpiScale(scale, scale));
+          foreach (var width in new[] { 640, 350, 230, 170 })
           {
-            Media.VisualTreeHelper.SetRootDpi(root, new Wpf.DpiScale(scale, scale));
-            foreach (var width in new[] { 640, 350, 230, 170 })
+            var size = new Wpf.Size(width, 360);
+            root.Measure(size);
+            root.Arrange(new Wpf.Rect(size));
+            root.UpdateLayout();
+            foreach (var box in new[] { fit, mode })
             {
-              var size = new Wpf.Size(width, 360);
-              root.Measure(size);
-              root.Arrange(new Wpf.Rect(size));
-              root.UpdateLayout();
-              foreach (var box in new[] { fit, mode })
-              {
-                box.ApplyTemplate();
-                var chevron = (Wpf.Shapes.Path)box.Template.FindName("DropChevron", box);
-                var text = (Controls.ContentPresenter)box.Template.FindName("SelectionPresenter", box);
-                var arrow = Bounds(chevron, box);
-                var value = Bounds(text, box);
-                var ink = (Media.SolidColorBrush)chevron.Stroke;
-                var expected = (Media.SolidColorBrush)root.FindResource("MutedBrush");
-                Require(Math.Abs(arrow.Top + arrow.Height / 2 - box.ActualHeight / 2) <= 1 &&
-                  Math.Abs(box.ActualWidth - arrow.Left - arrow.Width / 2 - 16) <= 1.2 && value.Right <= arrow.Left &&
-                  ink.Color == expected.Color && !string.IsNullOrWhiteSpace(AutomationProperties.GetName(box)),
-                  $"Selector text, arrow or theme does not align at {width} DIP / {scale:P0}.");
-              }
-              var controls = new Wpf.FrameworkElement[] { fit, mode, pause, apply }.Select(child => Bounds(child, bar)).ToArray();
-              Require(controls.All(rect => rect.Left >= -1 && rect.Right <= width + 1 && rect.Height >= 32) &&
-                Math.Abs(controls[0].Width - controls[1].Width) <= 1 && Math.Abs(controls[^1].Right - width) <= 1,
-                "Responsive toolbar clipped a field or displaced the rightmost action.");
-              for (int i = 0; i < controls.Length; i++)
-                foreach (var other in controls.Skip(i + 1))
-                {
-                  var overlap = Wpf.Rect.Intersect(controls[i], other);
-                  Require(overlap.IsEmpty || overlap.Width < 1 || overlap.Height < 1, "Two responsive toolbar controls overlap.");
-                }
-              if (width == 640) Require(controls.All(rect => Math.Abs(rect.Bottom - controls[0].Bottom) <= 1), "Wide toolbar baselines differ.");
+              box.ApplyTemplate();
+              var chevron = (Wpf.Shapes.Path)box.Template.FindName("DropChevron", box);
+              var text = (Controls.ContentPresenter)box.Template.FindName("SelectionPresenter", box);
+              var arrow = Bounds(chevron, box);
+              var value = Bounds(text, box);
+              var ink = (Media.SolidColorBrush)chevron.Stroke;
+              var expected = (Media.SolidColorBrush)root.FindResource("MutedBrush");
+              Require(Math.Abs(arrow.Top + arrow.Height / 2 - box.ActualHeight / 2) <= 1 &&
+                Math.Abs(box.ActualWidth - arrow.Left - arrow.Width / 2 - 16) <= 1.2 && value.Right <= arrow.Left &&
+                ink.Color == expected.Color && !string.IsNullOrWhiteSpace(AutomationProperties.GetName(box)),
+                $"Selector text, arrow or theme does not align at {width} DIP / {scale:P0}.");
             }
+            var controls = new Wpf.FrameworkElement[] { fit, mode, pause, apply }.Select(child => Bounds(child, bar)).ToArray();
+            Require(controls.All(rect => rect.Left >= -1 && rect.Right <= width + 1 && rect.Height >= 32) &&
+              Math.Abs(controls[0].Width - controls[1].Width) <= 1 && Math.Abs(controls[^1].Right - width) <= 1,
+              "Responsive toolbar clipped a field or displaced the rightmost action.");
+            for (int i = 0; i < controls.Length; i++)
+              foreach (var other in controls.Skip(i + 1))
+              {
+                var overlap = Wpf.Rect.Intersect(controls[i], other);
+                Require(overlap.IsEmpty || overlap.Width < 1 || overlap.Height < 1, "Two responsive toolbar controls overlap.");
+              }
+            if (width == 640) Require(controls.All(rect => Math.Abs(rect.Bottom - controls[0].Bottom) <= 1), "Wide toolbar baselines differ.");
           }
         }
-      report.Add("PASS selector value and vector chevron, no overlap, four palettes at 100/125/150/200% scaling");
+      }
+      report.Add("PASS selector value and vector chevron, no overlap, light/dark at 100/125/150/200% scaling");
       report.Add("PASS equal field widths, bottom-aligned commands and right-aligned Apply at 640/350/230/170 DIP");
 
       CheckWindowPlacement();

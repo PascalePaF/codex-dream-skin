@@ -12,15 +12,7 @@ internal sealed class ManagerTheme
   private readonly List<WeakReference<ResourceDictionary>> _resources = new();
   private readonly List<WeakReference<System.Windows.Window>> _windows = new();
   public bool IsLight { get; private set; }
-  public string ThemeId { get; private set; }
-  public const string ClassicId = "classic";
-  public const string WinterId = "winter";
-
-  public ManagerTheme(bool isLight, string themeId = ClassicId)
-  { IsLight = isLight; ThemeId = NormalizeThemeId(themeId); }
-
-  public static string NormalizeThemeId(string? themeId) =>
-    string.Equals(themeId, WinterId, StringComparison.Ordinal) ? WinterId : ClassicId;
+  public ManagerTheme(bool isLight) => IsLight = isLight;
 
   public void Register(System.Windows.Window window)
   {
@@ -40,12 +32,10 @@ internal sealed class ManagerTheme
     WritePalette(resources);
   }
 
-  public void Apply(bool isLight) => Apply(isLight, ThemeId);
-
-  public void Apply(bool isLight, string themeId)
+  public void Apply(bool isLight)
   {
+    if (IsLight == isLight) return;
     IsLight = isLight;
-    ThemeId = NormalizeThemeId(themeId);
     _resources.RemoveAll(reference => !reference.TryGetTarget(out _));
     foreach (var reference in _resources)
       if (reference.TryGetTarget(out var resources)) WritePalette(resources);
@@ -70,38 +60,36 @@ internal sealed class ManagerTheme
   private void WritePalette(ResourceDictionary resources)
   {
     resources["CaptionLogo"] = BrandResources.CaptionLogo(IsLight);
-    Write(Colors);
-    if (ThemeId == WinterId) Write(WinterColors);
-    Write(ThemeId == WinterId ? WinterExtras : ClassicExtras);
-    void Write((string Key, string Dark, string Light)[] colors)
-    {
-      foreach (var (key, dark, light) in colors)
-      {
-        var color = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(IsLight ? light : dark);
-        var brush = new SolidColorBrush(color);
-        brush.Freeze();
-        resources[key] = brush;
-      }
-    }
+    WriteBrushes(resources, IsLight);
+  }
+
+  internal static void WriteBrushes(ResourceDictionary resources, bool light)
+  {
+    foreach (var (key, brush) in light ? LightBrushes : DarkBrushes) resources[key] = brush;
   }
 
   private static readonly (string Key, string Dark, string Light)[] Colors =
   {
-    ("CanvasBrush", "#101416", "#F4F6F5"),
-    ("SurfaceBrush", "#191E20", "#FFFFFF"),
-    ("RaisedBrush", "#232B2D", "#EDF1EF"),
-    ("HoverBrush", "#2C3739", "#E1EAE6"),
-    ("LineBrush", "#303B3D", "#D8E1DD"),
-    ("TextBrush", "#F0F5F3", "#202C28"),
-    ("MutedBrush", "#A2B2AD", "#586C64"),
-    ("AccentBrush", "#16816F", "#087A68"),
-    ("SelectionBrush", "#1D3B33", "#E0F1EA"),
-    ("BrandTextBrush", "#8CDEC7", "#116B58"),
-    ("CaptionBrush", "#141A1C", "#FFFFFF"),
-    ("CardBorderBrush", "#263133", "#E2E8E4"),
-    ("ErrorBrush", "#FF9AA5", "#B62F42"),
-    ("DangerBrush", "#A93446", "#BD3045"),
-    ("SuccessBrush", "#278458", "#20814E"),
+    ("CanvasBrush", "#141517", "#F4F3F0"),
+    ("SurfaceBrush", "#1B1D20", "#EBE9E4"),
+    ("RaisedBrush", "#23262A", "#FFFFFF"),
+    ("HoverBrush", "#2C3037", "#E3E4E7"),
+    ("LineBrush", "#343840", "#D4D1C9"),
+    ("TextBrush", "#F1F2F4", "#1B1C1E"),
+    ("MutedBrush", "#A3A8B2", "#55585E"),
+    ("AccentBrush", "#6BA4F8", "#1E40AF"),
+    ("SelectionBrush", "#23334B", "#E4EBFB"),
+    ("BrandTextBrush", "#B9D3FF", "#233E8E"),
+    ("CaptionBrush", "#181A1D", "#F4F3F0"),
+    ("CardBorderBrush", "#353941", "#D5D3CD"),
+    ("ErrorBrush", "#F49B95", "#A62626"),
+    ("DangerBrush", "#A23C43", "#A52D35"),
+    ("SuccessBrush", "#24784E", "#256B48"),
+    ("OnAccentBrush", "#0E141F", "#FFFFFF"),
+    ("FocusBrush", "#A9C9FF", "#1E40AF"),
+    ("CardSurfaceBrush", "#202226", "#FFFFFF"),
+    ("ImportLocalBorderBrush", "#2B5448", "#B3D6CB"),
+    ("ImportWorkshopBorderBrush", "#454169", "#C5BFE3"),
     ("OnColorBrush", "#FFFFFF", "#FFFFFF"),
     ("StatusSuccessBrush", "#173E2E", "#DCF2E5"),
     ("StatusSuccessTextBrush", "#98E4B7", "#17613B"),
@@ -115,59 +103,32 @@ internal sealed class ManagerTheme
     ("StatusPausedBrush", "#4A3C20", "#FFF0CB"),
     ("StatusPausedTextBrush", "#EEC875", "#845B14"),
     ("StatusPausedDotBrush", "#F6C75B", "#D79B1F"),
-    ("ImportLocalBrush", "#274B70", "#DCEBFB"),
-    ("ImportLocalTextBrush", "#BEDCFF", "#214F7C"),
-    ("ImportWorkshopBrush", "#4E3C68", "#EAE0FA"),
-    ("ImportWorkshopTextBrush", "#E5CBFF", "#63428F"),
-    ("ProgressBrush", "#4799F6", "#2578D7"),
-    ("ProgressTrackBrush", "#283140", "#DCE5F0"),
-    ("ScrollThumbBrush", "#526560", "#9AACA3"),
-    ("ThumbOutlineBrush", "#F0F5F3", "#FFFFFF"),
-    ("PreviewCanvasBrush", "#080D0E", "#080D0E"),
+    ("ImportLocalBrush", "#162924", "#E6F2EE"),
+    ("ImportLocalTextBrush", "#7DD3BC", "#165B4C"),
+    ("ImportWorkshopBrush", "#1F1D33", "#ECEAF7"),
+    ("ImportWorkshopTextBrush", "#C0BAFF", "#43388A"),
+    ("ProgressBrush", "#6BA4F8", "#2458C4"),
+    ("ProgressTrackBrush", "#2D3543", "#DAE0EC"),
+    ("ScrollThumbBrush", "#626873", "#92959A"),
+    ("ThumbOutlineBrush", "#141517", "#FFFFFF"),
+    ("PreviewCanvasBrush", "#101113", "#101113"),
   };
 
-  // Semantic success/error/warning colors deliberately retain the classic
-  // palette. The winter accent is blue, not a replacement for status meaning.
-  private static readonly (string Key, string Dark, string Light)[] WinterColors =
-  {
-    ("CanvasBrush", "#0B1B30", "#EDF6FD"),
-    ("SurfaceBrush", "#102941", "#FCFEFF"),
-    ("RaisedBrush", "#183A54", "#E1EFF9"),
-    ("HoverBrush", "#224C69", "#D4E8F7"),
-    ("LineBrush", "#2C536D", "#BACFDF"),
-    ("TextBrush", "#F0F7FE", "#142F47"),
-    ("MutedBrush", "#ADC6DB", "#4D6780"),
-    ("AccentBrush", "#1D6EAA", "#156BA2"),
-    ("SelectionBrush", "#214F6D", "#D3EAF9"),
-    ("BrandTextBrush", "#A5DCFF", "#155D8B"),
-    ("CaptionBrush", "#0D2238", "#F7FBFF"),
-    ("CardBorderBrush", "#23445F", "#CDDFEC"),
-    ("ProgressBrush", "#68C5F6", "#217DB9"),
-    ("ProgressTrackBrush", "#1B3D59", "#CCDFEE"),
-    ("ScrollThumbBrush", "#628DA9", "#8DAAC0"),
-  };
+  // Main windows, dialogs and controls share immutable brushes in each mode.
+  internal static readonly IReadOnlyDictionary<string, SolidColorBrush> DarkBrushes = CreateBrushes(false);
+  private static readonly Dictionary<string, SolidColorBrush> LightBrushes = CreateBrushes(true);
 
-  private static readonly (string Key, string Dark, string Light)[] ClassicExtras =
+  private static Dictionary<string, SolidColorBrush> CreateBrushes(bool light) => Colors.ToDictionary(entry => entry.Key, entry =>
   {
-    ("ThemeDecorationBrush", "#00000000", "#00000000"),
-    ("ThemeDecorationSoftBrush", "#00000000", "#00000000"),
-    ("ThemeCardBrush", "#191E20", "#FFFFFF"),
-    ("ThemeCardBorderBrush", "#303B3D", "#D8E1DD"),
-    ("ThemeCardSelectedBrush", "#1D3B33", "#E0F1EA"),
-    ("ThemeCardSelectedTextBrush", "#8CDEC7", "#116B58"),
-    ("ThemePreviewSkyBrush", "#304D48", "#A5CDBF"),
-    ("ThemePreviewSnowBrush", "#738F80", "#E0EBDF"),
-  };
+    var color = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(light ? entry.Light : entry.Dark);
+    var brush = new SolidColorBrush(color);
+    brush.Freeze();
+    return brush;
+  });
+}
 
-  private static readonly (string Key, string Dark, string Light)[] WinterExtras =
-  {
-    ("ThemeDecorationBrush", "#629AD7F5", "#6678AFCB"),
-    ("ThemeDecorationSoftBrush", "#24569FCC", "#227AB9DF"),
-    ("ThemeCardBrush", "#102941", "#FCFEFF"),
-    ("ThemeCardBorderBrush", "#2C536D", "#BACFDF"),
-    ("ThemeCardSelectedBrush", "#153D5C", "#DDEFFB"),
-    ("ThemeCardSelectedTextBrush", "#B3E3FF", "#155D8B"),
-    ("ThemePreviewSkyBrush", "#24537A", "#9FCFEA"),
-    ("ThemePreviewSnowBrush", "#A9D3E8", "#F5FBFF"),
-  };
+// Standalone controls get the same default palette as the manager at runtime.
+public sealed class ManagerDefaultColors : ResourceDictionary
+{
+  public ManagerDefaultColors() => ManagerTheme.WriteBrushes(this, false);
 }

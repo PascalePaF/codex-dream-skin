@@ -55,13 +55,31 @@ internal static class AutomaticPausePolicy
       var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
       if (GetMonitorInfo(targetMonitor, ref info))
       {
-        var found = GetExtendedFrameBounds(foreground, 9, out var bounds, Marshal.SizeOf<NativeWallpaperWindows.Rect>()) == 0 ||
-          GetWindowRect(foreground, out bounds);
-        if (found) fullscreen = CoversMonitor(ToRectangle(bounds), ToRectangle(info.Monitor));
+        if (TryWindowBounds(foreground, out var bounds)) fullscreen = CoversMonitor(ToRectangle(bounds), ToRectangle(info.Monitor));
       }
     }
     return new(onBattery, fullscreen);
   }
+
+  // Only skip work when an ordinary opaque foreground window covers the complete client.
+  // Shell surfaces, layered windows and the manager's own preview may still show the wallpaper.
+  internal static bool ForegroundCovers(IntPtr target, Rectangle area)
+  {
+    if (area.IsEmpty) return false;
+    var foreground = NativeWallpaperWindows.GetForegroundWindow();
+    if (foreground == IntPtr.Zero || foreground == target || foreground == GetShellWindow() || foreground == GetDesktopWindow() ||
+        NativeWallpaperWindows.IsIconic(foreground) || !NativeWallpaperWindows.IsWindowVisible(foreground) ||
+        (NativeWallpaperWindows.GetWindowLongPtr(foreground, -20).ToInt64() & (0x00080000 | 0x00000020)) != 0) return false;
+    NativeWallpaperWindows.GetWindowThreadProcessId(foreground, out var process);
+    if (process == 0 || process == Environment.ProcessId) return false;
+    if (!NativeWallpaperWindows.GetClientRect(foreground, out var client)) return false;
+    var origin = Point.Empty;
+    if (!NativeWallpaperWindows.ClientToScreen(foreground, ref origin)) return false;
+    return new Rectangle(origin, new Size(client.Right, client.Bottom)).Contains(area);
+  }
+
+  private static bool TryWindowBounds(IntPtr window, out NativeWallpaperWindows.Rect bounds) =>
+    GetExtendedFrameBounds(window, 9, out bounds, Marshal.SizeOf<NativeWallpaperWindows.Rect>()) == 0 || GetWindowRect(window, out bounds);
 
   private static Rectangle ToRectangle(NativeWallpaperWindows.Rect rectangle) =>
     Rectangle.FromLTRB(rectangle.Left, rectangle.Top, rectangle.Right, rectangle.Bottom);

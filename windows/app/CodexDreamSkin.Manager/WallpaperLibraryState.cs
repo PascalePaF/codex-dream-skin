@@ -29,7 +29,7 @@ internal static class WallpaperLibraryState
     if (settings.LibrarySchemaVersion < 0 || settings.LibrarySchemaVersion > CurrentSchemaVersion)
       throw new InvalidDataException("壁纸分组设置来自不受支持的版本。");
     var changed = false;
-    if (settings.AppearanceThemeId is not ("classic" or "winter"))
+    if (settings.AppearanceThemeId != "classic")
     {
       settings.AppearanceThemeId = "classic";
       changed = true;
