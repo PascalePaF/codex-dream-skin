@@ -5,12 +5,12 @@ namespace CodexDreamSkin.Manager;
 internal enum StatusbarChip { Context, Session }
 
 internal sealed record StatusbarPalette(Color Surface, Color Border, Color Key, Color Muted, Color Fresh,
-  Color Green, Color ChartFill, Color SpeedFill, Color Hover)
+  Color Green, Color ChartFill, Color ChipFill, Color Hover)
 {
   internal static readonly StatusbarPalette Dark = new(
     Color.FromArgb(28, 30, 35), Color.FromArgb(69, 73, 81), Color.FromArgb(243, 244, 246),
     Color.FromArgb(174, 181, 179), Color.FromArgb(54, 114, 82), Color.FromArgb(163, 222, 149),
-    Color.FromArgb(37, 42, 39), Color.FromArgb(19, 19, 23), Color.FromArgb(37, 37, 40));
+    Color.FromArgb(37, 42, 39), Color.FromArgb(37, 37, 40), Color.FromArgb(49, 49, 53));
   internal static readonly StatusbarPalette Light = new(
     Color.FromArgb(252, 252, 253), Color.FromArgb(204, 211, 219), Color.FromArgb(32, 35, 39),
     Color.FromArgb(83, 93, 88), Color.FromArgb(137, 201, 158), Color.FromArgb(34, 99, 56),
@@ -49,9 +49,10 @@ internal sealed class StatusbarType : IDisposable
 }
 
 internal readonly record struct StatusbarPills(Rectangle Bounds, Rectangle Speed, Rectangle Cache,
-  string SpeedText, string CacheText, int Padding, bool Icons)
+  string SpeedText, string CacheText, int IconSize)
 {
   internal bool Available => Bounds.Width > 0 && Bounds.Height > 0;
+  internal bool Icons => IconSize > 0;
   internal Rectangle Chip(StatusbarChip chip) => chip == StatusbarChip.Session ? Speed : Cache;
 
   internal static StatusbarPills Arrange(Rectangle slot, StatusbarType type, StatusbarDashboard data)
@@ -60,23 +61,19 @@ internal readonly record struct StatusbarPills(Rectangle Bounds, Rectangle Speed
     if (h < type.Px(18)) return default;
     var speed = data.SpeedValue;
     var cache = data.CachedInputValue;
-    // Reserve the same cells throughout ordinary updates, including the first result after a missing sample.
-    int rateWidth = Math.Max(StatusbarDraw.ReadoutWidth(speed, type), StatusbarDraw.ReadoutWidth("999.9 tok/s", type));
-    int cacheWidth = Math.Max(StatusbarDraw.ReadoutWidth(cache, type), StatusbarDraw.ReadoutWidth("99.9%", type));
-    foreach (var (padding, icons) in new[] { (10, true), (5, true), (2, true), (2, false) })
-    {
-      int pad = type.Px(padding);
-      int extra = pad * 2 + (icons ? type.Px(21) : 0);
-      int left = rateWidth + extra + type.Px(1);
-      int right = cacheWidth + extra;
-      int gap = type.Px(2);
-      int total = left + gap + right;
-      if (total > slot.Width) continue;
-      return new(new Rectangle(slot.X, slot.Y + (slot.Height - h) / 2, total, h),
-        new Rectangle(0, 0, left, h), new Rectangle(left + gap, 0, right, h),
-        speed, cache, pad, icons);
-    }
-    return default;
+    int gap = type.Px(2);
+    int halfSlot = (slot.Width - gap) / 2;
+    int content = Math.Max(StatusbarDraw.ReadoutWidth(speed, type), StatusbarDraw.ReadoutWidth(cache, type));
+    int inset = type.Px(2);
+    int iconGap = type.Px(3);
+    // Both hit targets use the compact cache pill's width. Only a reading too long for that cell expands the pair.
+    int width = Math.Min(halfSlot, Math.Max(type.Px(75), content + type.Px(14) + iconGap + 2 * inset));
+    int inside = width - 2 * inset;
+    if (inside < content) return default;
+    int iconSize = Math.Min(type.Px(16), inside - content - iconGap);
+    if (iconSize < type.Px(12)) iconSize = 0;
+    return new(new Rectangle(slot.X, slot.Y + (slot.Height - h) / 2, 2 * width + gap, h),
+      new Rectangle(0, 0, width, h), new Rectangle(width + gap, 0, width, h), speed, cache, iconSize);
   }
 }
 
@@ -119,31 +116,31 @@ internal static class StatusbarDraw
   }
 
   internal static void PaintChip(Graphics g, Rectangle bounds, StatusbarChip chip, string text,
-    int pad, bool icons, bool hot, StatusbarType type, StatusbarPalette colors, double? percent)
+    int iconSize, bool hot, StatusbarType type, StatusbarPalette colors, double? percent)
   {
     Color ink = colors == StatusbarPalette.Dark ? Color.FromArgb(122, 174, 102) : colors.Green;
     using var shape = Capsule(bounds);
-    var background = colors == StatusbarPalette.Dark && chip == StatusbarChip.Session ?
-      hot ? Color.FromArgb(44, 44, 47) : colors.Hover : hot ? colors.Hover : colors.SpeedFill;
-    using var fill = new SolidBrush(background);
+    using var fill = new SolidBrush(hot ? colors.Hover : colors.ChipFill);
     g.FillPath(fill, shape);
     if (SystemInformation.HighContrast)
     {
       using var edge = new Pen(ink, Math.Max(1, type.Scale));
       g.DrawPath(edge, shape);
     }
-    int x = bounds.Left + pad;
-    if (icons)
+    int iconAdvance = iconSize == 0 ? 0 : iconSize + type.Px(3);
+    int x = bounds.Left + (bounds.Width - ReadoutWidth(text, type) - iconAdvance) / 2;
+    if (iconSize > 0)
     {
-      float u = 16 * type.Scale / 24f;
-      var icon = new RectangleF(x + 1.8f * u, bounds.Top + bounds.Height / 2f - 10.9f * u, 19.2f * u, 19.2f * u);
+      float u = iconSize / 24f;
+      var icon = new RectangleF(x + 2.4f * u, bounds.Top + (bounds.Height - iconSize) / 2f + 2.4f * u,
+        19.2f * u, 19.2f * u);
       using var pen = new Pen(ink, Math.Max(1.4f, 2.4f * u))
       { StartCap = LineCap.Round, EndCap = LineCap.Round };
+      g.DrawEllipse(pen, icon);
+      var inside = RectangleF.Inflate(icon, -2.8f * u, -2.8f * u);
       if (chip == StatusbarChip.Session)
       {
-        g.DrawEllipse(pen, icon);
         using var arc = new Pen(Color.FromArgb(130, ink), Math.Max(1, 1.55f * u));
-        var inside = RectangleF.Inflate(icon, -2.8f * u, -2.8f * u);
         g.DrawArc(arc, inside, 166, 157);
         var center = new PointF(icon.Left + icon.Width / 2, icon.Top + icon.Height / 2);
         g.DrawLine(pen, center, new PointF(center.X + 3.4f * u, center.Y - 4.2f * u));
@@ -152,13 +149,11 @@ internal static class StatusbarDraw
       }
       else
       {
-        using var track = new Pen(Color.FromArgb(115, ink), pen.Width);
-        g.DrawEllipse(track, icon);
-        if (percent is > 0 and <= 100) g.DrawArc(pen, icon, -90, (float)(percent.Value * 3.6));
+        if (percent is > 0 and <= 100) g.DrawArc(pen, inside, -90, (float)(percent.Value * 3.6));
         using var dot = new SolidBrush(ink);
         g.FillEllipse(dot, icon.X + icon.Width / 2 - type.Scale, icon.Y + icon.Height / 2 - type.Scale, 2 * type.Scale, 2 * type.Scale);
       }
-      x += type.Px(21);
+      x += iconAdvance;
     }
     // GDI's default Segoe numerals are proportional. Place digits on equal advances in both readings.
     for (int i = 0; i < text.Length;)

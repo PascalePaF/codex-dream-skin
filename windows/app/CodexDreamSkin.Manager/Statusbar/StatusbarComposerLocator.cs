@@ -18,7 +18,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
   ];
   internal enum ToolbarAction { Other, Permission, Add, Model, VoiceOrSubmit }
   internal readonly record struct ToolbarButton(Rectangle Bounds, ToolbarAction Action);
-  internal sealed record RowControls(AutomationElement Editor, AutomationElement Left, AutomationElement Right);
+  internal sealed record RowControls(AutomationElement Composer, AutomationElement Editor, AutomationElement Left, AutomationElement Right);
   internal sealed record Layout(Rectangle Slot, Rectangle Anchor, Rectangle Model = default, Rectangle Trailing = default,
     Rectangle PermissionRight = default)
   {
@@ -26,6 +26,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
     public bool RequiresConversation => !Model.IsEmpty;
     internal RowControls? Controls { get; init; }
     internal bool UnresolvedPoint { get; init; }
+    internal bool PointInsideComposer { get; init; }
     // A cheap native visibility check covers the left anchor and the beginning of
     // the slot. The presentation layer separately verifies both actual button bounds.
     public Rectangle ProbeArea => Rectangle.FromLTRB(Anchor.Left, Anchor.Top,
@@ -39,7 +40,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
   private StatusbarWindowTarget? _target;
   private long _lastAttempt, _generation;
   private int _misses;
-  private bool _busy, _covered, _disposed, _wasForeground;
+  private bool _busy, _covered, _awaitingReveal, _disposed, _wasForeground;
   private Layout? _layout, _visibilityHint;
   private long _layoutAt, _headerAttempt, _headerAt, _headerVersion;
   private AutomationElement? _headerElement;
@@ -77,16 +78,22 @@ internal sealed class StatusbarComposerLocator : IDisposable
         if (!_covered)
         {
           _covered = true;
+          _awaitingReveal = true;
           _generation++;
-          ClearCurrent();
           _lastAttempt = 0;
         }
         if (!foreground) return null;
       }
-      else _covered = false;
+      else if (_covered)
+      {
+        _covered = false;
+        _lastAttempt = 0;
+        _misses = 0;
+      }
       var now = Environment.TickCount64;
       bool coldBackground = !foreground && _visibilityHint == null;
-      int interval = coldBackground ? 5000 : _layout != null ? (foreground ? 650 : 1100) : _misses < 2 ? 650 : 2400;
+      int interval = _covered ? 1100 : coldBackground ? 5000 : _awaitingReveal || (_layout == null && foreground && _visibilityHint != null) ? 320 :
+        _layout != null ? (foreground ? 650 : 1100) : _misses < 2 ? 650 : 2400;
       if (!_busy && (_lastAttempt == 0 || now - _lastAttempt >= interval))
       {
         _lastAttempt = now;
@@ -96,12 +103,14 @@ internal sealed class StatusbarComposerLocator : IDisposable
         var token = _lifetime.Token;
         var previous = _layout;
         var stamp = _layoutAt;
-        var lastTitle = _headerAt != 0 && now - _headerAt < 4000 ? _title : null;
-        _ = Task.Run(() => Refresh(target, generation, token, previous, stamp, lastTitle));
+        bool reappearing = _awaitingReveal;
+        // Used only for comparison with a fresh title on the same measured row.
+        var lastTitle = _headerAt != 0 ? _title : null;
+        _ = Task.Run(() => Refresh(target, generation, token, previous, stamp, lastTitle, reappearing));
       }
       // Only verified geometry can be shown. A log read or a slow title provider is
       // independent of it; neither can expire an otherwise freshly measured toolbar.
-      if (_covered || _layout == null || now - _layoutAt > 3000) return null;
+      if (_covered || _awaitingReveal || _layout == null || now - _layoutAt > 3000) return null;
       if (_headerAt != 0 && now - _headerAt <= 4000) VisibleConversationTitle = _title;
       if (_layout.RequiresConversation && !IsNamedConversation(VisibleConversationTitle)) return null;
       conversationTitle = VisibleConversationTitle;
@@ -125,6 +134,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
     _lastAttempt = 0;
     _misses = 0;
     _covered = false;
+    _awaitingReveal = false;
     _wasForeground = false;
     _visibilityHint = null;
     ClearCurrent();
@@ -146,7 +156,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
   }
 
   private void Refresh(StatusbarWindowTarget target, long generation, CancellationToken token, Layout? previous, long previousAt,
-    string? previousTitle)
+    string? previousTitle, bool reappearing)
   {
     Layout? measured = null;
     Layout? hint = null;
@@ -192,13 +202,13 @@ internal sealed class StatusbarComposerLocator : IDisposable
         {
           // A changing selection or composition can replace the accessibility objects.
           // Pair the new editor with its actual title before publishing either part.
-          bool replacement = measured != null && !ReferenceEquals(element, _composer);
+          bool replacement = measured != null && (reappearing || !ReferenceEquals(element, _composer));
           bool retry = measured == null && (hint?.UnresolvedPoint == true || unavailable) &&
-            CanRecheckEditingRow(previous, hint, Environment.TickCount64 - previousAt) && IsNamedConversation(previousTitle);
+            CanRecheckEditingRow(previous, hint, Environment.TickCount64 - previousAt, reappearing) && IsNamedConversation(previousTitle);
           if (replacement || retry)
           {
-            title = _readHeader(element);
             recheckedTitle = true;
+            title = _readHeader(element);
           }
           if (retry && title == previousTitle && RecheckEditingRow(target, hint, previous, token))
           {
@@ -221,7 +231,11 @@ internal sealed class StatusbarComposerLocator : IDisposable
           if (measured == null || element == null)
           {
             _misses = Math.Min(_misses + 1, 2);
-            ClearCurrent();
+            // Keep the identity for a fresh recheck after an input candidate moves.
+            // The awaiting flag prevents the cached row from authorizing display.
+            if (_layout != null && hint != null && SameToolbar(_layout, hint) && (_covered || hint.UnresolvedPoint))
+              _awaitingReveal = true;
+            else ClearCurrent();
             // If the known physical spot is covered, remember where to check again when
             // revealed. An exposed window that lost its actual editor has no usable route.
             if (hint != null) _visibilityHint = hint;
@@ -235,6 +249,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
             _layoutAt = measuredAt;
             _layout = _visibilityHint = measured;
             _covered = false;
+            _awaitingReveal = false;
             if (recheckedTitle)
             {
               ClearHeader();
@@ -250,12 +265,17 @@ internal sealed class StatusbarComposerLocator : IDisposable
     }
   }
 
-  internal static bool CanRecheckEditingRow(Layout previous, Layout? observed, long age)
+  internal static bool CanRecheckEditingRow(Layout previous, Layout? observed, long age, bool reappearing = false)
   {
-    if (age < 0 || age > (observed == null ? 1300 : 3000)) return false;
-    return observed == null || (previous.Slot == observed.Slot && previous.Anchor == observed.Anchor &&
-      previous.RightControl == observed.RightControl && previous.RequiresConversation == observed.RequiresConversation);
+    // An IME can occupy the row for several seconds. Its removal can admit only
+    // a fresh tree with the same title and actual input focus, never cached coordinates.
+    if (age < 0 || age > (observed == null ? 1300 : reappearing ? 12000 : 3000)) return false;
+    return observed == null || SameToolbar(previous, observed);
   }
+
+  private static bool SameToolbar(Layout previous, Layout observed) => previous.Slot == observed.Slot &&
+    previous.Anchor == observed.Anchor && previous.RightControl == observed.RightControl &&
+    previous.RequiresConversation == observed.RequiresConversation;
 
   private static bool RecheckEditingRow(StatusbarWindowTarget target, Layout? observed, Layout previous, CancellationToken token)
   {
@@ -265,9 +285,14 @@ internal sealed class StatusbarComposerLocator : IDisposable
     if (!MatchesFocusedRow(row, controls.Editor.Current.HasKeyboardFocus, ToRect(controls.Editor.Current.BoundingRectangle),
           ToRect(controls.Left.Current.BoundingRectangle), ToRect(controls.Right.Current.BoundingRectangle))) return false;
     if (Expanded(controls.Left) || Expanded(controls.Right)) return false;
-    if (!ButtonIsExposed(controls.Right, row.RightControl, target.Handle, token)) return false;
-    return observed != null || ButtonIsExposed(controls.Left, row.Anchor, target.Handle, token);
+    var otherHit = PointVerdict(controls.Right, row.RightControl, target.Handle, token, controls.Composer);
+    if (observed != null) return CanConfirmMeasuredRow(observed.PointInsideComposer, otherHit);
+    return otherHit == PermissionHit.Confirmed && ButtonIsExposed(controls.Left, row.Anchor, target.Handle, token);
   }
+
+  internal static bool CanConfirmMeasuredRow(bool knownComposerAtFirstPoint, PermissionHit otherHit) =>
+    otherHit == PermissionHit.Confirmed || otherHit == PermissionHit.Composer ||
+    (knownComposerAtFirstPoint && otherHit == PermissionHit.Container);
 
   internal static bool MatchesFocusedRow(Layout row, bool editing, Rectangle editor, Rectangle left, Rectangle right) =>
     editing && !editor.IsEmpty && editor.Bottom <= row.Anchor.Top + 3 && left == row.Anchor && right == row.RightControl;
@@ -450,7 +475,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
     var left = At(layout.Anchor);
     var right = At(layout.RightControl);
     if (left == null || right == null) return null;
-    layout = layout with { Controls = new(editorElement, left, right) };
+    layout = layout with { Controls = new(composer, editorElement, left, right) };
     hint = layout;
     if (!StatusbarForeground.CanPresent(target, layout.ProbeArea)) return null;
     var leftHit = Check(left, layout.Anchor);
@@ -463,7 +488,8 @@ internal sealed class StatusbarComposerLocator : IDisposable
     }
     if (leftHit == PermissionHit.Other || modelHit == PermissionHit.Other || trailingHit == PermissionHit.Other) return null;
     if (leftHit == PermissionHit.Confirmed && modelHit == PermissionHit.Confirmed && trailingHit == PermissionHit.Confirmed) return layout;
-    hint = layout with { UnresolvedPoint = true };
+    hint = layout with { UnresolvedPoint = true, PointInsideComposer = leftHit == PermissionHit.Composer ||
+      modelHit == PermissionHit.Composer || trailingHit == PermissionHit.Composer };
     return null;
 
     PermissionHit Check(AutomationElement? element, Rectangle at) => element == null || Expanded(element) ? PermissionHit.Other :
@@ -500,7 +526,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
     }
   }
 
-  internal enum PermissionHit { Confirmed, Container, Other }
+  internal enum PermissionHit { Confirmed, Composer, Container, Other }
 
   private static bool Expanded(AutomationElement button) => button.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out var pattern) &&
     ((ExpandCollapsePattern)pattern).Current.ExpandCollapseState is ExpandCollapseState.Expanded or ExpandCollapseState.PartiallyExpanded;
@@ -531,7 +557,10 @@ internal sealed class StatusbarComposerLocator : IDisposable
     if (type == ControlType.Group || type == ControlType.Document || type == ControlType.Pane)
     {
       if (actual.Contains(button) && actual.Width >= button.Width * 2 && actual.Height >= button.Height * 1.5)
+      {
+        if (composer != null && IsComposerSurface(hit, actual, composer)) return PermissionHit.Composer;
         return PermissionHit.Container;
+      }
     }
     var walker = TreeWalker.RawViewWalker;
     for (int i = 0; hit != null && i < 6; i++, hit = walker.GetParent(hit))
@@ -555,6 +584,27 @@ internal sealed class StatusbarComposerLocator : IDisposable
     return PermissionHit.Other;
   }
 
+  // Chromium exposes a few nested, coextensive groups around the composer. A point
+  // on that very branch is more informative than one on the entire app's document.
+  private static bool IsComposerSurface(AutomationElement hit, Rectangle bounds, AutomationElement composer)
+  {
+    if (Automation.Compare(hit, composer)) return true;
+    if (bounds != ToRect(composer.Current.BoundingRectangle)) return false;
+    bool AncestorWithinSurface(AutomationElement child, AutomationElement expected)
+    {
+      var walker = TreeWalker.RawViewWalker;
+      for (int depth = 0; depth < 4; depth++)
+      {
+        var parent = walker.GetParent(child);
+        if (parent == null || ToRect(parent.Current.BoundingRectangle) != bounds) return false;
+        if (Automation.Compare(parent, expected)) return true;
+        child = parent;
+      }
+      return false;
+    }
+    return AncestorWithinSurface(hit, composer) || AncestorWithinSurface(composer, hit);
+  }
+
   internal static bool ConfirmPermissionHit(Func<bool> ownsForegroundPoint, Func<PermissionHit> hitTest,
       CancellationToken token, Action<CancellationToken> waitForRenderer) =>
     CheckPoint(ownsForegroundPoint, hitTest, token, waitForRenderer) == PermissionHit.Confirmed;
@@ -565,6 +615,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
     // Chromium can answer a new point synchronously with its document root while its
     // renderer resolves the actual child. Retry the *same* point only for that coarse
     // answer. An unrelated control, a window switch, or a persistent root cannot qualify.
+    bool knownComposer = false;
     for (int attempt = 0; attempt < 4; attempt++)
     {
       token.ThrowIfCancellationRequested();
@@ -572,7 +623,9 @@ internal sealed class StatusbarComposerLocator : IDisposable
       var hit = hitTest();
       token.ThrowIfCancellationRequested();
       if (!ownsForegroundPoint()) return PermissionHit.Other;
-      if (hit != PermissionHit.Container || attempt == 3) return hit;
+      if (hit == PermissionHit.Other || hit == PermissionHit.Confirmed) return hit;
+      knownComposer |= hit == PermissionHit.Composer;
+      if (attempt == 3) return knownComposer ? PermissionHit.Composer : PermissionHit.Container;
       waitForRenderer(token);
     }
     return PermissionHit.Other;

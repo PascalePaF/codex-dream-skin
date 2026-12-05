@@ -44,7 +44,7 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
     bool chipChanged = _pills != next || _palette != palette;
     bool reshape = dpiChanged || Region == null || _pills.Speed != next.Speed || _pills.Cache != next.Cache;
     _target = target; _slot = slot; _data = dashboard; _pills = next; _palette = palette;
-    if (BackColor != palette.SpeedFill) BackColor = palette.SpeedFill;
+    if (BackColor != palette.ChipFill) BackColor = palette.ChipFill;
     if (Bounds != next.Bounds) Bounds = next.Bounds;
     if (reshape)
     {
@@ -69,9 +69,9 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
     var g = e.Graphics;
     g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
     g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-    StatusbarDraw.PaintChip(g, _pills.Speed, StatusbarChip.Session, _pills.SpeedText, _pills.Padding, _pills.Icons,
+    StatusbarDraw.PaintChip(g, _pills.Speed, StatusbarChip.Session, _pills.SpeedText, _pills.IconSize,
       _open == StatusbarChip.Session || _hover == StatusbarChip.Session, _type, _palette, null);
-    StatusbarDraw.PaintChip(g, _pills.Cache, StatusbarChip.Context, _pills.CacheText, _pills.Padding, _pills.Icons,
+    StatusbarDraw.PaintChip(g, _pills.Cache, StatusbarChip.Context, _pills.CacheText, _pills.IconSize,
       _open == StatusbarChip.Context || _hover == StatusbarChip.Context, _type, _palette, _data.CachedInputPercent);
   }
 

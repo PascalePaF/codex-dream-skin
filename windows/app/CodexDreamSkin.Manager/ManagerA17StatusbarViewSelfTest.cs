@@ -9,7 +9,7 @@ internal static class ManagerA17StatusbarViewSelfTest
     var data = new StatusbarDashboard("34.8%", "109.5 tok/s", 34.8,
       [new("剩余空间", "333.7k", 65.2)], [new("会话累计 token", "6.5M")], [89.5, 109.5], "当前会话")
       { AverageSpeedValue = "99.5 tok/s", CachedInputPercent = 97.9 };
-    foreach (var dpi in new uint[] { 96, 144, 192 })
+    foreach (var dpi in new uint[] { 96, 120, 144, 192 })
     {
       using var type = new StatusbarType(dpi);
       var slot = new Rectangle(-1130, -25, type.Px(420), type.Px(30));
@@ -17,22 +17,31 @@ internal static class ManagerA17StatusbarViewSelfTest
       Require(full.Available && slot.Contains(full.Bounds) && full.SpeedText == "109.5 tok/s" && full.CacheText == "97.9%" &&
         full.Chip(StatusbarChip.Session) == full.Speed && full.Chip(StatusbarChip.Context) == full.Cache &&
         full.Speed.Right < full.Cache.Left && full.Icons, "Two numeric readings use the correct units, order and detail targets.");
+      Require(full.Speed.Width >= type.Px(75) && full.Speed.Width <= type.Px(86) && full.Speed.Height == type.Px(28) &&
+        full.Speed.Size == full.Cache.Size && full.Speed.Top == full.Cache.Top && full.IconSize >= type.Px(12),
+        "A three-digit rate expands the equal-sized capsules only enough to fit complete readings.");
       Require(StatusbarDraw.ReadoutWidth("1111", type) == StatusbarDraw.ReadoutWidth("8980", type),
         "Digits have identical advance widths on both controls.");
+      var screenshotPair = StatusbarPills.Arrange(slot, type, data with { SpeedValue = "37 tok/s", CachedInputPercent = 99.5 });
+      Require(screenshotPair.Speed.Size == new Size(type.Px(75), type.Px(28)) && screenshotPair.Cache.Size == screenshotPair.Speed.Size,
+        "A short speed and a decimal percentage each use the original compact cache width.");
       var changing = StatusbarPills.Arrange(slot, type, data with { SpeedValue = "1.2 tok/s", CachedInputPercent = 100 });
-      Require(changing.Speed == full.Speed && changing.Cache == full.Cache && changing.Bounds == full.Bounds,
-        "The click targets and their native window do not shift when ordinary reading widths change.");
+      Require(changing.Speed == screenshotPair.Speed && changing.Cache == screenshotPair.Cache && changing.Bounds == screenshotPair.Bounds,
+        "Ordinary compact readings keep both click targets in place.");
       slot.Width = type.Px(165);
       var compact = StatusbarPills.Arrange(slot, type, data);
       Require(compact.Available && slot.Contains(compact.Bounds) && compact.SpeedText == "109.5 tok/s" &&
-        compact.CacheText == "97.9%" && compact.Speed.Right < compact.Cache.Left,
+        compact.CacheText == "97.9%" && compact.Speed.Right < compact.Cache.Left && compact.Speed.Size == compact.Cache.Size &&
+        compact.Speed.Width >= StatusbarDraw.ReadoutWidth(compact.SpeedText, type) +
+          (compact.Icons ? compact.IconSize + type.Px(3) : 0) + 2 * type.Px(2),
         "Compact chips preserve both complete readings.");
       Require(StatusbarPills.Arrange(new(1, 1, type.Px(55), type.Px(28)), type, data).Available == false &&
         StatusbarPills.Arrange(new(1, 1, type.Px(300), type.Px(12)), type, data).Available == false,
         "Never overpaint native controls when the slot is unusable.");
       var recent = StatusbarPills.Arrange(slot, type, data with { SourceLabel = "最近的桌面会话",
         SpeedValue = "— tok/s", AverageSpeedValue = null, CachedInputPercent = null });
-      Require(recent.Available && recent.SpeedText == "— tok/s" && recent.CacheText == "—%",
+      Require(recent.Available && recent.SpeedText == "— tok/s" && recent.CacheText == "—%" &&
+        recent.Speed == screenshotPair.Speed && recent.Cache == screenshotPair.Cache,
         "Missing data has an explicit placeholder in each reading.");
       var area = new Rectangle(-1300, -625, type.Px(520), type.Px(520));
       foreach (var entryY in new[] { area.Y + type.Px(8), area.Bottom - type.Px(45) })

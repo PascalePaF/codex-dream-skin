@@ -66,6 +66,19 @@ internal static class ManagerA17ComposerLocatorSelfTest
     Require(StatusbarComposerLocator.CanRecheckEditingRow(row, null, 700) &&
         !StatusbarComposerLocator.CanRecheckEditingRow(row, null, 1400),
       "A provider outage has a bounded lease even while the editor retains focus.");
+    Require(StatusbarComposerLocator.CanRecheckEditingRow(row, row, 6000, reappearing: true) &&
+        !StatusbarComposerLocator.CanRecheckEditingRow(row, null, 6000, reappearing: true) &&
+        !StatusbarComposerLocator.CanRecheckEditingRow(row, row with { Model = right }, 6000, reappearing: true) &&
+        !StatusbarComposerLocator.CanRecheckEditingRow(row, row, 13000, reappearing: true),
+      "After a real candidate popup leaves, only a newly measured, identical toolbar is eligible for prompt reconfirmation.");
+    Require(StatusbarComposerLocator.CanConfirmMeasuredRow(true, PermissionHit.Container) &&
+        StatusbarComposerLocator.CanConfirmMeasuredRow(false, PermissionHit.Composer) &&
+        !StatusbarComposerLocator.CanConfirmMeasuredRow(false, PermissionHit.Container) &&
+        !StatusbarComposerLocator.CanConfirmMeasuredRow(true, PermissionHit.Other),
+      "Only a previously verified focused row with a matching composer or exact button can survive coarse points; a different control always blocks.");
+    Require(!StatusbarComposerLocator.ConfirmPermissionHit(() => true, () => PermissionHit.Composer,
+        CancellationToken.None, _ => { }),
+      "The composer alone may never bootstrap a new toolbar or a new conversation.");
   }
 
   private static void CheckAlternativeToolbar()

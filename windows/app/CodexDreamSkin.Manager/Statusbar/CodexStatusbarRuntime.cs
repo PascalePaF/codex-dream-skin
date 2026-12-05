@@ -149,7 +149,9 @@ internal sealed class CodexStatusbarRuntime : IDisposable
           previous = frame;
           nextVisibilityCheck = clock.Elapsed + TimeSpan.FromMilliseconds(750);
         }
-        await Task.Delay(focused || slot.HasValue ? 320 : 1000, token).ConfigureAwait(false);
+        bool brieflyHidden = focused && target?.Handle == previousWindow && hiddenSince.HasValue &&
+          clock.Elapsed - hiddenSince.Value < TimeSpan.FromSeconds(2);
+        await Task.Delay(brieflyHidden ? 110 : focused || slot.HasValue ? 320 : 1000, token).ConfigureAwait(false);
       }
     }
     finally
