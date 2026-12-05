@@ -12,12 +12,11 @@ internal sealed class StatusbarCostReader(string path, string thread)
   private readonly Dictionary<string, Plan> _turns = new(StringComparer.Ordinal);
   private readonly Queue<string> _turnOrder = new();
   private readonly HashSet<string> _responses = new(StringComparer.Ordinal);
-  private readonly SortedSet<string> _pricedModels = new(StringComparer.Ordinal);
+  private readonly SortedDictionary<string, StatusbarModelCost> _modelCosts = new(StringComparer.Ordinal);
   private long _offset, _length = -1, _latestTotal;
   private DateTime _created, _written;
   private readonly byte[] _fileSample = new byte[SHA256.HashSizeInBytes];
-  private decimal _observedTokens, _low, _high;
-  private int _priced;
+  private decimal _observedTokens;
   private string? _provider;
   private bool _verified, _skipLine, _waitingForAppend, _partial, _requestLimit, _missingUsage, _missingPrice, _assumedStandard, _recordedTier;
   private StatusbarApiCost _snapshot = StatusbarApiCost.Empty;
@@ -125,7 +124,7 @@ internal sealed class StatusbarCostReader(string path, string thread)
       finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
       bool caughtUp = _offset == length || _waitingForAppend;
       bool uncovered = _partial || (_latestTotal > 0 && _observedTokens != _latestTotal);
-      return _snapshot = new(_responses.Count, _priced, _low, _high, string.Join(" / ", _pricedModels),
+      return _snapshot = new(_responses.Count, _modelCosts.Values.ToArray(),
         _assumedStandard, _recordedTier, caughtUp, uncovered, _missingPrice, _missingUsage) { RequestLimitReached = _requestLimit };
     }
     catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
@@ -166,9 +165,9 @@ internal sealed class StatusbarCostReader(string path, string thread)
   private void Reset()
   {
     _offset = 0; _length = -1; _latestTotal = 0;
-    _turns.Clear(); _turnOrder.Clear(); _responses.Clear(); _pricedModels.Clear();
+    _turns.Clear(); _turnOrder.Clear(); _responses.Clear(); _modelCosts.Clear();
     _verified = _skipLine = _waitingForAppend = _partial = _requestLimit = _missingUsage = _missingPrice = _assumedStandard = _recordedTier = false;
-    _observedTokens = _low = _high = 0; _priced = 0;
+    _observedTokens = 0;
     _provider = null;
     _snapshot = StatusbarApiCost.Empty;
   }
@@ -251,9 +250,10 @@ internal sealed class StatusbarCostReader(string path, string thread)
       DateTimeOffset? when = root.TryGetProperty("timestamp", out var stamp) && stamp.ValueKind == JsonValueKind.String &&
         stamp.TryGetDateTimeOffset(out var time) ? time : null;
       var quote = StatusbarApiPricing.Quote(model, tier, retention, when, input, cached, writes, output);
-      if (quote == null) { _missingPrice = true; return; }
-      _priced++; _low += quote.Value.Low; _high += quote.Value.High;
-      _pricedModels.Add(model!);
+      if (quote == null || model == null) { _missingPrice = true; return; }
+      _modelCosts.TryGetValue(model, out var subtotal);
+      _modelCosts[model] = new(model, subtotal.Requests + 1, subtotal.Low + quote.Value.Low,
+        subtotal.High + quote.Value.High);
       if (tier is null or "auto") _assumedStandard = true; else _recordedTier = true;
     }
     catch (JsonException) { if (kind == Record.Usage) _partial = _missingUsage = true; }

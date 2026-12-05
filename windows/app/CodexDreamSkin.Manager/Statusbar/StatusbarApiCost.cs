@@ -57,36 +57,99 @@ internal static class StatusbarApiPricing
   }
 }
 
-internal sealed record StatusbarApiCost(int Requests, int Priced, decimal Low, decimal High, string Models,
+internal readonly record struct StatusbarModelCost(string Model, int Requests, decimal Low, decimal High)
+{
+  internal StatusbarCostRange Amount => new(Low, High);
+}
+
+internal sealed record StatusbarApiCost(int Requests, IReadOnlyList<StatusbarModelCost> ByModel,
   bool AssumedStandard, bool RecordedTier, bool CaughtUp, bool Incomplete, bool MissingModel, bool MissingUsage)
 {
-  internal static readonly StatusbarApiCost Empty = new(0, 0, 0, 0, "", false, false, true, false, false, false);
+  internal static readonly StatusbarApiCost Empty = new(0, [], false, false, true, false, false, false);
+  internal int Priced => ByModel.Sum(model => model.Requests);
+  internal decimal Low => ByModel.Sum(model => model.Low);
+  internal decimal High => ByModel.Sum(model => model.High);
   internal bool RequestLimitReached { get; init; }
 
   internal void AddRows(List<StatusbarDetailRow> rows, long? sessionTokens = null)
   {
-    string amount = Priced == 0 ? (CaughtUp ? "暂无可计价请求" : "正在读取用量")
-      : Low == High ? Dollar(Low) : Dollar(Low) + "–" + Dollar(High);
-    rows.Add(new("API 参考费用", amount));
+    const string overview = "费用估算";
+    var total = new StatusbarCostRange(Low, High);
+    int totalPlaces = DisplayPlaces(total);
+    var displayedTotal = RoundAmount(total, totalPlaces);
+    var priced = Priced;
+    string amount = priced > 0 ? Dollars(displayedTotal) : CaughtUp ? "暂无可计价请求" : "正在读取用量";
+    rows.Add(new("API 参考费用", amount, Section: overview));
     if (Requests > 0 || !CaughtUp)
     {
-      string coverage = $"{Priced:N0} / {(RequestLimitReached ? ">" : "")}{Requests:N0} 个请求";
+      string coverage = FormattableString.Invariant($"{priced:N0} / {(RequestLimitReached ? ">" : "")}{Requests:N0} 个请求");
       if (!CaughtUp) coverage += " · 读取中";
-      else if (Incomplete || Priced < Requests) coverage += " · 部分";
-      rows.Add(new("已核算 / 已读", coverage));
+      else if (Incomplete || priced < Requests) coverage += " · 部分";
+      rows.Add(new("已核算 / 已读", coverage, Section: overview));
     }
-    if (Priced > 0)
+    if (priced > 0)
     {
-      foreach (var model in Models.Split(" / ", StringSplitOptions.RemoveEmptyEntries)) rows.Add(new("计价模型", model));
-      rows.Add(new("公开文本价", AssumedStandard ? (RecordedTier ? "含标准档折算" : "按标准档折算") : "按记录档位"));
-      if (High != Low) rows.Add(new("金额区间", "按可用费率上下限"));
+      rows.Add(new("公开文本价", AssumedStandard ? (RecordedTier ? "含标准档折算" : "按标准档折算") : "按记录档位", Section: overview));
+      if (total.High != total.Low) rows.Add(new("金额区间", "按可用费率上下限", Section: overview));
     }
-    if (MissingModel) rows.Add(new("部分请求缺少单价", "模型或档位无匹配"));
-    if (MissingUsage) rows.Add(new("部分用量不完整", "缺少可核实的请求明细"));
+    if (MissingModel) rows.Add(new("部分请求缺少单价", "模型或档位无匹配", Section: overview));
+    if (MissingUsage) rows.Add(new("部分用量不完整", "缺少可核实的请求明细", Section: overview));
     if (Requests == 0 && CaughtUp && !MissingUsage)
-      rows.Add(new("计价依据", sessionTokens > 0 ? "记录缺少逐请求明细" : "等待逐请求用量"));
+      rows.Add(new("计价依据", sessionTokens > 0 ? "记录缺少逐请求明细" : "等待逐请求用量", Section: overview));
+
+    int modelPlaces = ModelDisplayPlaces(displayedTotal, totalPlaces);
+    foreach (var model in ByModel)
+    {
+      var displayed = RoundAmount(model.Amount, DisplayPlaces(model.Amount, modelPlaces));
+      rows.Add(new(model.Model, Dollars(displayed), Section: "按模型明细")
+        { RequestCountText = FormattableString.Invariant($"{model.Requests:N0} 次") });
+    }
   }
 
-  private static string Dollar(decimal value) => value is > 0 and < .000001m ? "< US$0.000001"
-    : "US$" + value.ToString(value < .01m ? "0.00####" : "0.00##", CultureInfo.InvariantCulture);
+  // Keep the total at its natural precision. Add digits to the subtotals when independently
+  // displaying each one in cents would make their sum round to a different total.
+  private int ModelDisplayPlaces(StatusbarCostRange displayedTotal, int totalPlaces)
+  {
+    if (ByModel.Count <= 1) return 2;
+    for (int places = 2; places <= 8; places += 2)
+    {
+      decimal low = 0, high = 0;
+      foreach (var model in ByModel)
+      {
+        var displayed = RoundAmount(model.Amount, DisplayPlaces(model.Amount, places));
+        low += displayed.Low;
+        high += displayed.High;
+      }
+      if (RoundAmount(new(low, high), totalPlaces) == displayedTotal) return places;
+    }
+    return 28; // Decimal's full precision always reconciles.
+  }
+
+  private static int DisplayPlaces(StatusbarCostRange amount, int minimum = 2)
+  {
+    decimal smallest = amount.Low > 0 ? amount.Low : amount.High;
+    int places = smallest is > 0 and < .01m || amount.High - amount.Low is > 0 and < .01m
+      ? Math.Max(minimum, 6) : minimum;
+    while (smallest > 0 && places < 28 && decimal.Round(smallest, places, MidpointRounding.ToZero) == 0) places++;
+    return places;
+  }
+
+  private static StatusbarCostRange RoundAmount(StatusbarCostRange value, int places)
+  {
+    if (value.Low == value.High)
+    {
+      decimal amount = decimal.Round(value.Low, places, MidpointRounding.AwayFromZero);
+      return new(amount, amount);
+    }
+    return new(decimal.Round(value.Low, places, MidpointRounding.ToNegativeInfinity),
+      decimal.Round(value.High, places, MidpointRounding.ToPositiveInfinity));
+  }
+
+  private static string Dollars(StatusbarCostRange value)
+  {
+    const string format = "#,##0.00##########################";
+    string low = value.Low.ToString(format, CultureInfo.InvariantCulture);
+    if (value.Low == value.High) return low + " 美元";
+    return low + "–" + value.High.ToString(format, CultureInfo.InvariantCulture) + " 美元";
+  }
 }

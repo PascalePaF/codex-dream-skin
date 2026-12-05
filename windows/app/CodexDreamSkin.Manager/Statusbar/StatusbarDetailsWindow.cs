@@ -41,10 +41,11 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
   private StatusbarType? _type;
   private StatusbarPalette _colors = StatusbarPalette.Dark;
   private StatusbarChip _page;
-  private readonly List<(string? Section, StatusbarDetailRow? Value)> _lines = [];
+  private readonly record struct Cell(string Text, Font Font, Color Ink, int Left, int Right, bool AlignRight = false);
+  private readonly List<Cell[]> _lines = [];
   private double[] _speeds = [];
   private string? _capacity;
-  private int _first, _visibleRows, _wheel, _activePoint = -1;
+  private int _first, _visibleRows, _wheel, _layoutWidth, _activePoint = -1;
   private bool _compact;
   private Rectangle _closeBounds, _previousPage, _nextPage, _plot;
 
@@ -72,14 +73,17 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
           _data.SessionRows.SequenceEqual(data.SessionRows) && _data.SpeedHistory.SequenceEqual(data.SpeedHistory)));
     _data = data; _page = page; _colors = colors; _type = type;
     if (reset) { _first = 0; _wheel = 0; _activePoint = -1; }
-    if (changed)
+    int width = PanelWidth(area, type);
+    if (changed || _layoutWidth != width)
     {
       _speeds = data.SpeedHistory.Where(value => value >= 0 && double.IsFinite(value)).TakeLast(14).ToArray();
       if (_activePoint >= _speeds.Length) _activePoint = -1;
-      LoadLines();
+      _layoutWidth = width;
+      LoadLines(type, Math.Max(width, type.Px(188)));
+      changed = true;
     }
     _compact = false;
-    int preferredHeight = type.Px(HeadHeight + RowHeight * Math.Max(1, _lines.Count) + 12);
+    int preferredHeight = type.Px(HeadHeight + 12) + type.Px(RowHeight) * Math.Max(1, _lines.Count);
     var next = Place(entry, area, type, preferredHeight);
     _compact = next.Height < type.Px(HeadHeight + RowHeight + 32);
     if (next.Width < type.Px(188) || next.Height < type.Px(HeadHeight + RowHeight + 8) ||
@@ -106,36 +110,125 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
     if (changed)
       AccessibleDescription = data.SourceLabel + "，" + string.Join("，",
         (ContextPage ? data.ContextRows : data.SessionRows).Select(row =>
-          (row.Section is null ? "" : row.Section + "，") + row.Label + " " + row.Value +
+          (row.Section is null ? "" : row.Section + "，") + row.Label + " " +
+          (row.RequestCountText is null ? "" : row.RequestCountText + "，") + row.Value +
           (row.Percent.HasValue ? " " + StatusbarDashboard.FormatPercent(row.Percent) : "")));
     if (!Visible) Show(owner);
     if (changed) Invalidate();
     return true;
   }
 
-  private void LoadLines()
+  private static int PanelWidth(Rectangle area, StatusbarType type) =>
+    Math.Clamp(area.Width - 2 * type.Px(5), 0, type.Px(350));
+
+  private void LoadLines(StatusbarType t, int width)
   {
     _lines.Clear();
     _capacity = null;
+    var rows = ContextPage ? _data!.ContextRows : _data!.SessionRows;
+    int left = t.Px(15), right = width - left, gap = t.Px(8);
+    var models = rows.Where(r => r.RequestCountText != null).ToArray();
+    int countWidth = StatusbarDraw.TextWidth("请求数", t.Small) + t.Px(3);
+    int moneyWidth = StatusbarDraw.TextWidth("小计", t.Small) + t.Px(3);
+    int modelWidth = StatusbarDraw.TextWidth("按模型明细", t.Strong) + t.Px(3);
+    foreach (var model in models)
+    {
+      modelWidth = Math.Max(modelWidth, StatusbarDraw.TextWidth(model.Label, t.Normal) + t.Px(3));
+      countWidth = Math.Max(countWidth, StatusbarDraw.TextWidth(model.RequestCountText!, t.Small) + t.Px(3));
+      moneyWidth = Math.Max(moneyWidth, StatusbarDraw.TextWidth(model.Value, t.Strong) + t.Px(3));
+    }
+    bool columns = models.Length > 0 && modelWidth + countWidth + moneyWidth + 2 * gap <= right - left;
+    int moneyLeft = right - moneyWidth, countRight = moneyLeft - gap, countLeft = countRight - countWidth;
     string? section = null;
-    foreach (var row in ContextPage ? _data!.ContextRows : _data!.SessionRows)
+    foreach (var row in rows)
     {
       if (ContextPage && row.Label == WindowUsage) { _capacity = row.Value; continue; }
-      if (row.Section is { Length: > 0 } group && group != section) _lines.Add((group, null));
+      bool total = row.Section == "费用估算" && row.Label == "API 参考费用";
+      if (row.Section is { Length: > 0 } group && group != section && !total)
+      {
+        if (columns && row.RequestCountText != null)
+          _lines.Add([new(group, t.Strong, _colors.Green, left, countLeft - gap),
+            new("请求数", t.Small, _colors.Muted, countLeft, countRight, true),
+            new("小计", t.Small, _colors.Muted, moneyLeft, right, true)]);
+        else _lines.Add([new(group, t.Strong, _colors.Green, left, right)]);
+      }
       section = row.Section;
-      _lines.Add((null, row));
+      if (row.RequestCountText is { } requests)
+      {
+        if (columns)
+          _lines.Add([new(row.Label, t.Normal, _colors.Key, left, countLeft - gap),
+            new(requests, t.Small, _colors.Muted, countLeft, countRight, true),
+            new(row.Value, t.Strong, _colors.Key, moneyLeft, right, true)]);
+        else
+        {
+          AddPair(new(row.Label, t.Normal, _colors.Key, left, right),
+            new(requests, t.Small, _colors.Muted, left, right, true), t);
+          AddWrapped(new(row.Value, t.Strong, _colors.Key, left, right, true));
+        }
+      }
+      else if (total || section == "费用估算")
+      {
+        AddPair(new(row.Label, total ? t.Strong : t.Normal, total ? _colors.Key : _colors.Muted, left, right),
+          new(row.Value, total ? t.Strong : t.Normal, total ? _colors.Green : _colors.Key, left, right, true), t);
+      }
+      else
+      {
+        bool percent = row.Percent is { } pct && double.IsFinite(pct) && !row.Value.Contains('%');
+        int valueRight = percent ? right - t.Px(45) - t.Px(7) : right;
+        int valueWidth = Math.Min(StatusbarDraw.TextWidth(row.Value, t.Normal) + t.Px(3), (valueRight - left) * 60 / 100);
+        var label = new Cell(row.Label, t.Normal, _colors.Muted, left, valueRight - valueWidth - t.Px(6));
+        var value = new Cell(row.Value, t.Normal, _colors.Key, valueRight - valueWidth, valueRight, true);
+        _lines.Add(percent ? [label, value, new(StatusbarDashboard.FormatPercent(row.Percent),
+          t.Strong, _colors.Key, right - t.Px(45), right, true)] : [label, value]);
+      }
     }
+  }
+
+  private void AddPair(Cell label, Cell value, StatusbarType type)
+  {
+    int valueWidth = StatusbarDraw.TextWidth(value.Text, value.Font) + type.Px(3);
+    int split = value.Right - valueWidth;
+    if (StatusbarDraw.TextWidth(label.Text, label.Font) + type.Px(3) <= split - label.Left - type.Px(8))
+      _lines.Add([label with { Right = split - type.Px(8) }, value with { Left = split }]);
+    else
+    {
+      AddWrapped(label);
+      AddWrapped(value);
+    }
+  }
+
+  // Each physical line participates in paging. Long model names and monetary ranges remain
+  // readable even when the owner or monitor limits the flyout to its narrowest width.
+  private void AddWrapped(Cell cell)
+  {
+    int available = cell.Right - cell.Left;
+    string text = cell.Text;
+    while (StatusbarDraw.TextWidth(text, cell.Font) > available)
+    {
+      int low = 1, high = text.Length;
+      while (low < high)
+      {
+        int mid = low + (high - low + 1) / 2;
+        if (StatusbarDraw.TextWidth(text[..mid], cell.Font) <= available) low = mid;
+        else high = mid - 1;
+      }
+      int boundary = text.LastIndexOfAny([' ', '–', '·', '-'], low - 1, low);
+      int count = boundary > 0 ? boundary + 1 : low;
+      _lines.Add([cell with { Text = text[..count].TrimEnd() }]);
+      text = text[count..].TrimStart();
+    }
+    if (text.Length > 0) _lines.Add([cell with { Text = text }]);
   }
 
   internal static Rectangle Place(Rectangle entry, Rectangle area, StatusbarType type, int height)
   {
+    int w = PanelWidth(area, type);
     area.Inflate(-type.Px(5), -type.Px(5));
     int gap = type.Px(5);
     int above = Math.Max(0, entry.Top - gap - area.Top);
     int below = Math.Max(0, area.Bottom - entry.Bottom - gap);
     bool useAbove = height <= above || above >= below;
     int h = Math.Min(height, useAbove ? above : below);
-    int w = Math.Min(Math.Max(0, area.Width), type.Px(350));
     int x = Math.Clamp(entry.Left, area.Left, Math.Max(area.Left, area.Right - w));
     return new Rectangle(x, useAbove ? entry.Top - gap - h : entry.Bottom + gap, w, h);
   }
@@ -202,25 +295,8 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
     if (_lines.Count == 0)
       DrawText(g, "等待会话数据", t.Normal, new(margin, y, right - margin, h), _colors.Muted);
     for (int i = _first; i < Math.Min(_lines.Count, _first + _visibleRows); i++, y += h)
-    {
-      var line = _lines[i];
-      if (line.Section is { } title)
-      {
-        DrawText(g, title, t.Strong, new(margin, y, right - margin, h), _colors.Green);
-        continue;
-      }
-      var row = line.Value!;
-      int rowEnd = right;
-      if (row.Percent is { } pct && double.IsFinite(pct) && !row.Value.Contains('%'))
-      {
-        int col = t.Px(45);
-        DrawText(g, StatusbarDashboard.FormatPercent(pct), t.Strong, Rectangle.FromLTRB(rowEnd - col, y, rowEnd, y + h), _colors.Key, true);
-        rowEnd -= col + t.Px(7);
-      }
-      int valueWidth = Math.Min(StatusbarDraw.TextWidth(row.Value, t.Normal) + t.Px(3), (rowEnd - margin) * 60 / 100);
-      DrawText(g, row.Label, t.Normal, Rectangle.FromLTRB(margin, y, rowEnd - valueWidth - t.Px(6), y + h), _colors.Muted);
-      DrawText(g, row.Value, t.Normal, Rectangle.FromLTRB(rowEnd - valueWidth, y, rowEnd, y + h), _colors.Key, true);
-    }
+      foreach (var cell in _lines[i])
+        DrawText(g, cell.Text, cell.Font, Rectangle.FromLTRB(cell.Left, y, cell.Right, y + h), cell.Ink, cell.AlignRight);
     if (!_nextPage.IsEmpty)
     {
       DrawText(g, $"{_first + 1}–{Math.Min(_lines.Count, _first + _visibleRows)} / {_lines.Count}", t.Small,

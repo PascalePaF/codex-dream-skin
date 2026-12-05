@@ -93,6 +93,7 @@ internal static class ManagerA17MetricsSelfTest
     CheckChildContextAndHistory();
     CheckRequestCache();
     CheckApiPricingAndRollout();
+    CheckModelCostDisplay();
   }
 
   private static void CheckRequestCache()
@@ -165,9 +166,9 @@ internal static class ManagerA17MetricsSelfTest
     string Header(string provider = "openai", string id = "main") => Row("session_meta",
       new { id, originator = "Codex Desktop", source = "desktop", model_provider = provider });
     string Turn(string turn, string model) => Row("turn_context", new { turn_id = turn, model });
-    string Request(string id, string turn, long total, string thread = "main") => Row("token_usage_record", new
+    string Request(string id, string turn, long total, string thread = "main", string? responseModel = null) => Row("token_usage_record", new
     {
-      response_id = id, thread_id = thread, turn_id = turn,
+      response_id = id, thread_id = thread, turn_id = turn, model = responseModel,
       usage = new { input_tokens = 1000, cached_input_tokens = 200, cache_write_input_tokens = 100,
         output_tokens = 50, reasoning_output_tokens = 35, total_tokens = 1050 },
       thread_token_usage = new { total_tokens = total }
@@ -178,11 +179,12 @@ internal static class ManagerA17MetricsSelfTest
       var first = Request("r1", "t1", 1050);
       File.WriteAllText(file, Header() + Turn("t1", sol) + first + Row("event_msg", new { type = "token_count", info = new
         { total_token_usage = new { total_tokens = 1050 }, last_token_usage = new { total_tokens = 1050 } } }) + first +
-        Turn("t2", astra) + Request("r2", "t2", 2100) + Request("foreign", "t1", 8500, "other"));
+        Turn("t2", sol) + Request("r2", "t2", 2100, responseModel: astra) + Request("foreign", "t1", 8500, "other"));
       var mixed = reader.Poll();
       Require(mixed is { Requests: 2, Priced: 2, Low: .01085m, High: .0121m, AssumedStandard:true,
-        CaughtUp: true, Incomplete:false } && mixed.Models.Contains(astra) && mixed.Models.Contains(sol) &&
-        reader.Poll() == mixed, "Mixed actual models, duplicates, alternate cumulative carriers, foreign IDs and reasoning subset");
+        CaughtUp: true, Incomplete:false } && mixed.ByModel.SequenceEqual([
+          new(astra, 1, .00868m, .00968m), new(sol, 1, .00217m, .00242m)]) && reader.Poll() == mixed,
+        "Each deduplicated request contributes to the response model, falling back to its own turn model");
       var tail = Request("r3", "missing-turn", 3150);
       File.AppendAllText(file, tail[..^2]);
       Require(reader.Poll().Requests == 2, "Incomplete appended JSON cannot create a charged request");
@@ -190,15 +192,22 @@ internal static class ManagerA17MetricsSelfTest
       var partial = reader.Poll();
       var dashboard = StatusbarDashboard.From(new(new(Total:3150) { ApiCost = partial }, "当前会话"), new());
       Require(partial is { Requests: 3, Priced:2, MissingModel: true } && partial.Low == mixed.Low &&
-        dashboard.SessionRows.Any(r => r.Label == "API 参考费用" && r.Value.Contains("US$")) &&
+        dashboard.SessionRows.Any(r => r is { Label: "API 参考费用", Value:"0.01085–0.0121 美元", Section:"费用估算" }) &&
         dashboard.SessionRows.Any(r => r.Label == "已核算 / 已读" && r.Value.Contains("2 / 3")) &&
-        !StatusbarDashboard.From(new(new(){ ApiCost = partial }, "等待当前会话记录"), new()).SessionRows.Any(r => r.Value.Contains("US$")),
+        dashboard.SessionRows.Count(r => r.Section == "按模型明细") == 2 &&
+        !StatusbarDashboard.From(new(new(){ ApiCost = partial }, "等待当前会话记录"), new()).SessionRows.Any(r => r.Value.Contains("美元")),
         "Unknown models stay unpriced, partial coverage remains visible and costs cannot cross an unconfirmed chat");
+      File.AppendAllText(file, Request("r4", "t1", 4200) + Request("r4", "t1", 4200, responseModel: astra));
+      var later = reader.Poll();
+      Require(later is { Requests:4, Priced:3, Low:.01302m, High:.01452m } &&
+        later.ByModel.SequenceEqual([new(astra, 1, .00868m, .00968m), new(sol, 2, .00434m, .00484m)]) &&
+        mixed.Priced == 2, "Duplicate IDs cannot enter two model subtotals; earlier published snapshots are immutable");
       File.WriteAllText(file, Header() + Turn("t1", "unlisted-model") + first);
       var replacement = reader.Poll();
       var missing = new List<StatusbarDetailRow>(); replacement.AddRows(missing);
-      Require(replacement is { Requests:1, Priced:0, MissingModel:true } &&
-        missing.All(r => !r.Value.Contains("US$")), "Replaced file has no old charges and an unpriced model is never zero dollars");
+      Require(replacement is { Requests:1, Priced:0, MissingModel:true, ByModel.Count:0 } &&
+        missing.All(r => !r.Value.Contains("美元") && r.Section != "按模型明细"),
+        "A replaced file clears every subtotal and an unpriced model is never zero dollars");
       File.WriteAllText(file, Header("different-provider") + Turn("t1", sol) + first);
       Require(new StatusbarCostReader(file, "main").Poll() is { Priced:0, MissingModel:true },
         "A matching model alias at a different provider does not acquire an OpenAI charge");
@@ -235,6 +244,30 @@ internal static class ManagerA17MetricsSelfTest
       finally { paced.Pause(); }
     }
     finally { root.Delete(true); }
+  }
+
+  private static void CheckModelCostDisplay()
+  {
+    static List<StatusbarDetailRow> Rows(params StatusbarModelCost[] models)
+    {
+      var result = new List<StatusbarDetailRow>();
+      new StatusbarApiCost(models.Sum(m => m.Requests), models, true, false, true, false, false, false).AddRows(result);
+      return result;
+    }
+    var amounts = Rows(new("model-a", 1203, 212.376676m, 212.376676m), new("model-b", 12, 104.7456816m, 104.7456816m));
+    Require(amounts.Single(r => r.Label == "API 参考费用") is { Value:"317.12 美元", Section:"费用估算" } &&
+      amounts.Single(r => r.Label == "model-a") is { Value:"212.3767 美元", RequestCountText:"1,203 次", Section:"按模型明细" } &&
+      amounts.Single(r => r.Label == "model-b") is { Value:"104.7457 美元", RequestCountText:"12 次" },
+      "A one-cent sum-of-rounded-subtotals discrepancy increases row precision without altering any charge");
+    var ordinary = Rows(new("model-a", 2, 1000.1234m, 1000.1234m), new("model-b", 3, 72.3401m, 72.3401m));
+    Require(ordinary.Single(r => r.Label == "API 参考费用").Value == "1,072.46 美元" &&
+      ordinary.Single(r => r.Label == "model-a").Value == "1,000.12 美元" &&
+      ordinary.Single(r => r.Label == "model-b").Value == "72.34 美元", "Ordinary totals and model rows use cents and digit grouping");
+    Require(Rows(new StatusbarModelCost("model-a", 1, 0, 0)).First().Value == "0.00 美元" &&
+      Rows(new StatusbarModelCost("model-a", 1, .000000025m, .000000025m)).First().Value == "0.00000003 美元" &&
+      Rows(new StatusbarModelCost("model-a", 1, .000000025m, .00000003m)).First().Value == "0.00000002–0.00000003 美元" &&
+      Rows(new StatusbarModelCost("model-a", 1, 1.000001m, 1.000002m)).First().Value == "1.000001–1.000002 美元",
+      "Free requests, sub-cent charges and uncertain bounds remain distinguishable in dollars");
   }
 
   private static void CheckChildContextAndHistory()
