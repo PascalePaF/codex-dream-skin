@@ -7,12 +7,18 @@ internal readonly record struct TextSpeedSample(long Tokens, long DurationMs)
   public double PerSecond => Tokens * 1000d / DurationMs;
 }
 
+internal readonly record struct StatusbarRequestCache(long Input, long Cached)
+{
+  public double Percent => 100d * Cached / Input;
+}
+
 internal sealed record StatusbarSessionSnapshot(long Turns, long Steps, long Tools, bool Partial,
   long? RequestInput, long? RequestCached,
   IReadOnlyList<TextSpeedSample> Samples, IReadOnlyList<TextSpeedSample> ModelTurns, long? ToolMs)
 {
   internal long? RequestOutput { get; init; }
   internal long? RequestReasoning { get; init; }
+  internal StatusbarRequestCache? LastMeasuredCache { get; init; }
 }
 
 /// <summary>Numeric observations from this reader only. No message or tool contents are retained.</summary>
@@ -30,6 +36,7 @@ internal sealed class StatusbarSessionHistory
   private bool _started, _hasUntimedTools, _partial;
   private long _turns, _steps, _tools;
   private long? _requestInput, _requestCached, _requestOutput, _requestReasoning;
+  private StatusbarRequestCache? _lastMeasuredCache;
   private StatusbarSessionSnapshot? _snapshot;
 
   public void MarkPartial()
@@ -64,7 +71,11 @@ internal sealed class StatusbarSessionHistory
     var output = Number(usage, "output_tokens");
     var reasoning = Number(usage, "reasoning_output_tokens");
     if (reasoning > output || !output.HasValue) reasoning = null;
+    // Empty notifications may precede actual usage during generation. A measured zero-hit
+    // request still has a positive input count, so zero cached tokens remains a real update.
+    if (input is not > 0 && output is not > 0) return;
     if (input == _requestInput && cached == _requestCached && output == _requestOutput && reasoning == _requestReasoning) return;
+    if (input is > 0 && cached.HasValue) _lastMeasuredCache = new(input.Value, cached.Value);
     _requestInput = input;
     _requestCached = cached;
     _requestOutput = output;
@@ -124,12 +135,13 @@ internal sealed class StatusbarSessionHistory
     return history.ToArray();
   }
 
-  internal void RetainEarlierSpeeds(StatusbarSessionSnapshot earlier)
+  internal void RetainEarlierMeasurements(StatusbarSessionSnapshot earlier)
   {
     foreach (var speed in earlier.Samples) _speeds.Enqueue(speed);
     foreach (var speed in earlier.ModelTurns) _modelTurns.Enqueue(speed);
     _history = earlier.Samples;
     _modelHistory = earlier.ModelTurns;
+    _lastMeasuredCache = earlier.LastMeasuredCache;
     _snapshot = null;
   }
 
@@ -152,7 +164,7 @@ internal sealed class StatusbarSessionHistory
   public StatusbarSessionSnapshot Snapshot() => _snapshot ??= new(_turns, _steps, _tools, _partial,
     _requestInput, _requestCached, _history, _modelHistory,
     _started && !_hasUntimedTools && _toolIntervals.Count > 0 ? _toolIntervals.Sum(i => i.End - i.Start) : null)
-    { RequestOutput = _requestOutput, RequestReasoning = _requestReasoning };
+    { RequestOutput = _requestOutput, RequestReasoning = _requestReasoning, LastMeasuredCache = _lastMeasuredCache };
 
   private static long? Number(JsonElement item, string name) =>
     item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number &&

@@ -67,7 +67,8 @@ internal sealed class CodexStatusbarRuntime : IDisposable
         var target = foreground.Current();
         bool external = StandaloneRunning();
         if (external || target == null) locator.Reset();
-        var slot = !external && target is { } active ? locator.Find(active) : null;
+        string? title = null;
+        var slot = !external && target is { } active ? locator.Find(active, out title) : null;
         bool focused = target.HasValue && NativeWallpaperWindows.GetForegroundWindow() == target.Value.Handle;
         StatusbarSample? completed = null;
         if (pendingRead is { IsCompleted: true })
@@ -80,9 +81,13 @@ internal sealed class CodexStatusbarRuntime : IDisposable
         {
           status = external ? "独立版 CodexStatusbar 正在运行" :
             target == null || !focused ? "等待可见的 Codex 输入框" : "等待对话输入框工具栏的空位";
-          if (hiddenSince == null)
+          hiddenSince ??= clock.Elapsed;
+          // Hide immediately on a blocked toolbar, but keep its sampled numbers private
+          // through a brief redraw. They are reused only after the exact owner and title
+          // are both verified again; a changed or missing title resets them below.
+          if (previousWindow != IntPtr.Zero && (external || target?.Handle != previousWindow ||
+              clock.Elapsed - hiddenSince >= TimeSpan.FromSeconds(2)))
           {
-            hiddenSince = clock.Elapsed;
             previousWindow = IntPtr.Zero;
             previousTitle = null;
             nextRead = TimeSpan.Zero;
@@ -98,7 +103,6 @@ internal sealed class CodexStatusbarRuntime : IDisposable
         else
         {
           hiddenSince = null;
-          var title = locator.VisibleConversationTitle;
           if (previousTitle != title || previousWindow != target.Value.Handle)
           {
             previousTitle = title;
@@ -177,7 +181,7 @@ internal sealed class CodexStatusbarRuntime : IDisposable
       _shownRoute = frame.Route;
       var dashboard = StatusbarDashboard.From(frame.Sample, _options);
       _overlay.Present(target, slot, dashboard);
-      summary = "输出速度  " + dashboard.SpeedValue + "      会话统计 · 均速  " + (dashboard.AverageSpeedValue ?? "—");
+      summary = "输出速度 " + dashboard.SpeedValue + " · 上下文缓存命中率 " + dashboard.CachedInputValue;
     }
     else if (_overlay?.Visible == true) _overlay.Hide();
     _changed(frame.Status, summary);

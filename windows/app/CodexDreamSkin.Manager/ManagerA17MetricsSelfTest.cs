@@ -23,7 +23,7 @@ internal static class ManagerA17MetricsSelfTest
     void Item(string turn, string id, string type, long start, long end, long? tokens = null) =>
       Event(state, new { type = "item_completed", turn_id = turn, started_at_ms = start, completed_at_ms = end,
         content_token_count = tokens, item = new { id, type } });
-    Require(Dashboard().ContextValue == "—" && Dashboard().SpeedValue == "— tok/s" &&
+    Require(Dashboard().ContextValue == "—" && Dashboard().SpeedValue == "— tok/s" && Dashboard().CachedInputValue == "—%" &&
       Dashboard().AverageSpeedValue == null && Dashboard().SpeedHistory.Count == 0, "Empty session");
     Start("one");
     var last = new { input_tokens = 300, cached_input_tokens = 120, output_tokens = 100, reasoning_output_tokens = 20, total_tokens = 400 };
@@ -39,7 +39,7 @@ internal static class ManagerA17MetricsSelfTest
     Require(first.ContextValue == "40%" && first.ContextRows.Any(row => row is { Label: "剩余空间", Value: "600" }) &&
       first.ContextRows.Any(row => row is { Label: "复用输入", Percent: 40 }) &&
       first.ContextRows.Any(row => row is { Label: "新输入", Percent: 60, Section: "占最近请求输入" }) &&
-      first.CachedInputPercent == 40 && first.ContextRows.Any(row => row is { Label: "最近请求输出", Value: "100" }) &&
+      first.CachedInputPercent == 40 && first.CachedInputValue == "40%" && first.ContextRows.Any(row => row is { Label: "最近请求输出", Value: "100" }) &&
       first.ContextRows.Any(row => row is { Label: "其中推理输出", Value: "20", Percent: 20 }),
       "Latest request, cache and reasoning have distinct denominators");
     Require(first.SpeedValue == "40 tok/s" && first.AverageSpeedValue == "66.7 tok/s" && first.SpeedHistory.SequenceEqual([120d, 40d]) &&
@@ -48,12 +48,12 @@ internal static class ManagerA17MetricsSelfTest
       first.SessionRows.Any(row => row is { Label: "会话输入缓存命中", Percent: 90 }) &&
       first.SessionRows.Any(row => row is { Label: "会话轮次 / 完成步骤", Value: "1 / 4" }), "Weighted recent text sampling, deduplication and overlapping tool clocks");
     var recent = Dashboard("最近的桌面会话");
-    Require(recent.SpeedValue == "— tok/s" && recent.ContextValue == "—" && recent.ContextPercent == null &&
+    Require(recent.SpeedValue == "— tok/s" && recent.CachedInputValue == "—%" && recent.ContextValue == "—" && recent.ContextPercent == null &&
       recent.SourceLabel.Contains("最近") && recent.AverageSpeedValue == null && !recent.SpeedHistory.Any() &&
       !recent.SessionRows.Any(row => row.Value == "40 tok/s"), "Unconfirmed selection cannot populate pills, charts or details");
     Start("two");
     var waiting = Dashboard();
-    Require(waiting.SpeedValue == "40 tok/s" && waiting.AverageSpeedValue == "66.7 tok/s" && waiting.SpeedHistory.Count == 2 &&
+    Require(waiting.SpeedValue == "40 tok/s" && waiting.CachedInputValue == "40%" && waiting.AverageSpeedValue == "66.7 tok/s" && waiting.SpeedHistory.Count == 2 &&
       !waiting.SessionRows.Any(row => row.Label is "本轮总用时" or "本轮工具用时"), "Same session retains a measured text rate between turns without carrying its clocks forward");
     for (int i = 1; i <= 20; i++) Item("two", i.ToString(), "AgentMessage", i * 1000, (i + 1) * 1000, i);
     Item("two", "bad", "AgentMessage", 50000, 50100, 99999999);
@@ -75,7 +75,9 @@ internal static class ManagerA17MetricsSelfTest
     Start("next-older");
     Require(Dashboard().SpeedValue == "50 tok/s" && Dashboard().AverageSpeedValue == "50 tok/s", "Older clients retain their own measured turn sample");
     Event(state, new { type = "token_count", info = new { last_token_usage = new { input_tokens = 500, total_tokens = 550 } } });
-    Require(!Dashboard().ContextRows.Any(row => row.Label is "新输入" or "复用输入"), "Missing cache split must remain unknown");
+    Require(!Dashboard().ContextRows.Any(row => row.Section == "占最近请求输入") &&
+      Dashboard().ContextRows.Any(row => row is { Label: "复用输入", Value: "120", Section: "最近有缓存记录的请求 · 300 输入" }),
+      "An incomplete newer request does not acquire an invented cache split; the last measured sample stays labelled");
     var children = StateDatabase.SummarizeChildren([new("a", null, 100), new("b", null, -1), new("c", null, 200)]);
     var family = StatusbarDashboard.From(new(new(Total: 2000) { Children = children }, "当前会话"), new());
     Require(family.SessionRows.Any(row => row is { Label: "直属子智能体", Value: "3" }) &&
@@ -87,6 +89,36 @@ internal static class ManagerA17MetricsSelfTest
       "Bounded child lookup and saturating count validation");
     CheckVisibleSession();
     CheckChildContextAndHistory();
+    CheckRequestCache();
+  }
+
+  private static void CheckRequestCache()
+  {
+    var state = new RolloutStreamState();
+    const string current = "当前会话";
+    StatusbarDashboard Current() => StatusbarDashboard.From(new(CodexStatusbarReading.From(state, null), current), new());
+    void Request(object usage) => Event(state, new { type = "token_count", info = new { last_token_usage = usage } });
+    var all = new { total_tokens = 10000, input_tokens = 10000, cached_input_tokens = 9890, output_tokens = 0 };
+    Event(state, new { type = "token_count", info = new { total_token_usage = all } });
+    Require(Current().CachedInputValue == "—%", "Aggregate cache rate alone cannot populate current-request cache");
+    Request(new { input_tokens = 200, cached_input_tokens = 199 });
+    Require(Current() is { CachedInputValue: "99.5%", CachedInputPercent: 99.5 } &&
+      Current().SessionRows.Any(r => r is { Label: "会话输入缓存命中", Percent: 98.9 }) &&
+      Current().ContextRows.Any(r => r.Label == "复用输入" && StatusbarDashboard.FormatPercent(r.Percent) == Current().CachedInputValue),
+      "Request rate and detail agree; session-wide hit rate uses a different denominator");
+    Event(state, new { type = "task_started", turn_id = "next" });
+    Event(state, new { type = "token_count" });
+    Request(new { input_tokens = 0, cached_input_tokens = 0, output_tokens = 0 });
+    Request(new { input_tokens = 10, output_tokens = 25 });
+    Require(Current().CachedInputValue == "99.5%" && Current().ContextRows.Any(r => r is
+      { Label: "复用输入", Value: "199", Percent: 99.5, Section: "最近有缓存记录的请求 · 200 输入" }),
+      "Pending, empty and partially metered requests retain an intact previous cache sample with its own denominator");
+    Request(new { input_tokens = 25, cached_input_tokens = 30 });
+    Require(Current().CachedInputValue == "99.5%", "An invalid numerator cannot replace the last measurement");
+    Request(new { input_tokens = 25, cached_input_tokens = 0 });
+    Require(Current().CachedInputValue == "0%", "A positive input with zero cached tokens is a real zero-hit sample");
+    Request(new { input_tokens = 25, cached_input_tokens = 25 });
+    Require(Current().CachedInputValue == "100%", "A fully reused prompt shows 100% without padding");
   }
 
   private static void CheckChildContextAndHistory()
@@ -169,6 +201,8 @@ internal static class ManagerA17MetricsSelfTest
       File.AppendAllText(files[0], JsonSerializer.Serialize(new { type = "event_msg", payload = new {
         type = "item_completed", turn_id = "one", started_at_ms = 1000, completed_at_ms = 3000,
         content_token_count = 60, item = new { type = "AgentMessage", id = "text" } } }) + "\n");
+      File.AppendAllText(files[0], JsonSerializer.Serialize(new { type = "event_msg", payload = new {
+        type = "token_count", info = new { last_token_usage = new { input_tokens = 200, cached_input_tokens = 199 } } } }) + "\n");
       var ipc = new CodexIpcActiveThreadMonitor();
       using var source = new CodexStatusbarSource(root.FullName, ipc);
       void Follow(string id, string window) => ipc.ProcessFrame(JsonSerializer.SerializeToUtf8Bytes(new {
@@ -178,10 +212,15 @@ internal static class ManagerA17MetricsSelfTest
       Require(source.ReadForHeader(null) is { Source: "等待当前会话记录", Reading.Total: null },
         "Untitled composer cannot reuse an old single-window route");
       Require(source.ReadForHeader("Known") is { Source: "当前会话", Reading.Total: 100 }, "Visible unique title overrides stale IPC");
-      Require(StatusbarDashboard.From(source.ReadForHeader("Known"), new()) is { SpeedValue: "30 tok/s",
+      Require(StatusbarDashboard.From(source.ReadForHeader("Known"), new()) is { SpeedValue: "30 tok/s", CachedInputValue: "99.5%",
         AverageSpeedValue: "30 tok/s", SpeedHistory.Count: 1 }, "Chosen conversation has its own verified speed");
+      Require(StatusbarDashboard.From(source.ReadForHeader(null), new()) is { SpeedValue: "— tok/s", CachedInputValue: "—%" },
+        "A temporarily unidentified page hides both readings");
+      File.AppendAllText(files[0], new string(' ', 4 * 1024 * 1024 + 1) + "\n");
+      Require(StatusbarDashboard.From(source.ReadForHeader("Known"), new()) is { SpeedValue: "30 tok/s", CachedInputValue: "99.5%" },
+        "Recovering the same conversation keeps its last real measurements even after a large intervening append");
       Require(source.ReadForHeader("Same") is { Source: "当前会话", Reading.Total: 300 }, "IPC disambiguates only a matching title");
-      Require(StatusbarDashboard.From(source.ReadForHeader("Same"), new()) is { SpeedValue: "— tok/s",
+      Require(StatusbarDashboard.From(source.ReadForHeader("Same"), new()) is { SpeedValue: "— tok/s", CachedInputValue: "—%",
         AverageSpeedValue: null, SpeedHistory.Count: 0 }, "Switching to a verified empty thread clears the previous speed, average and trend");
       Require(source.ReadForHeader("Other") is { Source: "等待当前会话记录", Reading.Total: null }, "Unknown visible title clears stale data");
       Follow(ids[0], "one");

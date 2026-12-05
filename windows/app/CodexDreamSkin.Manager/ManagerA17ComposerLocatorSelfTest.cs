@@ -41,6 +41,31 @@ internal static class ManagerA17ComposerLocatorSelfTest
     CheckRememberedOwner();
     CheckPassThroughSurface();
     CheckAlternativeToolbar();
+    CheckTypingContinuity();
+  }
+
+  private static void CheckTypingContinuity()
+  {
+    var left = new Rectangle(200, 500, 65, 28);
+    var right = new Rectangle(725, 500, 96, 28);
+    var row = new StatusbarComposerLocator.Layout(new Rectangle(271, 500, 440, 28), left, PermissionRight: right);
+    var editor = new Rectangle(180, 455, 720, 38);
+    Require(StatusbarComposerLocator.CanRecheckEditingRow(row, row, 700) &&
+        StatusbarComposerLocator.MatchesFocusedRow(row, true, editor, left, right) &&
+        StatusbarComposerLocator.MatchesFocusedRow(row, true, Rectangle.FromLTRB(180, 360, 875, 493), left, right),
+      "A taller focused editor can preserve its unchanged measured toolbar.");
+    Require(!StatusbarComposerLocator.MatchesFocusedRow(row, false, editor, left, right) &&
+        !StatusbarComposerLocator.MatchesFocusedRow(row, true, editor with { Height = 90 }, left, right) &&
+        !StatusbarComposerLocator.MatchesFocusedRow(row, true, editor, left, right with { X = right.X - 24 }),
+      "Losing edit focus, an editor into the toolbar, or a relocated model stops reuse.");
+    Require(!StatusbarComposerLocator.CanRecheckEditingRow(row, row with { Slot = row.Slot with { Width = 220 } }, 150) &&
+        !StatusbarComposerLocator.CanRecheckEditingRow(row, row with { Model = right }, 150) &&
+        !StatusbarComposerLocator.CanRecheckEditingRow(row, row with { Anchor = left with { X = 215 } }, 150) &&
+        !StatusbarComposerLocator.CanRecheckEditingRow(row, row, 3100),
+      "Changed bounds, another toolbar kind, or expired evidence require a new measurement.");
+    Require(StatusbarComposerLocator.CanRecheckEditingRow(row, null, 700) &&
+        !StatusbarComposerLocator.CanRecheckEditingRow(row, null, 1400),
+      "A provider outage has a bounded lease even while the editor retains focus.");
   }
 
   private static void CheckAlternativeToolbar()

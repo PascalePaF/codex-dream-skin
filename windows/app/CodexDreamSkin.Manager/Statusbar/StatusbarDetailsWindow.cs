@@ -37,7 +37,6 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
   private const int RowHeight = 25;
   private const string WindowUsage = "最近请求 / 窗口容量";
   private readonly Action _close;
-  private readonly Action<StatusbarChip> _selectPage;
   private StatusbarDashboard? _data;
   private StatusbarType? _type;
   private StatusbarPalette _colors = StatusbarPalette.Dark;
@@ -47,16 +46,16 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
   private string? _capacity;
   private int _first, _visibleRows, _wheel, _activePoint = -1;
   private bool _compact;
-  private Rectangle _closeBounds, _contextTab, _sessionTab, _previousPage, _nextPage, _plot;
+  private Rectangle _closeBounds, _previousPage, _nextPage, _plot;
 
-  internal StatusbarDetailsWindow(Action close, Action<StatusbarChip> selectPage)
+  internal StatusbarDetailsWindow(Action close)
   {
     _close = close;
-    _selectPage = selectPage;
     AccessibleRole = AccessibleRole.Pane;
   }
 
   private bool ContextPage => _page == StatusbarChip.Context;
+  private bool HasPageControls => !_nextPage.IsEmpty;
   private bool HasCachedShare => ContextPage && _data?.CachedInputPercent is >= 0 and <= 100;
   private int HeadHeight => _compact ? 60 : ContextPage ? (HasCachedShare ? 154 : 116) :
     _speeds.Length > 0 ? 184 : 102;
@@ -65,7 +64,12 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
     StatusbarChip page, StatusbarDashboard data, StatusbarType type, StatusbarPalette colors)
   {
     bool reset = _data == null || _page != page || _data.SourceLabel != data.SourceLabel;
-    bool changed = reset || _colors != colors || _type != type || !ReferenceEquals(_data, data);
+    bool changed = reset || _colors != colors || _type != type ||
+      !ReferenceEquals(_data, data) && (_data!.ContextValue != data.ContextValue || _data.SpeedValue != data.SpeedValue ||
+      _data.ContextPercent != data.ContextPercent || _data.CachedInputPercent != data.CachedInputPercent ||
+      _data.AverageSpeedValue != data.AverageSpeedValue ||
+      !(page == StatusbarChip.Context ? _data.ContextRows.SequenceEqual(data.ContextRows) :
+          _data.SessionRows.SequenceEqual(data.SessionRows) && _data.SpeedHistory.SequenceEqual(data.SpeedHistory)));
     _data = data; _page = page; _colors = colors; _type = type;
     if (reset) { _first = 0; _wheel = 0; _activePoint = -1; }
     if (changed)
@@ -85,22 +89,20 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
     if (pages && next.Height < type.Px(HeadHeight + RowHeight + 32)) { Hide(); return false; }
     _visibleRows = Math.Max(1, (next.Height - type.Px(HeadHeight + (pages ? 32 : 8))) / type.Px(RowHeight));
     _first = Math.Clamp(_first, 0, Math.Max(0, _lines.Count - _visibleRows));
-    if (Bounds != next || Region == null)
+    if (Size != next.Size || Region == null)
     {
       Bounds = next;
       using var shape = StatusbarDraw.Capsule(ClientRectangle, type.Px(12));
       Region = new Region(shape);
       changed = true;
     }
+    else if (Location != next.Location) Location = next.Location;
     _closeBounds = new Rectangle(Width - type.Px(36), type.Px(8), type.Px(27), type.Px(26));
-    int tabWidth = Math.Min(type.Px(94), (_closeBounds.Left - type.Px(18)) / 2);
-    _contextTab = new Rectangle(type.Px(9), type.Px(7), tabWidth, type.Px(28));
-    _sessionTab = new Rectangle(_contextTab.Right + type.Px(3), _contextTab.Top, tabWidth, _contextTab.Height);
     _previousPage = pages ? new Rectangle(Width - type.Px(83), Height - type.Px(30), type.Px(32), type.Px(25)) : default;
     _nextPage = pages ? new Rectangle(Width - type.Px(45), Height - type.Px(30), type.Px(32), type.Px(25)) : default;
     _plot = !ContextPage && !_compact && _speeds.Length > 0 ?
       Rectangle.FromLTRB(type.Px(26), type.Px(133), Width - type.Px(25), type.Px(165)) : default;
-    AccessibleName = ContextPage ? "上下文窗口" : "会话统计";
+    if (reset) AccessibleName = ContextPage ? "上下文窗口" : "会话统计";
     if (changed)
       AccessibleDescription = data.SourceLabel + "，" + string.Join("，",
         (ContextPage ? data.ContextRows : data.SessionRows).Select(row => row.Label + " " + row.Value));
@@ -145,8 +147,8 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
     using var edge = new Pen(_colors.Border, Math.Max(1, t.Scale));
     using var panel = StatusbarDraw.Capsule(ClientRectangle, t.Px(12));
     g.DrawPath(edge, panel);
-    DrawTab(g, _contextTab, "上下文窗口", ContextPage, t);
-    DrawTab(g, _sessionTab, "会话统计", !ContextPage, t);
+    DrawText(g, ContextPage ? "上下文窗口" : "会话统计", t.Strong,
+      Rectangle.FromLTRB(t.Px(15), t.Px(7), _closeBounds.Left - t.Px(7), t.Px(35)), _colors.Key);
     using (var mark = new Pen(_colors.Muted, Math.Max(1.3f, t.Scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
     {
       var center = new Point(_closeBounds.X + _closeBounds.Width / 2, _closeBounds.Y + _closeBounds.Height / 2);
@@ -181,7 +183,7 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
         {
           double cached = data.CachedInputPercent!.Value;
           DrawText(g, "复用输入 / 新输入", t.Small, new(margin, t.Px(113), t.Px(110), t.Px(17)), _colors.Muted);
-          DrawText(g, Percent(cached) + " / " + Percent(100 - cached), t.Strong,
+          DrawText(g, data.CachedInputValue + " / " + StatusbarDashboard.FormatPercent(100 - cached), t.Strong,
             Rectangle.FromLTRB(margin + t.Px(115), t.Px(113), right, t.Px(130)), _colors.Key, true);
           StatusbarDraw.Band(g, new(margin, t.Px(135), right - margin, t.Px(5)), cached, _colors.Fresh, _colors.Green);
         }
@@ -206,7 +208,7 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
       if (row.Percent is { } pct && double.IsFinite(pct) && !row.Value.Contains('%'))
       {
         int col = t.Px(45);
-        DrawText(g, Percent(pct), t.Strong, Rectangle.FromLTRB(rowEnd - col, y, rowEnd, y + h), _colors.Key, true);
+        DrawText(g, StatusbarDashboard.FormatPercent(pct), t.Strong, Rectangle.FromLTRB(rowEnd - col, y, rowEnd, y + h), _colors.Key, true);
         rowEnd -= col + t.Px(7);
       }
       int valueWidth = Math.Min(StatusbarDraw.TextWidth(row.Value, t.Normal) + t.Px(3), (rowEnd - margin) * 60 / 100);
@@ -226,23 +228,6 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
   {
     if (bounds.Width > 0 && bounds.Height > 0)
       TextRenderer.DrawText(g, text, font, bounds, ink, StatusbarDraw.TextFlags | (right ? TextFormatFlags.Right : 0));
-  }
-
-  private static string Percent(double value) => Math.Clamp(value, 0, 100).ToString("0.#",
-    System.Globalization.CultureInfo.InvariantCulture) + "%";
-
-  private void DrawTab(Graphics g, Rectangle bounds, string label, bool active, StatusbarType t)
-  {
-    if (active)
-    {
-      using var path = StatusbarDraw.Capsule(bounds, t.Px(8));
-      using var fill = new SolidBrush(_colors.SpeedFill);
-      g.FillPath(fill, path);
-      using var underline = new Pen(_colors.Green, Math.Max(1.5f, 1.6f * t.Scale));
-      g.DrawLine(underline, bounds.Left + t.Px(13), bounds.Bottom - 1, bounds.Right - t.Px(13), bounds.Bottom - 1);
-    }
-    TextRenderer.DrawText(g, label, active ? t.Strong : t.Normal, bounds, active ? _colors.Green : _colors.Muted,
-      StatusbarDraw.TextFlags | TextFormatFlags.HorizontalCenter);
   }
 
   private void DrawPageArrow(Graphics g, Rectangle b, bool next, bool enabled, StatusbarType t)
@@ -305,7 +290,7 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
     base.OnMouseMove(e);
     int next = TrendPoint(_plot, e.Location, _speeds.Length);
     if (next != _activePoint) { _activePoint = next; Invalidate(); }
-    bool action = _contextTab.Contains(e.Location) || _sessionTab.Contains(e.Location) || _closeBounds.Contains(e.Location) ||
+    bool action = _closeBounds.Contains(e.Location) ||
       _previousPage.Contains(e.Location) || _nextPage.Contains(e.Location);
     Cursor = action ? Cursors.Hand : next >= 0 ? Cursors.Cross : Cursors.Default;
   }
@@ -320,9 +305,7 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
   {
     base.OnMouseUp(e);
     if (e.Button != MouseButtons.Left) return;
-    if (_contextTab.Contains(e.Location)) _selectPage(StatusbarChip.Context);
-    else if (_sessionTab.Contains(e.Location)) _selectPage(StatusbarChip.Session);
-    else if (_closeBounds.Contains(e.Location)) _close();
+    if (_closeBounds.Contains(e.Location)) _close();
     else if (_previousPage.Contains(e.Location)) ScrollBy(-_visibleRows);
     else if (_nextPage.Contains(e.Location)) ScrollBy(_visibleRows);
   }
@@ -350,22 +333,23 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
   private sealed class PanelAccessible(StatusbarDetailsWindow view) : ControlAccessibleObject(view)
   {
     private readonly AccessibleObject[] _items = [new PanelAction(view, 0), new PanelAction(view, 1), new PanelAction(view, 2)];
-    public override int GetChildCount() => view.Visible ? _items.Length : 0;
+    public override int GetChildCount() => !view.Visible ? 0 : view.HasPageControls ? 3 : 1;
     public override AccessibleObject? GetChild(int index) => index >= 0 && index < GetChildCount() ? _items[index] : null;
   }
 
   private sealed class PanelAction(StatusbarDetailsWindow view, int index) : AccessibleObject
   {
-    public override AccessibleRole Role => index == 2 ? AccessibleRole.PushButton : AccessibleRole.PageTab;
+    public override AccessibleRole Role => AccessibleRole.PushButton;
     public override AccessibleObject? Parent => view.AccessibilityObject;
-    public override string? Name { get => index switch { 0 => "上下文窗口", 1 => "会话统计", _ => "关闭详情" }; set { } }
-    public override string? DefaultAction => index == 2 ? "关闭" : "切换页签";
-    public override Rectangle Bounds => view.RectangleToScreen(index switch { 0 => view._contextTab, 1 => view._sessionTab, _ => view._closeBounds });
-    public override AccessibleStates State => index < 2 && (index == 0) == view.ContextPage ? AccessibleStates.Selected : AccessibleStates.None;
+    public override string? Name { get => index switch { 0 => "关闭详情", 1 => "上一页数据", _ => "下一页数据" }; set { } }
+    public override string? DefaultAction => Name;
+    public override Rectangle Bounds => view.RectangleToScreen(index switch { 0 => view._closeBounds, 1 => view._previousPage, _ => view._nextPage });
+    public override AccessibleStates State => index == 1 && view._first == 0 || index == 2 && view._first + view._visibleRows >= view._lines.Count ?
+      AccessibleStates.Unavailable : AccessibleStates.None;
     public override void DoDefaultAction()
     {
       if (view.IsHandleCreated && !view.IsDisposed)
-        view.BeginInvoke(new Action(() => { if (index == 2) view._close(); else view._selectPage(index == 0 ? StatusbarChip.Context : StatusbarChip.Session); }));
+        view.BeginInvoke(new Action(() => { if (index == 0) view._close(); else view.ScrollBy(index == 1 ? -view._visibleRows : view._visibleRows); }));
     }
   }
 }

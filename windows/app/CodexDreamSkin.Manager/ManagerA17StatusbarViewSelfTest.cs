@@ -14,21 +14,26 @@ internal static class ManagerA17StatusbarViewSelfTest
       using var type = new StatusbarType(dpi);
       var slot = new Rectangle(-1130, -25, type.Px(420), type.Px(30));
       var full = StatusbarPills.Arrange(slot, type, data);
-      Require(full.Available && slot.Contains(full.Bounds) && full.OutputText == "输出速度 109.5 tok/s" &&
-        full.SessionText.Contains("会话统计") && full.SessionText.Contains("均速 99.5 tok/s") && !full.OutputText.Contains('%'),
-        "The wide row has current output speed and a distinctly labeled recorded mean at multiple DPIs.");
+      Require(full.Available && slot.Contains(full.Bounds) && full.SpeedText == "109.5 tok/s" && full.CacheText == "97.9%" &&
+        full.Chip(StatusbarChip.Session) == full.Speed && full.Chip(StatusbarChip.Context) == full.Cache &&
+        full.Speed.Right < full.Cache.Left && full.Icons, "Two numeric readings use the correct units, order and detail targets.");
+      Require(StatusbarDraw.ReadoutWidth("1111", type) == StatusbarDraw.ReadoutWidth("8980", type),
+        "Digits have identical advance widths on both controls.");
+      var changing = StatusbarPills.Arrange(slot, type, data with { SpeedValue = "1.2 tok/s", CachedInputPercent = 100 });
+      Require(changing.Speed == full.Speed && changing.Cache == full.Cache && changing.Bounds == full.Bounds,
+        "The click targets and their native window do not shift when ordinary reading widths change.");
       slot.Width = type.Px(165);
       var compact = StatusbarPills.Arrange(slot, type, data);
-      Require(compact.Available && slot.Contains(compact.Bounds) && compact.OutputText.EndsWith("109.5 tok/s") &&
-        compact.SessionText.EndsWith("统计") && compact.Output.Right < compact.Session.Left,
-        "Compact chips keep a labeled statistics entry and the full output speed, including its unit.");
+      Require(compact.Available && slot.Contains(compact.Bounds) && compact.SpeedText == "109.5 tok/s" &&
+        compact.CacheText == "97.9%" && compact.Speed.Right < compact.Cache.Left,
+        "Compact chips preserve both complete readings.");
       Require(StatusbarPills.Arrange(new(1, 1, type.Px(55), type.Px(28)), type, data).Available == false &&
         StatusbarPills.Arrange(new(1, 1, type.Px(300), type.Px(12)), type, data).Available == false,
         "Never overpaint native controls when the slot is unusable.");
       var recent = StatusbarPills.Arrange(slot, type, data with { SourceLabel = "最近的桌面会话",
-        SpeedValue = "— tok/s", AverageSpeedValue = null });
-      Require(recent.Available && recent.OutputText.EndsWith("— tok/s") && !recent.SessionText.Contains("均速"),
-        "An unavailable current chat must not acquire a speed from the previous conversation.");
+        SpeedValue = "— tok/s", AverageSpeedValue = null, CachedInputPercent = null });
+      Require(recent.Available && recent.SpeedText == "— tok/s" && recent.CacheText == "—%",
+        "Missing data has an explicit placeholder in each reading.");
       var area = new Rectangle(-1300, -625, type.Px(520), type.Px(520));
       foreach (var entryY in new[] { area.Y + type.Px(8), area.Bottom - type.Px(45) })
       {
@@ -46,7 +51,7 @@ internal static class ManagerA17StatusbarViewSelfTest
       StatusbarDetailsWindow.TrendPoint(graph, new Point(111, 16), 5) == -1 &&
       StatusbarDetailsWindow.TrendPoint(graph, new Point(20, 16), 0) == -1,
       "Hover reads the correct first, middle, and last measured speed and never invents a sample.");
-    using var details = new StatusbarDetailsWindow(() => { }, _ => { });
+    using var details = new StatusbarDetailsWindow(() => { });
     foreach (var form in new Form[] { strip, details })
     {
       long flags = NativeWallpaperWindows.GetWindowLongPtr(form.Handle, -20).ToInt64();

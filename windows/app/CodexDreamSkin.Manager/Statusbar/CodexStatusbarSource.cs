@@ -207,8 +207,10 @@ internal sealed class CodexStatusbarSource : IDisposable
 
   private void Clear()
   {
-    _thread = _path = _lastRoute = null;
-    _reader = null;
+    // A temporarily missing title must immediately hide all readings. Keep one reader bound
+    // to its verified id and file so the same title can recover measured values outside the
+    // rolling byte budget. Read replaces it before polling a different id or path.
+    _lastRoute = null;
     _total = null;
     _children = null;
     _nextChildLookup = default;

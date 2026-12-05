@@ -20,7 +20,7 @@ This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-D
 - Local images, videos and downloaded Wallpaper Engine projects, with groups, reordering, rename and search.
 - Filter by type, source and favorites; sort, mark ranges with Ctrl/Shift, assign groups and remove library references in batches.
 - Removing a library item preserves the other cards, decoded thumbnails, scroll position and unaffected preview.
-- Enable session metrics under **Codex 状态栏** to keep green output speed and session statistics beside **Full access**, or beside **Add** in the compact composer. Click either indicator to pin its details and switch between the speed trend and context usage. This feature is off by default.
+- Enable session metrics under **Codex 状态栏** to show two green readings in the composer. The output speed in tok/s opens session statistics. The latest request’s input cache hit percentage opens context usage. Click outside to dismiss the panel. This feature is off by default.
 - Visible thumbnails load first, with bounded parallel decoding and memory reuse across scrolling, filtering and group changes; original aspect ratios are retained.
 - Settings includes a fixed section outline with click-to-jump navigation and scroll-synchronized highlighting.
 - Steam manifest changes wait for a stable snapshot; successful source/output verification clears resolved historical errors while retaining genuine unresolved failures.

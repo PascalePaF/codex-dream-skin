@@ -11,6 +11,7 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
 {
   internal string? AverageSpeedValue { get; init; }
   internal double? CachedInputPercent { get; init; }
+  internal string CachedInputValue => FormatPercent(CachedInputPercent);
 
   internal static StatusbarDashboard From(StatusbarSample sample, CodexStatusbarPreferences options)
   {
@@ -72,8 +73,7 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
       current ? knownContext : null, ContextDetails(reading), rows, speeds.Select(s => s.PerSecond).ToArray(), source)
     {
       AverageSpeedValue = averageValue,
-      CachedInputPercent = history?.RequestInput is > 0 && history.RequestCached is { } cachedTokens
-        ? 100d * cachedTokens / history.RequestInput.Value : null
+      CachedInputPercent = history?.LastMeasuredCache?.Percent
     };
   }
 
@@ -89,16 +89,15 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
       rows.Add(new("剩余空间", Count(remaining), 100d * remaining / capacity));
     }
     if (reading.History?.RequestInput is long input && input > 0)
-    {
       rows.Add(new("最近请求输入", Count(input)));
-      if (reading.History.RequestCached is { } cached)
-      {
-        var fresh = input - cached;
-        var cachePercent = 100d * cached / input;
-        var freshPercent = 100d * fresh / input;
-        rows.Add(new("复用输入", Count(cached), cachePercent, "占最近请求输入"));
-        rows.Add(new("新输入", Count(fresh), freshPercent, "占最近请求输入"));
-      }
+    if (reading.History?.LastMeasuredCache is { } cache)
+    {
+      // A partial newer event can report a different input without giving a cache count.
+      // Keep the previous pair together and name its denominator in that case.
+      var section = reading.History.RequestInput == cache.Input && reading.History.RequestCached == cache.Cached
+        ? "占最近请求输入" : $"最近有缓存记录的请求 · {Count(cache.Input)} 输入";
+      rows.Add(new("复用输入", Count(cache.Cached), cache.Percent, section));
+      rows.Add(new("新输入", Count(cache.Input - cache.Cached), 100d * (cache.Input - cache.Cached) / cache.Input, section));
     }
     if (reading.History?.RequestOutput is { } output)
     {
@@ -125,6 +124,7 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
   private static string MaybeCount(long? n) => n.HasValue ? Count(n.Value) : "—";
   private static string Percent(double? value) => value.HasValue
     ? value.Value.ToString("0.#", CultureInfo.InvariantCulture) + "%" : "—";
+  internal static string FormatPercent(double? value) => value is >= 0 and <= 100 ? Percent(value) : "—%";
   private static string Rate(double? speed) => MetricFormat.IsUsableTps(speed)
     ? speed!.Value.ToString("0.#", CultureInfo.InvariantCulture) + " tok/s" : "— tok/s";
   private static string Seconds(long ms) => (ms / 1000d).ToString("0.##", CultureInfo.InvariantCulture) + " s";
