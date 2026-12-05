@@ -105,8 +105,8 @@ internal sealed class StatusbarVisibleConversation
     {
       var (element, depth, inToolbar) = pending.Dequeue();
       var current = element.Current;
-      bool inTitleToolbar = inToolbar || current.ControlType == Automation.ControlType.ToolBar;
       var css = current.ClassName ?? "";
+      bool inTitleToolbar = inToolbar || IsTitleToolbar(current.ControlType, css);
       if (inTitleToolbar && css.Split(' ', StringSplitOptions.RemoveEmptyEntries)
           .Contains("text-conversation-title", StringComparer.Ordinal))
       {
@@ -127,5 +127,16 @@ internal sealed class StatusbarVisibleConversation
       }
     }
     return pending.Count == 0 ? title : null;
+  }
+
+  internal static bool IsTitleToolbar(Automation.ControlType type, string css)
+  {
+    if (type == Automation.ControlType.ToolBar) return true;
+    if (type != Automation.ControlType.Group) return false;
+    // The compact composer exposes the main section of the title bar as a group.
+    // Its end inset reserves the space used by the separate window controls.
+    var classes = css.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+    return classes.Contains("me-[anchor-size(--titlebar-end-controls_inline)]", StringComparer.Ordinal) &&
+      classes.Contains("top-[var(--app-shell-page-header-offset,0px)]", StringComparer.Ordinal);
   }
 }

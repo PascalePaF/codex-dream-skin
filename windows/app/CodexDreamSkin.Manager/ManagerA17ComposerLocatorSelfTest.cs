@@ -1,4 +1,6 @@
 using PermissionHit = CodexDreamSkin.Manager.StatusbarComposerLocator.PermissionHit;
+using ToolbarAction = CodexDreamSkin.Manager.StatusbarComposerLocator.ToolbarAction;
+using ToolbarButton = CodexDreamSkin.Manager.StatusbarComposerLocator.ToolbarButton;
 
 namespace CodexDreamSkin.Manager;
 
@@ -38,6 +40,47 @@ internal static class ManagerA17ComposerLocatorSelfTest
     CheckForegroundHit();
     CheckRememberedOwner();
     CheckPassThroughSurface();
+    CheckAlternativeToolbar();
+  }
+
+  private static void CheckAlternativeToolbar()
+  {
+    // Physical bounds and public button labels from the desktop's alternative composer.
+    var client = new Rectangle(1820, 112, 1477, 951);
+    var body = new Rectangle(2361, 949, 736, 98);
+    var editor = new Rectangle(2373, 961, 712, 40);
+    ToolbarButton Button(Rectangle bounds, string name) => new(bounds, StatusbarComposerLocator.ActionOf(name));
+    var add = Button(new(2369, 1011, 28, 28), "添加文件等内容");
+    var model = Button(new(2912, 1011, 113, 28), "选择 ChatGPT 模型");
+    var voice = Button(new(3025, 1011, 28, 28), "听写");
+    var send = Button(new(3061, 1011, 28, 28), "发送");
+    var permission = Button(new(2397, 1011, 66, 28), "更改权限");
+    StatusbarComposerLocator.Layout? Plan(params ToolbarButton[] actions) =>
+      StatusbarComposerLocator.IdentifyLayout(client, editor, body, actions, actions.Select(a => a.Bounds), 96);
+    var layout = Plan(add, model, voice, send);
+    Require(layout is { RequiresConversation: true } && layout.Anchor == add.Bounds && layout.Model == model.Bounds &&
+      layout.Slot == new Rectangle(2403, 1011, 503, 28), "Use the measured gap from Add to Model for a named conversation.");
+    Require(Plan(add, model, send)?.Trailing == send.Bounds && Plan(add, model, voice)?.Trailing == voice.Bounds,
+      "Either a separate send/stop action or the real dictation action after the model certifies the row.");
+    Require(Plan(add, model, voice, permission) is { RequiresConversation: false } p && p.Anchor == permission.Bounds,
+      "An actual permission button always takes precedence over the alternative row.");
+    Require(Plan(add, model, voice, permission, permission) == null && Plan(add, model, send, add) == null &&
+        Plan(add, model, model, voice) == null, "Ambiguous anchors cannot place controls.");
+    Require(Plan(add, model) == null && Plan(add, send) == null && Plan(model, voice) == null &&
+        Plan(add, model, send with { Bounds = send.Bounds with { Y = 977 } }) == null,
+      "Require left, model and independent trailing controls in the very same toolbar.");
+    var blocker = Button(new(2480, 1011, 34, 28), "More actions");
+    Require(Plan(add, model, voice, blocker)?.Slot.Right == blocker.Bounds.Left - 6 &&
+        Plan(add, model, voice, blocker with { Bounds = new(2402, 1011, 70, 28) }) == null,
+      "Any intervening control limits the gap, even with an unrecognized name.");
+    Require(!StatusbarComposerLocator.IsNamedConversation(null) && !StatusbarComposerLocator.IsNamedConversation("新聊天") &&
+        !StatusbarComposerLocator.IsNamedConversation(" Settings ") && StatusbarComposerLocator.IsNamedConversation("测试会话"),
+      "An unknown, new chat or settings title cannot authorize the alternative toolbar.");
+    Require(StatusbarComposerLocator.ActionOf("Add files and more") == ToolbarAction.Add &&
+        StatusbarComposerLocator.ActionOf("Select ChatGPT model") == ToolbarAction.Model &&
+        StatusbarComposerLocator.ActionOf("Stop generating") == ToolbarAction.VoiceOrSubmit &&
+        StatusbarComposerLocator.ActionOf("Send feedback") == ToolbarAction.Other,
+      "Use specific commands and do not confuse unrelated buttons with conversation controls.");
   }
 
   private static void CheckPassThroughSurface()

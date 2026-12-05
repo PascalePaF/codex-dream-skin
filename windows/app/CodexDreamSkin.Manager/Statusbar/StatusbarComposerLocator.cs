@@ -5,7 +5,7 @@ using UiRect = System.Windows.Rect;
 
 namespace CodexDreamSkin.Manager;
 
-/// <summary>Locates the first empty space to the right of the composer's permissions control.</summary>
+/// <summary>Measures the free space between verified controls in the visible conversation's composer.</summary>
 internal sealed class StatusbarComposerLocator : IDisposable
 {
   private static readonly SemaphoreSlim Provider = new(1, 1);
@@ -16,12 +16,15 @@ internal sealed class StatusbarComposerLocator : IDisposable
     "permissão", "permissões", "acesso total", "autorizzazioni", "accesso completo",
     "権限", "フルアクセス", "권한", "전체 액세스"
   ];
-  private sealed record Layout(Rectangle Slot, Rectangle Permission)
+  internal enum ToolbarAction { Other, Permission, Add, Model, VoiceOrSubmit }
+  internal readonly record struct ToolbarButton(Rectangle Bounds, ToolbarAction Action);
+  internal sealed record Layout(Rectangle Slot, Rectangle Anchor, Rectangle Model = default, Rectangle Trailing = default)
   {
-    // A cheap native visibility check covers the permission control and the beginning of
+    public bool RequiresConversation => !Model.IsEmpty;
+    // A cheap native visibility check covers the left anchor and the beginning of
     // the slot. The presentation layer separately verifies both actual button bounds.
-    public Rectangle ProbeArea => Rectangle.FromLTRB(Permission.Left, Permission.Top,
-      Math.Min(Slot.Right, Slot.Left + Math.Max(32, Permission.Height * 2)), Permission.Bottom);
+    public Rectangle ProbeArea => Rectangle.FromLTRB(Anchor.Left, Anchor.Top,
+      Math.Min(Slot.Right, Slot.Left + Math.Max(32, Anchor.Height * 2)), Anchor.Bottom);
   }
 
   private static readonly SemaphoreSlim HeaderProvider = new(1, 1);
@@ -33,7 +36,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
   private int _misses;
   private bool _busy, _covered, _disposed, _wasForeground;
   private Layout? _layout, _visibilityHint;
-  private long _layoutAt, _headerAttempt, _headerAt;
+  private long _layoutAt, _headerAttempt, _headerAt, _headerVersion;
   private AutomationElement? _headerElement;
   private string? _title;
   private bool _headerBusy;
@@ -89,6 +92,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
       // independent of it; neither can expire an otherwise freshly measured toolbar.
       if (_covered || _layout == null || now - _layoutAt > 3000) return null;
       if (_headerAt != 0 && now - _headerAt <= 4000) VisibleConversationTitle = _title;
+      if (_layout.RequiresConversation && !IsNamedConversation(VisibleConversationTitle)) return null;
       return _layout.Slot;
     }
   }
@@ -117,6 +121,12 @@ internal sealed class StatusbarComposerLocator : IDisposable
   private void ClearCurrent()
   {
     _layout = null;
+    ClearHeader();
+  }
+
+  private void ClearHeader()
+  {
+    _headerVersion++;
     _headerElement = null;
     _title = null;
     _headerAttempt = _headerAt = 0;
@@ -182,6 +192,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
           }
           else
           {
+            if (_layout != null && _layout.RequiresConversation != measured.RequiresConversation) ClearHeader();
             _misses = 0;
             _layoutAt = measuredAt;
             _layout = _visibilityHint = measured;
@@ -198,14 +209,14 @@ internal sealed class StatusbarComposerLocator : IDisposable
     if (_readHeader == null) return;
     if (!ReferenceEquals(_headerElement, element))
     {
+      ClearHeader();
       _headerElement = element;
-      _title = null;
-      _headerAttempt = _headerAt = 0;
     }
     var now = Environment.TickCount64;
     if (_headerBusy || (_headerAttempt != 0 && now - _headerAttempt < 650)) return;
     _headerBusy = true;
     _headerAttempt = now;
+    var headerVersion = _headerVersion;
     _ = Task.Run(() =>
     {
       string? title = null;
@@ -223,7 +234,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
         lock (_sync)
         {
           _headerBusy = false;
-          if (!_disposed && acquired && generation == _generation && ReferenceEquals(_headerElement, element) &&
+          if (!_disposed && acquired && generation == _generation && headerVersion == _headerVersion && ReferenceEquals(_headerElement, element) &&
               Environment.TickCount64 - now < 3500)
           {
             _title = title;
@@ -350,24 +361,27 @@ internal sealed class StatusbarComposerLocator : IDisposable
     int visited = 0;
     if (!Collect(container, 0)) return null;
     if (editor.IsEmpty) return null;
-    foreach (var item in observed)
+    // Read only action labels in the composer's bottom row. The editor, transcript,
+    // model menu contents and text entered by the user are never queried.
+    var controls = observed.Where(o => (o.Type == ControlType.Button || o.Type == ControlType.ComboBox) &&
+      o.Bounds.Top >= editor.Bottom - 3).Select(o => (o.Element, Button: new ToolbarButton(o.Bounds, ActionOf(o.Element.Current.Name)))).ToArray();
+    var layout = IdentifyLayout(target.Bounds, editor, body, controls.Select(o => o.Button).ToArray(),
+      observed.Select(o => o.Bounds), target.Dpi);
+    if (layout == null) return null;
+    hint = layout;
+    if (!StatusbarForeground.CanPresent(target, layout.ProbeArea)) return null;
+    bool Exposed(Rectangle at)
     {
-      if (item.Type != ControlType.Button && item.Type != ControlType.ComboBox) continue;
-      if (item.Bounds.Top < editor.Bottom - 3 || item.Bounds.Left > body.Left + 0.65 * body.Width) continue;
-      // Query only actual toolbar button names, never the edit value, message text or document.
-      if (!IsPermissionLabel(item.Element.Current.Name)) continue;
-      // A decorative glyph or the editor scrollbar cannot by itself certify the far edge.
-      if (!observed.Any(o => (o.Type == ControlType.Button || o.Type == ControlType.ComboBox) &&
-          o.Bounds.Left >= item.Bounds.Right && o.Bounds.Bottom > item.Bounds.Top && o.Bounds.Top < item.Bounds.Bottom))
-        return null;
-      var slot = AvailableSpace(target.Bounds, editor, body, item.Bounds, observed.Select(o => o.Bounds), target.Dpi);
-      if (slot == null) return null;
-      var layout = new Layout(slot.Value, item.Bounds);
-      hint = layout;
-      return StatusbarForeground.CanPresent(target, layout.ProbeArea) &&
-        PermissionIsExposed(item.Element, item.Bounds, target.Handle, token) ? layout : null;
+      var matches = controls.Where(c => c.Button.Bounds == at).ToArray();
+      if (matches.Length != 1) return false;
+      var element = matches[0].Element;
+      if (element.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out var pattern) &&
+          ((ExpandCollapsePattern)pattern).Current.ExpandCollapseState is ExpandCollapseState.Expanded or ExpandCollapseState.PartiallyExpanded)
+        return false;
+      return ButtonIsExposed(element, at, target.Handle, token);
     }
-    return null;
+    return Exposed(layout.Anchor) && (!layout.RequiresConversation ||
+      (Exposed(layout.Model) && Exposed(layout.Trailing))) ? layout : null;
 
     bool Collect(AutomationElement group, int depth)
     {
@@ -398,18 +412,18 @@ internal sealed class StatusbarComposerLocator : IDisposable
 
   internal enum PermissionHit { Confirmed, Container, Other }
 
-  private static bool PermissionIsExposed(AutomationElement permission, Rectangle rect, IntPtr hwnd, CancellationToken token)
+  private static bool ButtonIsExposed(AutomationElement button, Rectangle rect, IntPtr hwnd, CancellationToken token)
   {
     var point = new Point(rect.Left + rect.Width / 2, rect.Top + rect.Height / 2);
     var foreground = NativeWallpaperWindows.GetForegroundWindow();
     if (foreground == IntPtr.Zero) return false;
     return ConfirmPermissionHit(
       () => NativeWallpaperWindows.GetForegroundWindow() == foreground && GetAncestor(WindowFromPoint(point), 2) == hwnd,
-      () => HitAtPermission(point, rect, permission), token,
+      () => HitAtButton(point, rect, button), token,
       static cancellation => cancellation.WaitHandle.WaitOne(40));
   }
 
-  private static PermissionHit HitAtPermission(Point point, Rectangle button, AutomationElement permission)
+  private static PermissionHit HitAtButton(Point point, Rectangle button, AutomationElement expected)
   {
     var hit = AutomationElement.FromPoint(new UiPoint(point.X, point.Y));
     if (hit == null) return PermissionHit.Other;
@@ -423,7 +437,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
     }
     var walker = TreeWalker.RawViewWalker;
     for (int i = 0; hit != null && i < 6; i++, hit = walker.GetParent(hit))
-      if (Automation.Compare(hit, permission)) return PermissionHit.Confirmed;
+      if (Automation.Compare(hit, expected)) return PermissionHit.Confirmed;
     return PermissionHit.Other;
   }
 
@@ -452,25 +466,76 @@ internal sealed class StatusbarComposerLocator : IDisposable
     return PermissionLabels.Any(label => name.Contains(label, StringComparison.OrdinalIgnoreCase));
   }
 
-  internal static Rectangle? AvailableSpace(Rectangle client, Rectangle editor, Rectangle body, Rectangle permission,
+  internal static ToolbarAction ActionOf(string? name)
+  {
+    if (IsPermissionLabel(name)) return ToolbarAction.Permission;
+    return name?.Trim().ToLowerInvariant() switch
+    {
+      "添加文件等内容" or "新增檔案等內容" or "新增檔案和其他內容" or "add files and more" or "add files and tools" => ToolbarAction.Add,
+      "选择 chatgpt 模型" or "選擇 chatgpt 模型" or "select chatgpt model" or "choose chatgpt model" or
+        "select a model" or "select model" => ToolbarAction.Model,
+      "听写" or "聽寫" or "发送" or "發送" or "傳送" or "发送消息" or "停止" or "停止生成" or "停止回复" or "停止回覆" or
+        "dictate" or "dictation" or "send" or "send message" or "stop" or "stop response" or "stop generating" => ToolbarAction.VoiceOrSubmit,
+      _ => ToolbarAction.Other
+    };
+  }
+
+  internal static bool IsNamedConversation(string? title)
+  {
+    if (string.IsNullOrWhiteSpace(title) || title.Length > 256) return false;
+    return title.Trim().ToLowerInvariant() is not ("新对话" or "新對話" or "新聊天" or "新建对话" or "新建對話" or
+      "new conversation" or "new chat" or "new thread" or "设置" or "設定" or "settings");
+  }
+
+  internal static Layout? IdentifyLayout(Rectangle client, Rectangle editor, Rectangle body, IReadOnlyList<ToolbarButton> controls,
+    IEnumerable<Rectangle> occupied, uint dpi)
+  {
+    var permissions = controls.Where(c => c.Action == ToolbarAction.Permission).ToArray();
+    if (permissions.Length != 0)
+    {
+      var anchor = permissions[0].Bounds;
+      if (permissions.Length != 1 || anchor.Left > body.Left + 0.65 * body.Width ||
+          !controls.Any(c => c.Bounds.Left >= anchor.Right && c.Bounds.Bottom > anchor.Top && c.Bounds.Top < anchor.Bottom)) return null;
+      var space = AvailableSpace(client, editor, body, anchor, occupied, dpi);
+      return space.HasValue ? new Layout(space.Value, anchor) : null;
+    }
+
+    var add = controls.Where(c => c.Action == ToolbarAction.Add).ToArray();
+    var models = controls.Where(c => c.Action == ToolbarAction.Model).ToArray();
+    if (add.Length != 1 || models.Length != 1) return null;
+    var left = add[0].Bounds;
+    var model = models[0].Bounds;
+    double scale = Math.Max(dpi, 96u) / 96d;
+    bool SameRow(Rectangle other) => body.Contains(other) && client.Contains(other) &&
+      other.Height >= 16 * scale && other.Height <= 60 * scale &&
+      Math.Abs((other.Top + other.Height / 2) - (left.Top + left.Height / 2)) <= Math.Ceiling(3 * scale);
+    if (model.Left <= left.Right || !SameRow(model)) return null;
+    var trailing = controls.FirstOrDefault(c => c.Action == ToolbarAction.VoiceOrSubmit &&
+      c.Bounds.Left >= model.Right && SameRow(c.Bounds));
+    if (trailing.Bounds.IsEmpty) return null;
+    var slot = AvailableSpace(client, editor, body, left, occupied, dpi);
+    return slot.HasValue && slot.Value.Right <= model.Left ? new Layout(slot.Value, left, model, trailing.Bounds) : null;
+  }
+
+  internal static Rectangle? AvailableSpace(Rectangle client, Rectangle editor, Rectangle body, Rectangle anchor,
       IEnumerable<Rectangle> occupied, uint dpi)
   {
     double scale = Math.Max(96u, dpi) / 96d;
     int gap = (int)Math.Ceiling(6 * scale);
-    if (permission.Width <= 0 || permission.Height < 16 * scale || permission.Height > 60 * scale ||
-        !client.Contains(permission) || !body.Contains(permission) || editor.Width <= 0 ||
-        permission.Top < editor.Bottom - Math.Ceiling(3 * scale)) return null;
-    int left = permission.Right + gap;
+    if (anchor.Width <= 0 || anchor.Height < 16 * scale || anchor.Height > 60 * scale ||
+        !client.Contains(anchor) || !body.Contains(anchor) || editor.Width <= 0 ||
+        anchor.Top < editor.Bottom - Math.Ceiling(3 * scale)) return null;
+    int left = anchor.Right + gap;
     int right = Math.Min(client.Right, body.Right) - gap;
     bool hasRightControl = false;
     foreach (var other in occupied)
     {
-      if (other.Right <= permission.Right || other.Bottom <= permission.Top || other.Top >= permission.Bottom) continue;
+      if (other.Right <= anchor.Right || other.Bottom <= anchor.Top || other.Top >= anchor.Bottom) continue;
       right = Math.Min(right, other.Left - gap);
       hasRightControl = true;
     }
     if (!hasRightControl || right - left < 32 * scale) return null;
-    return Rectangle.FromLTRB(left, permission.Top, right, permission.Bottom);
+    return Rectangle.FromLTRB(left, anchor.Top, right, anchor.Bottom);
   }
 
   private static Rectangle ToRect(UiRect rect)

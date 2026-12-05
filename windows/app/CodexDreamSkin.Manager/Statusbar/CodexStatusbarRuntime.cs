@@ -79,7 +79,7 @@ internal sealed class CodexStatusbarRuntime : IDisposable
         if (slot == null || target == null)
         {
           status = external ? "独立版 CodexStatusbar 正在运行" :
-            target == null || !focused ? "等待可见的 Codex 输入框" : "正在等待输入框权限按钮右侧的空位";
+            target == null || !focused ? "等待可见的 Codex 输入框" : "等待对话输入框工具栏的空位";
           if (hiddenSince == null)
           {
             hiddenSince = clock.Elapsed;

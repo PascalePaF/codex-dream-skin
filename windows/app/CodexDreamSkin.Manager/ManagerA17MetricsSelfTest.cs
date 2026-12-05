@@ -8,6 +8,14 @@ internal static class ManagerA17MetricsSelfTest
 {
   internal static void Run()
   {
+    const string headerGroup = "flex top-[var(--app-shell-page-header-offset,0px)] me-[anchor-size(--titlebar-end-controls_inline)]";
+    var group = System.Windows.Automation.ControlType.Group;
+    Require(StatusbarVisibleConversation.IsTitleToolbar(System.Windows.Automation.ControlType.ToolBar, "") &&
+      StatusbarVisibleConversation.IsTitleToolbar(group, headerGroup) &&
+      !StatusbarVisibleConversation.IsTitleToolbar(group, "top-[var(--app-shell-page-header-offset,0px)]") &&
+      !StatusbarVisibleConversation.IsTitleToolbar(group, "conversation-header-control") &&
+      !StatusbarVisibleConversation.IsTitleToolbar(System.Windows.Automation.ControlType.Button, headerGroup),
+      "Recognize both verified title bar layouts and exclude the separate controls.");
     var state = new RolloutStreamState();
     StatusbarDashboard Dashboard(string source = "当前会话") =>
       StatusbarDashboard.From(new(CodexStatusbarReading.From(state, null), source), new());
