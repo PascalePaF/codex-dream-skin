@@ -138,12 +138,23 @@ internal sealed class ManagerUpdateCoordinator : IDisposable
     if (_available is null || _installation is null) return;
     var release = _available;
     Change(new("正在下载并校验更新…", release.Version, Busy: true));
+    var progressGate = new object();
+    var downloading = true;
     var progress = new Progress<double>(percent =>
     {
-      if (!_disposed && !_handedOff && Status.Busy && _available == release)
-        Change(Status with { Progress = Math.Clamp(percent, 0, 100) });
+      lock (progressGate)
+      {
+        if (downloading && !_disposed && !_handedOff)
+          Change(Status with { Progress = Math.Clamp(percent, 0, 100) });
+      }
     });
-    _download = await _client.DownloadAsync(_installation, release, progress, _stop.Token);
+    try { _download = await _client.DownloadAsync(_installation, release, progress, _stop.Token); }
+    finally
+    {
+      // Progress<T> can still have posted callbacks when the last file write finishes.
+      // Retire this download before publishing readiness or beginning installation.
+      lock (progressGate) downloading = false;
+    }
     Change(new(ReadyText, release.Version, 100, Ready: true, CanInstall: true));
   }
   private string ReadyText => _autoCheck && _autoDownload ? "更新已验证，空闲时自动安装并重启皮肤管理器" : "更新已验证，可手动安装并重启皮肤管理器";

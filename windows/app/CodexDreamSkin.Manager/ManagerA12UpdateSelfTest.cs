@@ -162,7 +162,8 @@ internal static class ManagerA12UpdateSelfTest
     using var updates = new ManagerUpdateCoordinator("V1.0.0.A12", install.Executable, new GitHubUpdateClient(http), () => true,
       _ => { reserved++; return Task.FromResult(false); }, () => { }, _ => launched = true);
     updates.Start(false, true, false); await updates.CheckAsync(); await updates.InstallAsync();
-    Require(!launched && reserved == 1 && updates.Status.Ready && !updates.Status.Busy, "Rejected edit-save reservation installed update.");
+    Require(!launched && reserved == 1 && updates.Status.Ready && !updates.Status.Busy,
+      $"Update reservation should keep the download ready. Launched={launched}, reservations={reserved}, status={updates.Status}.");
     await updates.StopAsync();
   }
   private static async Task Portable(string root)
