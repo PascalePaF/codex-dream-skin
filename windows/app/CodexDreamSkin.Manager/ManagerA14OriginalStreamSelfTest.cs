@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
-using System.Diagnostics;
 using System.Text.Json;
+using System.Windows.Interop;
 using System.Windows.Threading;
 
 namespace CodexDreamSkin.Manager;
@@ -127,9 +127,20 @@ internal static class ManagerA14OriginalStreamSelfTest
     Require(preview.OriginalStream is not null && preview.Path == item.MediaPath, "Motion selection did not preserve the Workshop path.");
     using (var surface = new WallpaperPreviewSurface(previewCache) { AllowAudio = false })
     {
+      // Give WPF a composition target and run the same dispatcher as an actual preview.
+      // This offscreen tool window cannot activate or enter the taskbar.
+      using var window = new HwndSource(new HwndSourceParameters("Original stream preview", 320, 180)
+      {
+        WindowStyle = unchecked((int)0x90000000), // WS_POPUP | WS_VISIBLE
+        ExtendedWindowStyle = 0x08000080, // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+        PositionX = -32000,
+        PositionY = -32000
+      }) { RootVisual = surface };
       Pump(surface.SetSourceAsync(preview));
-      Require(surface.SourcePath == item.MediaPath && surface.SourcePixelSize.Width > 0 && surface.IsReady && surface.LastFailure is null,
+      Require(surface.SourcePath == item.MediaPath && surface.SourcePixelSize == new Size(1920, 1080) &&
+        surface.HasVideo && surface.IsReady && surface.LastFailure is null,
         "Existing Windows video surface failed in place: " + surface.LastFailure);
+      Pump(surface.ConfirmPlaybackAsync(CancellationToken.None));
       var size = surface.SourcePixelSize;
       var still = Pump(service.ReadWorkshopOriginalFrameAsync(item, default));
       Require(still.PixelWidth == size.Width && still.PixelHeight == size.Height, $"Stream {item.WorkshopId} display {size.Width}x{size.Height} / extracted {still.PixelWidth}x{still.PixelHeight}.");
@@ -170,14 +181,13 @@ internal static class ManagerA14OriginalStreamSelfTest
   private static T Pump<T>(Task<T> task) { Pump((Task)task); return task.GetAwaiter().GetResult(); }
   private static void Pump(Task task)
   {
-    var timer = Stopwatch.StartNew();
-    while (!task.IsCompleted)
+    var bounded = task.WaitAsync(TimeSpan.FromSeconds(50));
+    if (!bounded.IsCompleted)
     {
-      if (timer.Elapsed > TimeSpan.FromSeconds(50)) throw new TimeoutException("Workshop stream fixture timed out.");
       var frame = new DispatcherFrame();
-      Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => frame.Continue = false));
-      Dispatcher.PushFrame(frame); Thread.Sleep(2);
+      bounded.GetAwaiter().OnCompleted(() => frame.Continue = false);
+      Dispatcher.PushFrame(frame);
     }
-    task.GetAwaiter().GetResult();
+    bounded.GetAwaiter().GetResult();
   }
 }
