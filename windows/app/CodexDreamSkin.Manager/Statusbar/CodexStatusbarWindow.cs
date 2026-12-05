@@ -20,6 +20,7 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
   private Bitmap? _surface, _staging;
   private nint _surfaceDc;
   private bool _retryFrame;
+  private bool _transparentBackground;
 
   public CodexStatusbarWindow()
   {
@@ -34,7 +35,8 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
     get { var p = base.CreateParams; p.ExStyle |= 0x80000; return p; } // WS_EX_LAYERED, deliberately not topmost.
   }
 
-  public void Present(StatusbarWindowTarget target, Rectangle availableSlot, StatusbarDashboard dashboard)
+  public void Present(StatusbarWindowTarget target, Rectangle availableSlot, StatusbarDashboard dashboard,
+    bool transparentBackground = false, StatusbarPalette? knownPalette = null)
   {
     bool sameOwner = _target.Handle == target.Handle && _target.ProcessId == target.ProcessId;
     if (!sameOwner && Visible) Hide();
@@ -52,18 +54,21 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
         if (Visible && !slot.Contains(_pills.Bounds)) Hide();
         return;
       }
-      var palette = StatusbarPalette.ForWindow(target.Handle);
+      var palette = knownPalette ?? StatusbarPalette.ForWindow(target.Handle);
       if (dpiChanged) Dismiss(false);
       bool changed = dpiChanged || _surface == null || _pills.Speed != next.Speed || _pills.Cache != next.Cache ||
-        _pills.SpeedText != next.SpeedText || _pills.CacheText != next.CacheText || _pills.IconSize != next.IconSize || _palette != palette;
+        _pills.SpeedText != next.SpeedText || _pills.CacheText != next.CacheText || _pills.IconSize != next.IconSize ||
+        _palette != palette || _transparentBackground != transparentBackground;
       if (!IsHandleCreated) Bounds = next.Bounds;
-      if ((changed || _retryFrame || !Visible || _pills.Bounds != next.Bounds) && !SubmitFrame(next, type, palette, dashboard, changed || _retryFrame))
+      if ((changed || _retryFrame || !Visible || _pills.Bounds != next.Bounds) &&
+          !SubmitFrame(next, type, palette, dashboard, transparentBackground, changed || _retryFrame))
       {
         if (Visible && !slot.Contains(_pills.Bounds)) Hide();
         return;
       }
       if (dpiChanged) { _type?.Dispose(); _type = type; }
       _target = target; _slot = slot; _data = dashboard; _pills = next; _palette = palette;
+      _transparentBackground = transparentBackground;
       // UpdateLayeredWindow moves/resizes the HWND directly. Synchronize WinForms without issuing a second native resize.
       if (Bounds != next.Bounds) UpdateBounds();
       if (!Visible) Show(new TargetOwner(target.Handle));
@@ -78,7 +83,8 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
 
   // Windows keeps the last complete premultiplied frame, including its transparent hit-test mask.
   // Submit position, size, text and both rounded shapes together. Changing a native HRGN first exposed a blank intermediate frame.
-  private bool SubmitFrame(StatusbarPills next, StatusbarType type, StatusbarPalette palette, StatusbarDashboard data, bool redraw)
+  private bool SubmitFrame(StatusbarPills next, StatusbarType type, StatusbarPalette palette, StatusbarDashboard data,
+    bool transparentBackground, bool redraw)
   {
     var size = next.Bounds.Size;
     if (redraw)
@@ -88,14 +94,8 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
         _staging?.Dispose();
         _staging = new Bitmap(size.Width, size.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
       }
-      using var g = Graphics.FromImage(_staging);
-      g.Clear(Color.Transparent);
-      g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-      g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-      StatusbarDraw.PaintChip(g, next.Speed, StatusbarChip.Session, next.SpeedReadout, next.IconSize,
-        _open == StatusbarChip.Session || _hover == StatusbarChip.Session, type, palette, null);
-      StatusbarDraw.PaintChip(g, next.Cache, StatusbarChip.Context, next.CacheReadout, next.IconSize,
-        _open == StatusbarChip.Context || _hover == StatusbarChip.Context, type, palette, data.CachedInputPercent);
+      StatusbarPillRenderer.Render(_staging, next, type, palette, data.CachedInputPercent, transparentBackground,
+        _hover, _open, nativeHitSurface: true);
     }
     if (_surfaceDc == 0) _surfaceDc = CreateCompatibleDC(0);
     _retryFrame = true;
@@ -127,8 +127,8 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
 
   private void RepaintReadings()
   {
-    if (Visible && !Disposing && _type != null && _data != null)
-      SubmitFrame(_pills, _type, _palette, _data, true);
+    if (Visible && !Disposing && !_transparentBackground && _type != null && _data != null)
+      SubmitFrame(_pills, _type, _palette, _data, false, true);
   }
 
   protected override void OnMouseMove(MouseEventArgs e)

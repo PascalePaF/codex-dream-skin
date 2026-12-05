@@ -14,6 +14,7 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
 {
   internal string? AverageSpeedValue { get; init; }
   internal double? CachedInputPercent { get; init; }
+  internal bool HasMeasuredSpeed { get; init; }
   internal string CachedInputValue => FormatPercent(CachedInputPercent);
 
   internal static StatusbarDashboard From(StatusbarSample sample, CodexStatusbarPreferences options)
@@ -79,6 +80,7 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
       current ? knownContext : null, ContextDetails(reading, options.Cache), rows, speeds.Select(s => s.PerSecond).ToArray(), source)
     {
       AverageSpeedValue = averageValue,
+      HasMeasuredSpeed = current && MetricFormat.IsUsableTps(speed),
       CachedInputPercent = history?.LastMeasuredCache?.Percent
     };
   }

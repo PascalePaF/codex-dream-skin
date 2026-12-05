@@ -151,7 +151,7 @@ internal sealed class StatusbarForeground
     return above == IntPtr.Zero;
   }
 
-  private static bool IsOurOverlay(IntPtr window, IntPtr owner)
+  internal static bool IsOurOverlay(IntPtr window, IntPtr owner)
   {
     if (window == IntPtr.Zero || NativeWallpaperWindows.GetWindowThreadProcessId(window, out var process) == 0 ||
         process != (uint)Environment.ProcessId) return false;

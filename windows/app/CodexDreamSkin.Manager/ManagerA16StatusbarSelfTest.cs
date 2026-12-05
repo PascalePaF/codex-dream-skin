@@ -72,6 +72,7 @@ internal static class ManagerA16StatusbarSelfTest
       Require(new StatusbarRollout(path, ThreadId).Poll(), "Recognize a desktop header with an oversized instruction block.");
       RecoverFromIndex(root.FullName, db);
       CheckSettings(settings);
+      ManagerA24StatusbarPreviewSelfTest.Run();
       CheckOverlayLifecycle();
       Require(CodexStatusbarSource.ApprovedPath(sessions.FullName, path, ThreadId) == path &&
         CodexStatusbarSource.ApprovedPath(sessions.FullName, agentPath, ThreadId) == null &&
@@ -114,8 +115,9 @@ internal static class ManagerA16StatusbarSelfTest
     File.WriteAllText(path, "{}");
     var store = new SettingsStore(path);
     var saved = store.Load();
-    Require(!saved.CodexStatusbar.Enabled && saved.CodexStatusbar.FirstToken, "Old profiles start with an idle statusbar.");
-    saved.CodexStatusbar = new() { Enabled = true, FirstToken = false, FirstText = true, AtTop = true, Cache = false };
+    Require(!saved.CodexStatusbar.Enabled && saved.CodexStatusbar.FirstToken && !saved.CodexStatusbar.TransparentBackground,
+      "Old profiles start with an idle statusbar and opaque capsules.");
+    saved.CodexStatusbar = new() { Enabled = true, TransparentBackground = true, FirstToken = false, FirstText = true, AtTop = true, Cache = false };
     store.Save(saved);
     var loaded = new SettingsStore(path).Load().CodexStatusbar;
     var sample = new StatusbarSample(new(FirstToken: 200, FirstText: 500, Total: 100, Cache: 70), "当前会话");
@@ -140,10 +142,12 @@ internal static class ManagerA16StatusbarSelfTest
       Require(CodexStatusbarRuntime.StandaloneRunning(other), "An existing standalone overlay must win.");
     Require(!CodexStatusbarRuntime.StandaloneRunning(other), "Allow integration to resume when the standalone instance exits.");
     string? status = null, summary = null;
+    StatusbarPreviewReading? currentPreview = null;
     using var runtime = new CodexStatusbarRuntime(System.Windows.Threading.Dispatcher.CurrentDispatcher,
-      (updated, text) => { status = updated; summary = text; });
+      (updated, text, preview) => { status = updated; summary = text; currentPreview = preview; });
     runtime.Update(new());
-    Require(status == "已关闭" && summary == "", "Disabled integration must stay idle.");
+    Require(status == "已关闭" && summary == "" && currentPreview == StatusbarPreviewReading.Example,
+      "Disabled integration must stay idle and provide a labelled preview sample.");
     runtime.Update(new() { Enabled = true, FirstToken = false, Speed = false, Total = false, Cache = false });
     Require(status == "等待 Codex 窗口" && summary == "", "The two composer indicators remain available with every optional detail off.");
     runtime.Update(new());

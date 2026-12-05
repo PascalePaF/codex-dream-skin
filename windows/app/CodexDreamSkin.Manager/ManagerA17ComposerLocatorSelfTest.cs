@@ -42,6 +42,30 @@ internal static class ManagerA17ComposerLocatorSelfTest
     CheckPassThroughSurface();
     CheckAlternativeToolbar();
     CheckTypingContinuity();
+    CheckInputSurfaceEvidence();
+  }
+
+  private static void CheckInputSurfaceEvidence()
+  {
+    Require(StatusbarComposerLocator.IsRequestCard("panel @container/request-card px-4") &&
+        !StatusbarComposerLocator.IsRequestCard("@max-5xl/request-card:flex-col") &&
+        !StatusbarComposerLocator.IsRequestCard("@container/request-card-history"),
+      "Only the actual request container token identifies a pending choice.");
+    Require(StatusbarComposerLocator.ElementDetached(new System.Runtime.InteropServices.COMException("",
+          unchecked((int)0x80040201))) &&
+        !StatusbarComposerLocator.ElementDetached(new System.Runtime.InteropServices.COMException("", unchecked((int)0x80004005))),
+      "An element removed by Chromium is distinct from an inconclusive provider failure.");
+    var selection = new StatusbarComposerLocator.Attachment();
+    var row = new StatusbarComposerLocator.Layout(new(60, 50, 300, 28), new(10, 50, 44, 28));
+    selection.Observe(new(StatusbarComposerLocator.RowState.Verified, row, "Chat"), 1000);
+    selection.Expire(1000 + StatusbarComposerLocator.Attachment.EvidenceLifetimeMs - 1);
+    Require(selection.Slot == row.Slot, "Short composition updates preserve a confirmed editor.");
+    selection.Expire(1000 + StatusbarComposerLocator.Attachment.EvidenceLifetimeMs);
+    selection.Observe(new(StatusbarComposerLocator.RowState.Unavailable), 8000);
+    Require(selection.Row == null && selection.Title == null, "A stalled provider cannot keep stale coordinates or rearm them.");
+    selection.Observe(new(StatusbarComposerLocator.RowState.Verified, row, "Chat"), 9000);
+    selection.Observe(new(StatusbarComposerLocator.RowState.Departed), 9001);
+    Require(selection.Slot == null, "Positive evidence of a choice or a different page bypasses the typing grace period.");
   }
 
   private static void CheckTypingContinuity()
@@ -76,7 +100,7 @@ internal static class ManagerA17ComposerLocatorSelfTest
     {
       binding.Observe(new(StatusbarComposerLocator.RowState.Unavailable));
       Require(binding.Slot == row.Slot && binding.Title == "First" && binding.Revision == first,
-        "A confirmed row and route do not expire through an arbitrary number of coarse readings, focus or IME transitions.");
+        "Repeated coarse readings inside a typing update do not revoke a confirmed row or conversation.");
     }
     binding.Observe(new(StatusbarComposerLocator.RowState.Menu, row, "First"));
     Require(binding.Slot == null && binding.Title == "First" && binding.Revision == first,

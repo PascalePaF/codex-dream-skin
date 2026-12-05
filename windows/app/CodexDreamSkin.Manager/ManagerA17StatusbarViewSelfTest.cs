@@ -39,6 +39,8 @@ internal static class ManagerA17StatusbarViewSelfTest
         RequireAlignedReadout(fractional, StatusbarChip.Session, type);
         RequireAlignedReadout(fractional, StatusbarChip.Context, type);
       }
+      foreach (var palette in new[] { StatusbarPalette.Dark, StatusbarPalette.Light })
+        RequireTransparentReadouts(fractional, dpi, type, palette);
       var changing = StatusbarPills.Arrange(slot, type, data with { SpeedValue = "37 tok/s", CachedInputPercent = 8 });
       Require(changing.Speed == screenshotPair.Speed && changing.Cache.Left == screenshotPair.Cache.Left &&
         changing.Cache.Width < screenshotPair.Cache.Width, "A short percentage only shrinks its own hit target.");
@@ -94,6 +96,34 @@ internal static class ManagerA17StatusbarViewSelfTest
         !form.Visible && SendMessage(form.Handle, 0x21, IntPtr.Zero, IntPtr.Zero) == new IntPtr(3),
         "Chips and popovers accept local clicks without taking keyboard focus or adding taskbar buttons.");
     }
+  }
+
+  private static void RequireTransparentReadouts(StatusbarPills layout, uint dpi, StatusbarType type, StatusbarPalette palette)
+  {
+    using var preview = StatusbarPillRenderer.CreatePreview(dpi, palette, true, layout.SpeedText, layout.CacheText, 99.9);
+    Require(preview is not null && preview.Size == layout.Bounds.Size, "Preview uses the native pixel layout.");
+    using var native = new Bitmap(preview!.Width, preview.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+    StatusbarPillRenderer.Render(native, layout, type, palette, 99.9, true,
+      StatusbarChip.Session, StatusbarChip.Context, nativeHitSurface: true);
+    foreach (var rect in new[] { layout.Speed, layout.Cache })
+    {
+      var padding = new Point(rect.X + type.Px(2), rect.Height / 2);
+      Require(preview.GetPixel(padding.X, padding.Y).A == 0 && native.GetPixel(padding.X, padding.Y).A == 1 &&
+        native.GetPixel(rect.X, rect.Y).A == 0, "Transparent padding remains clickable and rounded corners stay open.");
+      int opaqueUnitPixels = 0;
+      for (int y = 0; y < rect.Height; y++)
+        for (int x = rect.Left; x < rect.Right; x++)
+        {
+          var visual = preview.GetPixel(x, y);
+          var hit = native.GetPixel(x, y);
+          Require(visual.A == 0 ? hit.A <= 1 : visual.ToArgb() == hit.ToArgb(),
+            "Normal, hovered and expanded transparent views keep the exact same full-strength ink.");
+          if (x >= rect.Right - type.Px(16) && visual.A >= 230) opaqueUnitPixels++;
+        }
+      Require(opaqueUnitPixels > 0, "The numeric unit is visible at full text contrast.");
+    }
+    Require(native.GetPixel(layout.Speed.Right, layout.Speed.Height / 2).A == 0 &&
+      preview.GetPixel(layout.Speed.Right, layout.Speed.Height / 2).A == 0, "The toolbar retains its transparent input gap.");
   }
 
   private static void RequireAlignedReadout(StatusbarPills layout, StatusbarChip chip, StatusbarType type)

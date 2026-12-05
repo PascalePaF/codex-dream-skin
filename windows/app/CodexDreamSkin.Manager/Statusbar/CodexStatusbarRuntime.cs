@@ -3,11 +3,24 @@ using System.Windows.Threading;
 
 namespace CodexDreamSkin.Manager;
 
+internal sealed record StatusbarPreviewReading(string Speed, string Cache, double? CachePercent, bool HasMeasurement,
+  StatusbarPalette? Palette)
+{
+  internal static readonly StatusbarPreviewReading Example = new("52.4 tok/s", "99.5%", 99.5, false, null);
+
+  internal static StatusbarPreviewReading From(StatusbarDashboard? dashboard, StatusbarPalette? palette)
+  {
+    if (dashboard != null && (dashboard.HasMeasuredSpeed || dashboard.CachedInputPercent.HasValue))
+      return new(dashboard.SpeedValue, dashboard.CachedInputValue, dashboard.CachedInputPercent, true, palette);
+    return palette == null ? Example : Example with { Palette = palette };
+  }
+}
+
 /// <summary>Runs only while explicitly enabled and reads the visible conversation on a worker.</summary>
 internal sealed class CodexStatusbarRuntime : IDisposable
 {
   private readonly Dispatcher _dispatcher;
-  private readonly Action<string, string> _changed;
+  private readonly Action<string, string, StatusbarPreviewReading> _changed;
   private CancellationTokenSource? _session;
   private CodexStatusbarWindow? _overlay;
   private CodexStatusbarPreferences _options = new();
@@ -15,7 +28,7 @@ internal sealed class CodexStatusbarRuntime : IDisposable
   private int _shownRoute;
   private bool _disposed;
 
-  internal CodexStatusbarRuntime(Dispatcher dispatcher, Action<string, string> changed)
+  internal CodexStatusbarRuntime(Dispatcher dispatcher, Action<string, string, StatusbarPreviewReading> changed)
   { _dispatcher = dispatcher; _changed = changed; }
 
   internal void Update(CodexStatusbarPreferences options)
@@ -96,42 +109,39 @@ internal sealed class CodexStatusbarRuntime : IDisposable
           sourceStatus = completed.Source;
           if (completed.TemporarilyUnavailable) nextRead = clock.Elapsed + TimeSpan.FromMilliseconds(750);
         }
-        string status;
+        bool hasConversation = !external && target.HasValue && !string.IsNullOrWhiteSpace(title);
+        // A verified conversation can still feed the settings preview while the toolbar has no free space.
+        if (hasConversation && pendingRead == null && clock.Elapsed >= nextRead)
+        {
+          readingRoute = route;
+          nextRead = clock.Elapsed + TimeSpan.FromMilliseconds(focused ? 900 : 1400);
+          var currentTitle = title!;
+          pendingRead = Task.Run(() =>
+          {
+            try
+            {
+              source ??= new CodexStatusbarSource();
+              return source.ReadForHeader(currentTitle);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+                ArgumentException or NotSupportedException or System.Security.SecurityException)
+            {
+              return new StatusbarSample(new(), "会话记录暂不可用");
+            }
+          });
+        }
+        string status = sourceStatus;
         if (slot == null || target == null)
         {
           status = external ? "独立版 CodexStatusbar 正在运行" :
-            target == null || !focused ? "等待可见的 Codex 输入框" : "等待对话输入框工具栏的空位";
+            !hasConversation || !focused ? "等待可用的 Codex 对话输入框" : "等待对话输入框工具栏的空位";
           if (pendingRead == null && title == null)
           {
             source?.Dispose();
             source = null;
           }
         }
-        else
-        {
-          // One reader at a time. Disk/IPC work must not suspend visibility checks or
-          // expire the toolbar, and a late result may never cross a window or chat change.
-          if (!string.IsNullOrEmpty(title) && pendingRead == null && clock.Elapsed >= nextRead)
-          {
-            readingRoute = route;
-            nextRead = clock.Elapsed + TimeSpan.FromMilliseconds(focused ? 900 : 1400);
-            pendingRead = Task.Run(() =>
-            {
-              try
-              {
-                source ??= new CodexStatusbarSource();
-                return source.ReadForHeader(title);
-              }
-              catch (Exception error) when (error is IOException or UnauthorizedAccessException or
-                  ArgumentException or NotSupportedException or System.Security.SecurityException)
-              {
-                return new StatusbarSample(new(), "会话记录暂不可用");
-              }
-            });
-          }
-          status = sourceStatus;
-        }
-        var frame = new StatusbarFrame(target, slot, sample, status, route);
+        var frame = new StatusbarFrame(target, slot, sample, status, route, hasConversation);
         if (frame != previous || (slot != null && clock.Elapsed >= nextVisibilityCheck))
         {
           await _dispatcher.InvokeAsync(() =>
@@ -177,17 +187,20 @@ internal sealed class CodexStatusbarRuntime : IDisposable
   private void Present(StatusbarFrame frame)
   {
     string summary = "";
-    if (_options.Enabled && frame.Target is { } target && frame.Slot is { } slot)
+    var target = _options.Enabled ? frame.Target : null;
+    var palette = target.HasValue ? StatusbarPalette.ForWindow(target.Value.Handle) : null;
+    var dashboard = target.HasValue && (frame.HasConversation || frame.Slot.HasValue)
+      ? StatusbarDashboard.From(frame.Sample, _options) : null;
+    if (target.HasValue && frame.Slot is { } slot && dashboard != null)
     {
       if (_overlay == null || _overlay.IsDisposed) _overlay = new CodexStatusbarWindow();
       if (_shownRoute != frame.Route && _overlay.Visible) _overlay.DismissConversationDetails();
       _shownRoute = frame.Route;
-      var dashboard = StatusbarDashboard.From(frame.Sample, _options);
-      _overlay.Present(target, slot, dashboard);
+      _overlay.Present(target.Value, slot, dashboard, _options.TransparentBackground, palette);
       summary = "输出速度 " + dashboard.SpeedValue + " · 最近可测请求的输入缓存命中率 " + dashboard.CachedInputValue;
     }
     else if (_overlay?.Visible == true) _overlay.Hide();
-    _changed(frame.Status, summary);
+    _changed(frame.Status, summary, StatusbarPreviewReading.From(frame.HasConversation ? dashboard : null, palette));
   }
 
   private void Stop()
@@ -199,9 +212,9 @@ internal sealed class CodexStatusbarRuntime : IDisposable
     _overlay = null;
   }
 
-  private static StatusbarFrame Idle(string status) => new(null, null, new(new(), ""), status, 0);
+  private static StatusbarFrame Idle(string status) => new(null, null, new(new(), ""), status, 0, false);
   public void Dispose() { _disposed = true; Stop(); }
 
   private sealed record StatusbarFrame(StatusbarWindowTarget? Target, Rectangle? Slot, StatusbarSample Sample,
-    string Status, int Route);
+    string Status, int Route, bool HasConversation);
 }

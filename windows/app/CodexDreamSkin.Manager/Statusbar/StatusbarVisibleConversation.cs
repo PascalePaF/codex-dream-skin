@@ -62,7 +62,7 @@ internal sealed class StatusbarVisibleConversation
         var name = NameOf(entry.Text);
         if (name != null) return Classify(name);
       }
-      catch (Automation.ElementNotAvailableException) { }
+      catch (Exception ex) when (StatusbarComposerLocator.ElementDetached(ex)) { }
     }
     entry.Text = LocateTitle(composer, out var emptyTitlebar);
     entry.Expires = now + 8000;

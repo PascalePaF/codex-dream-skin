@@ -6,7 +6,7 @@
 
 [English](README.en.md) · [下载安装包](https://github.com/PascalePaF/codex-dream-skin/releases) · [版本记录](CUSTOM_CHANGELOG.md) · [问题反馈](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.0.A23**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
+这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.0.A24**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
 
 ## 功能
 
@@ -23,6 +23,7 @@
 - 缩略图优先加载当前可见区域，有界并行解码与内存复用减少滚动、筛选及分组切换时的重复处理，保持完整比例。
 - 设置页提供固定分类大纲，点击跳转，滚动时同步高亮当前分类。
 - 在「Codex 状态栏」中开启会话指标后，输入框显示两个各自随内容伸缩的绿色读数。点左侧输出速度（tok/s）可查看速度样本，点右侧百分比可查看最近一次请求的输入缓存命中率和上下文用量。点面板外即可收起。
+- 在同一页切换「透明」或「不透明」即可预览效果。透明时仅显示图标、数字和单位。遇到选择题或离开聊天输入框时，两项读数和详情会收起。
 - 两个详情页都能对照最近请求与整段会话的输入缓存命中率。速度详情显示最低、平均和峰值。费用估算显示美元总额，并按模型列出已核算的请求数和小计。
 - 单击托盘图标可打开或收起管理器。透出滑块在两个预览界面都有较大的拖动区。CPU、GPU 和内存读数各占一列。
 - 高分辨率动态壁纸会按播放窗口、小预览或展开画布的实际像素选择解码尺寸，自动缓存兼容的无音轨 H.264 视频副本。「设置 → 性能控制 → 低 GPU 动态壁纸播放」可将这类副本的长边限制到 1280 像素，原尺寸与平铺模式保留原片。

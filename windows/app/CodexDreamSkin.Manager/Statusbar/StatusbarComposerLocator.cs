@@ -6,7 +6,7 @@ using UiRect = System.Windows.Rect;
 namespace CodexDreamSkin.Manager;
 
 /// <summary>Measures the free space between verified controls in the visible conversation's composer.</summary>
-internal sealed class StatusbarComposerLocator : IDisposable
+internal sealed partial class StatusbarComposerLocator : IDisposable
 {
   private static readonly SemaphoreSlim Provider = new(1, 1);
   private static readonly string[] PermissionLabels =
@@ -40,8 +40,8 @@ internal sealed class StatusbarComposerLocator : IDisposable
     }
   }
 
-  // Geometry belongs to a verified owner and composer. Wall time and the foreground window
-  // do not describe that relationship; a transient provider failure cannot revoke it.
+  // Geometry belongs to a verified owner and composer. A short provider interruption may
+  // bridge a typing update. A verified departure always revokes the attachment immediately.
   internal enum RowState { Unavailable, Verified, Menu, Departed }
   internal readonly record struct Observation(RowState State, Layout? Row = null, string? Title = null);
   internal sealed class Attachment
@@ -50,11 +50,21 @@ internal sealed class StatusbarComposerLocator : IDisposable
     internal string? Title { get; private set; }
     internal bool Menu { get; private set; }
     internal long Revision { get; private set; }
+    private long _verifiedAt;
+    // Keep a short grace period for a busy UIA provider while a user composes a character.
+    internal const int EvidenceLifetimeMs = 3200;
     internal Rectangle? Slot => Menu ? null : Row?.Slot;
 
     internal void Move(int dx, int dy) => Row = Row?.Move(dx, dy);
 
-    internal void Observe(Observation result)
+    internal void Expire(long now)
+    {
+      if (Row != null && now - _verifiedAt >= EvidenceLifetimeMs) Observe(new(RowState.Departed), now);
+    }
+
+    internal void Observe(Observation result) => Observe(result, Environment.TickCount64);
+
+    internal void Observe(Observation result, long now)
     {
       if (result.State == RowState.Unavailable) return;
       if (result.State == RowState.Departed)
@@ -66,6 +76,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
         return;
       }
       if (result.Row == null || (result.Row.RequiresConversation && !IsNamedConversation(result.Title))) return;
+      _verifiedAt = now;
       if (Row == null || Title != result.Title) Revision++;
       Row = result.Row;
       Title = result.Title;
@@ -114,9 +125,10 @@ internal sealed class StatusbarComposerLocator : IDisposable
       if (foreground && !_wasForeground && _attachment.Row == null) _lastAttempt = 0;
       _wasForeground = foreground;
       var now = Environment.TickCount64;
+      _attachment.Expire(now);
       var previous = _attachment.Row;
-      int interval = previous != null ? (foreground ? 720 : 1800) :
-        !foreground ? 5000 : _misses < 2 ? 500 : 1400;
+      int interval = previous != null ? (foreground ? 380 : 1400) :
+        !foreground ? 5000 : _misses < 2 ? 380 : 900;
       if (!_busy && (_lastAttempt == 0 || now - _lastAttempt >= interval))
       {
         _lastAttempt = now;
@@ -158,6 +170,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
   {
     bool acquired = false;
     Observation result = default;
+    var started = Environment.TickCount64;
     try
     {
       token.ThrowIfCancellationRequested();
@@ -181,7 +194,8 @@ internal sealed class StatusbarComposerLocator : IDisposable
         _busy = false;
         if (!_disposed && generation == _generation && acquired)
         {
-          _attachment.Observe(result);
+          if (result.State == RowState.Departed || Environment.TickCount64 - started < Attachment.EvidenceLifetimeMs)
+            _attachment.Observe(result, started);
           _misses = _attachment.Row == null ? Math.Min(_misses + 1, 2) : 0;
         }
       }
@@ -196,7 +210,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
     if (composer != null)
     {
       try { row = ReadRow(composer, target, previous, token, out definitive); }
-      catch (ElementNotAvailableException) { composer = null; }
+      catch (Exception ex) when (ElementDetached(ex)) { _composer = composer = null; definitive = true; }
     }
     if (row == null)
     {
@@ -223,6 +237,9 @@ internal sealed class StatusbarComposerLocator : IDisposable
     }
     _composer = composer;
     var controls = row.Controls!;
+    var surface = InspectInputSurface(controls, target, token);
+    if (surface != InputSurface.Chat)
+      return surface == InputSurface.Blocked ? new(RowState.Departed) : default;
     bool sameEditor = previous?.Controls is { } old &&
       SameElement(old.Composer, controls.Composer) && SameElement(old.Editor, controls.Editor);
     bool continuing = previous != null && CanFollowMeasuredRow(previous, row, sameEditor &&
@@ -259,7 +276,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
   private static bool SameElement(AutomationElement first, AutomationElement second)
   {
     try { return ReferenceEquals(first, second) || Automation.Compare(first, second); }
-    catch (ElementNotAvailableException) { return false; }
+    catch (Exception ex) when (ElementDetached(ex)) { return false; }
   }
 
   internal static bool SameToolbar(Layout previous, Layout observed) => previous.Slot == observed.Slot &&
@@ -298,6 +315,9 @@ internal sealed class StatusbarComposerLocator : IDisposable
     ArgumentException or NotSupportedException or System.ComponentModel.Win32Exception or TimeoutException or
     UnauthorizedAccessException or System.Security.SecurityException;
 
+  internal static bool ElementDetached(Exception error) => error is ElementNotAvailableException ||
+    error is COMException { HResult: unchecked((int)0x80040201) }; // UIA_E_ELEMENTNOTAVAILABLE
+
   private static CacheRequest Properties(TreeScope scope)
   {
     var request = new CacheRequest { TreeScope = scope, TreeFilter = Automation.RawViewCondition };
@@ -305,6 +325,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
     request.Add(AutomationElement.BoundingRectangleProperty);
     request.Add(AutomationElement.ClassNameProperty);
     request.Add(AutomationElement.IsOffscreenProperty);
+    request.Add(AutomationElement.IsEnabledProperty);
     return request;
   }
 
@@ -384,7 +405,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
           {
             token.ThrowIfCancellationRequested();
             var childCss = tail.Cached.ClassName;
-            if (IsComposer(childCss)) return tail;
+            if (IsComposer(childCss) && !tail.Cached.IsOffscreen && ToRect(tail.Cached.BoundingRectangle).IntersectsWith(client)) return tail;
             if (!childCss.StartsWith("footer-", StringComparison.OrdinalIgnoreCase) &&
                 !childCss.Contains("--thread-composer-bottom-inset", StringComparison.Ordinal)) continue;
             var nested = SearchContainers(tail, client, request, depth + 1, ref remaining, ref sawPage, token);
@@ -409,7 +430,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
     var cache = Properties(TreeScope.Element | TreeScope.Children);
     var container = composer.GetUpdatedCache(cache);
     var body = ToRect(container.Cached.BoundingRectangle);
-    if (!IsComposer(container.Cached.ClassName) || container.Cached.IsOffscreen || !body.IntersectsWith(target.Bounds))
+    if (!IsComposer(container.Cached.ClassName) || container.Cached.IsOffscreen || !container.Cached.IsEnabled || !body.IntersectsWith(target.Bounds))
     {
       definitive = true;
       return null;
@@ -419,14 +440,14 @@ internal sealed class StatusbarComposerLocator : IDisposable
     var editor = Rectangle.Empty;
     AutomationElement? editorElement = null;
     bool otherEditor = false;
+    bool blockedEditor = false;
     int visited = 0;
-    if (!Collect(container, 0)) return null;
+    if (!Collect(container, 0)) { definitive = blockedEditor; return null; }
     if (editor.IsEmpty || editorElement == null)
     {
       // A partial accessibility frame can expose the toolbar before its editor.
       // A replacement input or a detached/offscreen original is actual evidence.
-      definitive = otherEditor || (container.CachedChildren.Count > 0 && previous?.Controls is { } earlier &&
-        LostEditorAndAnchors(earlier));
+      definitive = otherEditor || (previous?.Controls is { } earlier && LostEditor(earlier.Editor));
       return null;
     }
     // Read only action labels in the composer's bottom row. The editor, transcript,
@@ -465,9 +486,12 @@ internal sealed class StatusbarComposerLocator : IDisposable
         var bounds = ToRect(data.BoundingRectangle);
         if (data.IsOffscreen || bounds.IsEmpty || !bounds.IntersectsWith(body)) continue;
         var type = data.ControlType;
+        if (IsRequestCard(data.ClassName) || type == ControlType.RadioButton || type == ControlType.CheckBox)
+        { blockedEditor = true; return false; }
         if ((type == ControlType.Edit || type == ControlType.Document || type == ControlType.Group || type == ControlType.Pane) &&
             data.ClassName.Contains("ProseMirror", StringComparison.Ordinal))
         {
+          if (!data.IsEnabled || ReadOnlyEditor(child)) { blockedEditor = true; return false; }
           if (editorElement != null) return false;
           editorElement = child;
           editor = bounds;
@@ -486,14 +510,10 @@ internal sealed class StatusbarComposerLocator : IDisposable
     }
   }
 
-  private static bool LostEditorAndAnchors(RowControls controls)
+  private static bool LostEditor(AutomationElement editor)
   {
-    static bool Gone(AutomationElement element)
-    {
-      try { return element.Current.IsOffscreen || ToRect(element.Current.BoundingRectangle).IsEmpty; }
-      catch (ElementNotAvailableException) { return true; }
-    }
-    return Gone(controls.Editor) && Gone(controls.Left) && Gone(controls.Right);
+    try { return editor.Current.IsOffscreen || !editor.Current.IsEnabled || ToRect(editor.Current.BoundingRectangle).IsEmpty; }
+    catch (Exception ex) when (ElementDetached(ex)) { return true; }
   }
 
   internal static bool ConfirmsLostSpace(Layout? previous, Rectangle editor, ToolbarButton[] controls, IEnumerable<Rectangle> occupied)

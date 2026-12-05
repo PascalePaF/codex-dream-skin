@@ -36,6 +36,13 @@ internal static class ManagerA17MetricsSelfTest
     Item("one", "d", "McpToolCall", 8000, 12000);
     Event(state, new { type = "task_complete", turn_id = "one", time_to_first_token_ms = 150, duration_ms = 12000 });
     var first = Dashboard();
+    var preview = StatusbarPreviewReading.From(first, StatusbarPalette.Dark);
+    Require(preview is { HasMeasurement: true, Speed: "40 tok/s", Cache: "40%" } &&
+      StatusbarPreviewReading.From(Dashboard("最近的桌面会话"), null) == StatusbarPreviewReading.Example,
+      "Only a verified current conversation supplies the live preview.");
+    var zeroCache = StatusbarPreviewReading.From(first with { HasMeasuredSpeed = false, SpeedValue = "— tok/s", CachedInputPercent = 0 }, null);
+    Require(zeroCache is { HasMeasurement: true, Speed: "— tok/s", Cache: "0%", CachePercent: 0 },
+      "A measured zero cache hit is live even while speed is unknown.");
     Require(first.ContextValue == "40%" && first.ContextRows.Any(row => row is { Label: "剩余空间", Value: "600" }) &&
       first.ContextRows.Any(row => row is { Label: "复用输入", Percent: 40 }) &&
       first.ContextRows.Any(row => row is { Label: "新输入", Percent: 60, Section: "占最近请求输入" }) &&

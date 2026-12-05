@@ -5,6 +5,7 @@ namespace CodexDreamSkin.Manager;
 internal sealed record CodexStatusbarPreferences
 {
   public bool Enabled { get; set; }
+  public bool TransparentBackground { get; set; }
   public bool FirstToken { get; set; } = true;
   public bool FirstText { get; set; }
   public bool Total { get; set; } = true;

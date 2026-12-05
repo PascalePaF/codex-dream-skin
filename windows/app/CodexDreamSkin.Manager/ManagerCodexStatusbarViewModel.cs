@@ -10,11 +10,17 @@ internal sealed partial class ManagerViewModel
   private CodexStatusbarPreferences StatusbarOptions => _settings.CodexStatusbar ?? new();
   public string StatusbarState => _codexStatusbarState;
   public string StatusbarSummary => _codexStatusbarSummary;
+  public StatusbarPreviewReading StatusbarPreview { get; private set; } = StatusbarPreviewReading.Example;
 
   public bool StatusbarEnabled
   {
     get => StatusbarOptions.Enabled;
     set => SetStatusbar(StatusbarOptions with { Enabled = value });
+  }
+  public bool StatusbarTransparentBackground
+  {
+    get => StatusbarOptions.TransparentBackground;
+    set => SetStatusbar(StatusbarOptions with { TransparentBackground = value });
   }
   public bool StatusbarFirstToken
   {
@@ -40,10 +46,11 @@ internal sealed partial class ManagerViewModel
   internal void InitializeCodexStatusbar()
   {
     if (_codexStatusbar != null) return;
-    _codexStatusbar = new CodexStatusbarRuntime(Dispatcher.CurrentDispatcher, (status, summary) =>
+    _codexStatusbar = new CodexStatusbarRuntime(Dispatcher.CurrentDispatcher, (status, summary, preview) =>
     {
       if (status != _codexStatusbarState) { _codexStatusbarState = status; Changed(nameof(StatusbarState)); }
       if (summary != _codexStatusbarSummary) { _codexStatusbarSummary = summary; Changed(nameof(StatusbarSummary)); }
+      if (preview != StatusbarPreview) { StatusbarPreview = preview; Changed(nameof(StatusbarPreview)); }
     });
     _codexStatusbar.Update(StatusbarOptions);
   }

@@ -1,4 +1,7 @@
+using System.Buffers;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 
 namespace CodexDreamSkin.Manager;
 
@@ -16,15 +19,17 @@ internal sealed record StatusbarPalette(Color Surface, Color Border, Color Key, 
     Color.FromArgb(83, 93, 88), Color.FromArgb(137, 201, 158), Color.FromArgb(34, 99, 56),
     Color.FromArgb(241, 246, 241), Color.FromArgb(231, 242, 232), Color.FromArgb(210, 231, 213));
 
-  internal static StatusbarPalette ForWindow(IntPtr handle)
+  internal static StatusbarPalette ForTheme(bool light)
   {
     if (SystemInformation.HighContrast)
       return new(SystemColors.Window, SystemColors.WindowText, SystemColors.WindowText,
         SystemColors.WindowText, SystemColors.HotTrack, SystemColors.WindowText,
         SystemColors.Window, SystemColors.Window, SystemColors.Control);
-    return NativeWallpaperWindows.DwmGetWindowAttribute(handle, 20, out var dark, 4) == 0 && dark == 0
-      ? Light : Dark;
+    return light ? Light : Dark;
   }
+
+  internal static StatusbarPalette ForWindow(IntPtr handle) => ForTheme(!SystemInformation.HighContrast &&
+    NativeWallpaperWindows.DwmGetWindowAttribute(handle, 20, out var dark, 4) == 0 && dark == 0);
 }
 
 internal sealed class StatusbarType : IDisposable
@@ -120,11 +125,14 @@ internal readonly record struct StatusbarPills(Rectangle Bounds, Rectangle Speed
   internal Rectangle Chip(StatusbarChip chip) => chip == StatusbarChip.Session ? Speed : Cache;
 
   internal static StatusbarPills Arrange(Rectangle slot, StatusbarType type, StatusbarDashboard data)
+    => Arrange(slot, type, data.SpeedValue, data.CachedInputValue);
+
+  internal static StatusbarPills Arrange(Rectangle slot, StatusbarType type, string speedText, string cacheText)
   {
     int h = Math.Min(type.Px(28), slot.Height);
     if (h < type.Px(18) || slot.Width <= 0) return default;
-    var speed = new StatusbarReadout(data.SpeedValue, type);
-    var cache = new StatusbarReadout(data.CachedInputValue, type);
+    var speed = new StatusbarReadout(speedText, type);
+    var cache = new StatusbarReadout(cacheText, type);
     int gap = type.Px(2);
     int minPadding = type.Px(2), minTarget = type.Px(24);
     int spare = slot.Width - gap - speed.Width - cache.Width;
@@ -169,14 +177,17 @@ internal static class StatusbarDraw
     return p;
   }
 
+  internal static Color ReadoutInk(StatusbarPalette palette) =>
+    palette == StatusbarPalette.Dark ? Color.FromArgb(122, 174, 102) : palette.Green;
+
   internal static void PaintChip(Graphics g, Rectangle bounds, StatusbarChip chip, StatusbarReadout readout,
-    int iconSize, bool hot, StatusbarType type, StatusbarPalette colors, double? percent)
+    int iconSize, bool hot, StatusbarType type, StatusbarPalette colors, double? percent, bool transparencyMask = false)
   {
-    Color ink = colors == StatusbarPalette.Dark ? Color.FromArgb(122, 174, 102) : colors.Green;
+    Color ink = transparencyMask ? Color.White : ReadoutInk(colors);
     using var shape = Capsule(bounds);
-    using var fill = new SolidBrush(hot ? colors.Hover : colors.ChipFill);
+    using var fill = new SolidBrush(transparencyMask ? Color.Red : hot ? colors.Hover : colors.ChipFill);
     g.FillPath(fill, shape);
-    if (SystemInformation.HighContrast)
+    if (!transparencyMask && SystemInformation.HighContrast)
     {
       using var edge = new Pen(ink, Math.Max(1, type.Scale));
       g.DrawPath(edge, shape);
@@ -227,5 +238,73 @@ internal static class StatusbarDraw
       using var outline = new Pen(SystemColors.WindowText);
       g.DrawRectangle(outline, bounds.X, bounds.Y, bounds.Width - 1, bounds.Height - 1);
     }
+  }
+}
+
+internal static class StatusbarPillRenderer
+{
+  internal static Bitmap? CreatePreview(uint dpi, StatusbarPalette palette, bool transparentBackground,
+    string speedText, string cacheText, double? cachedInputPercent, int availableWidth = int.MaxValue)
+  {
+    using var type = new StatusbarType(dpi);
+    var layout = StatusbarPills.Arrange(new Rectangle(0, 0, availableWidth, type.Px(28)), type, speedText, cacheText);
+    if (!layout.Available) return null;
+    var bitmap = new Bitmap(layout.Bounds.Width, layout.Bounds.Height, PixelFormat.Format32bppPArgb);
+    try
+    {
+      Render(bitmap, layout, type, palette, cachedInputPercent, transparentBackground);
+      return bitmap;
+    }
+    catch { bitmap.Dispose(); throw; }
+  }
+
+  internal static void Render(Bitmap image, StatusbarPills layout, StatusbarType type, StatusbarPalette palette,
+    double? cachedInputPercent, bool transparentBackground, StatusbarChip? hover = null, StatusbarChip? open = null,
+    bool nativeHitSurface = false)
+  {
+    using (var g = Graphics.FromImage(image))
+    {
+      // GDI text on a transparent bitmap does not preserve alpha. Draw independent coverage channels first.
+      g.Clear(transparentBackground ? Color.Black : Color.Transparent);
+      g.SmoothingMode = SmoothingMode.AntiAlias;
+      g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+      StatusbarDraw.PaintChip(g, layout.Speed, StatusbarChip.Session, layout.SpeedReadout, layout.IconSize,
+        hover == StatusbarChip.Session || open == StatusbarChip.Session, type, palette, null, transparentBackground);
+      StatusbarDraw.PaintChip(g, layout.Cache, StatusbarChip.Context, layout.CacheReadout, layout.IconSize,
+        hover == StatusbarChip.Context || open == StatusbarChip.Context, type, palette, cachedInputPercent, transparentBackground);
+    }
+    if (transparentBackground) ApplyCoverage(image, palette, nativeHitSurface);
+  }
+
+  private static void ApplyCoverage(Bitmap image, StatusbarPalette palette, bool nativeHitSurface)
+  {
+    Color ink = StatusbarDraw.ReadoutInk(palette);
+    // Zero alpha passes pointer input through a layered HWND. Only its rounded padding uses 1/255 alpha.
+    // The settings image has no hit plane. Gap and corner pixels stay completely transparent on both surfaces.
+    int padding = nativeHitSurface ? (palette.ChipFill.GetBrightness() >= .5f ? 0x01010101 : 0x01000000) : 0;
+    int width = image.Width, height = image.Height;
+    int[] row = ArrayPool<int>.Shared.Rent(width);
+    try
+    {
+      var bits = image.LockBits(new Rectangle(Point.Empty, image.Size), ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
+      try
+      {
+        for (int y = 0; y < height; y++)
+        {
+          var address = bits.Scan0 + y * bits.Stride;
+          Marshal.Copy(address, row, 0, width);
+          for (int x = 0; x < width; x++)
+          {
+            int mask = row[x], alpha = (mask >> 8) & 255;
+            if (alpha == 0) row[x] = (mask & 0xFF0000) != 0 ? padding : 0;
+            else row[x] = (alpha << 24) | (((ink.R * alpha + 127) / 255) << 16) |
+              (((ink.G * alpha + 127) / 255) << 8) | ((ink.B * alpha + 127) / 255);
+          }
+          Marshal.Copy(row, 0, address, width);
+        }
+      }
+      finally { image.UnlockBits(bits); }
+    }
+    finally { ArrayPool<int>.Shared.Return(row); }
   }
 }
