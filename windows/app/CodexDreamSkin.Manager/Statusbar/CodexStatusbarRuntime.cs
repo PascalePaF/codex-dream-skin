@@ -47,17 +47,17 @@ internal sealed class CodexStatusbarRuntime : IDisposable
   private async Task FollowAsync(CancellationToken token)
   {
     var foreground = new StatusbarForeground();
-    using var locator = new StatusbarComposerLocator(StatusbarVisibleConversation.ReadHeader);
+    using var locator = new StatusbarComposerLocator();
     CodexStatusbarSource? source = null;
     Task<StatusbarSample>? pendingRead = null;
     int readingRoute = -1;
     StatusbarFrame? previous = null;
     var sample = new StatusbarSample(new(), "");
+    string sourceStatus = sample.Source;
     var clock = Stopwatch.StartNew();
     var nextRead = TimeSpan.Zero;
     var nextVisibilityCheck = TimeSpan.Zero;
-    TimeSpan? hiddenSince = null;
-    string? previousTitle = null;
+    long previousRevision = -1;
     var previousWindow = IntPtr.Zero;
     int route = 0;
     try
@@ -68,7 +68,9 @@ internal sealed class CodexStatusbarRuntime : IDisposable
         bool external = StandaloneRunning();
         if (external || target == null) locator.Reset();
         string? title = null;
-        var slot = !external && target is { } active ? locator.Find(active, out title) : null;
+        long revision = -1;
+        var slot = !external && target is { } active ? locator.Find(active, out title, out revision) : null;
+        if (slot.HasValue && target.HasValue) foreground.ConfirmAttachment(target.Value);
         bool focused = target.HasValue && NativeWallpaperWindows.GetForegroundWindow() == target.Value.Handle;
         StatusbarSample? completed = null;
         if (pendingRead is { IsCompleted: true })
@@ -76,25 +78,30 @@ internal sealed class CodexStatusbarRuntime : IDisposable
           completed = await pendingRead.ConfigureAwait(false);
           pendingRead = null;
         }
+        // A temporarily open menu, IME, or another application's cover is not a new chat.
+        // Only a change of the verified owner or conversation invalidates in-flight data.
+        var owner = external ? IntPtr.Zero : target?.Handle ?? IntPtr.Zero;
+        if (previousRevision != revision || previousWindow != owner)
+        {
+          previousRevision = revision;
+          previousWindow = owner;
+          nextRead = TimeSpan.Zero;
+          route++;
+          sample = new(new(), "等待当前会话记录");
+          sourceStatus = sample.Source;
+        }
+        if (completed != null && readingRoute == route)
+        {
+          sample = MergeReading(sample, completed);
+          sourceStatus = completed.Source;
+          if (completed.TemporarilyUnavailable) nextRead = clock.Elapsed + TimeSpan.FromMilliseconds(750);
+        }
         string status;
         if (slot == null || target == null)
         {
           status = external ? "独立版 CodexStatusbar 正在运行" :
             target == null || !focused ? "等待可见的 Codex 输入框" : "等待对话输入框工具栏的空位";
-          hiddenSince ??= clock.Elapsed;
-          // Hide immediately on a blocked toolbar, but keep its sampled numbers private
-          // through a brief redraw. They are reused only after the exact owner and title
-          // are both verified again; a changed or missing title resets them below.
-          if (previousWindow != IntPtr.Zero && (external || target?.Handle != previousWindow ||
-              clock.Elapsed - hiddenSince >= TimeSpan.FromSeconds(2)))
-          {
-            previousWindow = IntPtr.Zero;
-            previousTitle = null;
-            nextRead = TimeSpan.Zero;
-            sample = new(new(), "");
-            route++;
-          }
-          if (pendingRead == null && (external || clock.Elapsed - hiddenSince >= TimeSpan.FromSeconds(6)))
+          if (pendingRead == null && title == null)
           {
             source?.Dispose();
             source = null;
@@ -102,21 +109,6 @@ internal sealed class CodexStatusbarRuntime : IDisposable
         }
         else
         {
-          hiddenSince = null;
-          if (previousTitle != title || previousWindow != target.Value.Handle)
-          {
-            previousTitle = title;
-            previousWindow = target.Value.Handle;
-            nextRead = TimeSpan.Zero;
-            route++;
-            sample = new(new(), "等待当前会话记录");
-          }
-          if (completed != null && readingRoute == route)
-          {
-            sample = completed;
-            if (sample.Source == "会话记录暂不可用")
-              nextRead = clock.Elapsed + TimeSpan.FromSeconds(4);
-          }
           // One reader at a time. Disk/IPC work must not suspend visibility checks or
           // expire the toolbar, and a late result may never cross a window or chat change.
           if (!string.IsNullOrEmpty(title) && pendingRead == null && clock.Elapsed >= nextRead)
@@ -137,7 +129,7 @@ internal sealed class CodexStatusbarRuntime : IDisposable
               }
             });
           }
-          status = sample.Source;
+          status = sourceStatus;
         }
         var frame = new StatusbarFrame(target, slot, sample, status, route);
         if (frame != previous || (slot != null && clock.Elapsed >= nextVisibilityCheck))
@@ -149,9 +141,7 @@ internal sealed class CodexStatusbarRuntime : IDisposable
           previous = frame;
           nextVisibilityCheck = clock.Elapsed + TimeSpan.FromMilliseconds(750);
         }
-        bool brieflyHidden = focused && target?.Handle == previousWindow && hiddenSince.HasValue &&
-          clock.Elapsed - hiddenSince.Value < TimeSpan.FromSeconds(2);
-        await Task.Delay(brieflyHidden ? 110 : focused || slot.HasValue ? 320 : 1000, token).ConfigureAwait(false);
+        await Task.Delay(focused || slot.HasValue ? 320 : 1000, token).ConfigureAwait(false);
       }
     }
     finally
@@ -160,6 +150,13 @@ internal sealed class CodexStatusbarRuntime : IDisposable
       finally { source?.Dispose(); }
     }
   }
+
+  // The caller has already matched the official HWND and attachment revision.
+  // Only a source that has positively re-identified the same local thread can retain its last reading.
+  internal static StatusbarSample MergeReading(StatusbarSample previous, StatusbarSample current) =>
+    current.TemporarilyUnavailable && current.ConfirmedThreadId != null &&
+      string.Equals(previous.ConfirmedThreadId, current.ConfirmedThreadId, StringComparison.OrdinalIgnoreCase) ?
+      previous : current;
 
   internal static bool StandaloneRunning(string name = @"Local\CodexStatusbar.SingleInstance")
   {

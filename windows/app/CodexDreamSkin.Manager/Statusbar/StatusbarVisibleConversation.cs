@@ -8,6 +8,7 @@ namespace CodexDreamSkin.Manager;
 internal sealed class StatusbarVisibleConversation
 {
   private sealed class HeaderElement { internal Automation.AutomationElement? Text; internal long Expires; }
+  internal readonly record struct HeaderReading(string? Title, bool Untitled = false, bool NoConversation = false);
   private static readonly ConditionalWeakTable<Automation.AutomationElement, HeaderElement> Headers = new();
   private readonly string _database;
   private string? _header, _id;
@@ -47,7 +48,9 @@ internal sealed class StatusbarVisibleConversation
     return _id;
   }
 
-  internal static string? ReadHeader(Automation.AutomationElement composer)
+  internal static string? ReadHeader(Automation.AutomationElement composer) => InspectHeader(composer).Title;
+
+  internal static HeaderReading InspectHeader(Automation.AutomationElement composer)
   {
     // UIA can change the node or its name when the user switches chats. Cache the node, never its text.
     var entry = Headers.GetValue(composer, static _ => new HeaderElement());
@@ -57,14 +60,19 @@ internal sealed class StatusbarVisibleConversation
       try
       {
         var name = NameOf(entry.Text);
-        if (name != null) return name;
+        if (name != null) return Classify(name);
       }
       catch (Automation.ElementNotAvailableException) { }
     }
-    entry.Text = LocateTitle(composer);
+    entry.Text = LocateTitle(composer, out var emptyTitlebar);
     entry.Expires = now + 8000;
-    return entry.Text == null ? null : NameOf(entry.Text);
+    if (entry.Text == null) return new(null, Untitled: emptyTitlebar);
+    var current = NameOf(entry.Text);
+    return current == null ? default : Classify(current);
   }
+
+  internal static HeaderReading Classify(string name) => StatusbarComposerLocator.IsNamedConversation(name) ? new(name) :
+    name.Trim().ToLowerInvariant() is "设置" or "設定" or "settings" ? new(null, NoConversation: true) : new(null, Untitled: true);
 
   private static string? NameOf(Automation.AutomationElement text)
   {
@@ -74,8 +82,9 @@ internal sealed class StatusbarVisibleConversation
     return string.IsNullOrWhiteSpace(name) || name.Length > 256 ? null : name;
   }
 
-  private static Automation.AutomationElement? LocateTitle(Automation.AutomationElement composer)
+  private static Automation.AutomationElement? LocateTitle(Automation.AutomationElement composer, out bool emptyTitlebar)
   {
+    emptyTitlebar = false;
     var walker = Automation.TreeWalker.RawViewWalker;
     bool reachedContent = false;
     var ancestor = composer;
@@ -89,15 +98,18 @@ internal sealed class StatusbarVisibleConversation
       for (var sibling = 0; branch != null && sibling < 9; sibling++, branch = walker.GetNextSibling(branch))
       {
         if (branch.Current.ClassName?.Contains("anchor-scope:--titlebar-end-controls", StringComparison.Ordinal) == true)
-          return ReadTitleBranch(branch, walker);
+          return ReadTitleBranch(branch, walker, out emptyTitlebar);
       }
       if (ancestor.Current.ControlType == Automation.ControlType.Document) break;
     }
     return null;
   }
 
-  private static Automation.AutomationElement? ReadTitleBranch(Automation.AutomationElement header, Automation.TreeWalker walker)
+  private static Automation.AutomationElement? ReadTitleBranch(Automation.AutomationElement header, Automation.TreeWalker walker,
+      out bool emptyTitlebar)
   {
+    emptyTitlebar = false;
+    bool populatedTitlebar = false, sawTitle = false, truncated = false;
     var pending = new Queue<(Automation.AutomationElement Element, int Depth, bool InToolbar)>();
     pending.Enqueue((header, 0, false));
     Automation.AutomationElement? title = null;
@@ -110,6 +122,7 @@ internal sealed class StatusbarVisibleConversation
       if (inTitleToolbar && css.Split(' ', StringSplitOptions.RemoveEmptyEntries)
           .Contains("text-conversation-title", StringComparer.Ordinal))
       {
+        sawTitle = true;
         var text = walker.GetFirstChild(element);
         if (text?.Current.ControlType != Automation.ControlType.Text || text.Current.IsOffscreen ||
             walker.GetNextSibling(text) != null || title != null) return null;
@@ -119,13 +132,16 @@ internal sealed class StatusbarVisibleConversation
       if (depth >= 7 || (current.ControlType != Automation.ControlType.ToolBar &&
           current.ControlType != Automation.ControlType.Group)) continue;
       var child = walker.GetFirstChild(element);
+      if (inTitleToolbar && child != null) populatedTitlebar = true;
       for (int i = 0; child != null && i < 12; i++, child = walker.GetNextSibling(child))
       {
         var type = child.Current.ControlType;
         if (type == Automation.ControlType.Group || type == Automation.ControlType.ToolBar)
           pending.Enqueue((child, depth + 1, inTitleToolbar));
       }
+      if (child != null) truncated = true;
     }
+    emptyTitlebar = pending.Count == 0 && !truncated && populatedTitlebar && !sawTitle;
     return pending.Count == 0 ? title : null;
   }
 

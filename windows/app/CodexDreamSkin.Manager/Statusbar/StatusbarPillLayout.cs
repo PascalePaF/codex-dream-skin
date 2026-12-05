@@ -32,6 +32,10 @@ internal sealed class StatusbarType : IDisposable
   internal readonly Font Normal, Strong, Small, Heading, Readout;
   internal readonly float Scale;
   internal readonly int DigitWidth;
+  internal readonly int CompactRateWidth;
+  private readonly int[] _digitAdvances;
+  private int _measuredHeight;
+  private float _digitMidline;
 
   internal StatusbarType(uint dpi)
   {
@@ -41,10 +45,34 @@ internal sealed class StatusbarType : IDisposable
     Small = new Font("Segoe UI", 11 * Scale, FontStyle.Regular, GraphicsUnit.Pixel);
     Heading = new Font("Segoe UI", 20 * Scale, FontStyle.Bold, GraphicsUnit.Pixel);
     Readout = new Font("Segoe UI Semibold", 12 * Scale, FontStyle.Regular, GraphicsUnit.Pixel);
-    DigitWidth = Enumerable.Range('0', 10).Max(i => StatusbarDraw.TextWidth(((char)i).ToString(), Readout));
+    _digitAdvances = Enumerable.Range('0', 10).Select(i => StatusbarDraw.TextWidth(((char)i).ToString(), Readout)).ToArray();
+    DigitWidth = _digitAdvances.Max();
+    CompactRateWidth = StatusbarDraw.ReadoutWidth("99.9 tok/s", this);
   }
 
   internal int Px(double logical) => (int)Math.Round(logical * Scale, MidpointRounding.AwayFromZero);
+  internal int IconGap => (int)Math.Floor(5 * Scale); // The anti-aliased ring and numeral supply the remaining optical space.
+  internal int LeadingCellInset(string text) => text.Length > 0 && char.IsAsciiDigit(text[0])
+    ? (DigitWidth - _digitAdvances[text[0] - '0']) / 2 : 0;
+
+  internal float DigitMidline(int height)
+  {
+    if (_measuredHeight == height) return _digitMidline;
+    // GDI centers the font line box. The visible numbers sit above that midpoint by a DPI-dependent fraction.
+    using var sample = new Bitmap(3 * DigitWidth, height);
+    using (var g = Graphics.FromImage(sample))
+    {
+      g.Clear(Color.Black);
+      g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+      TextRenderer.DrawText(g, "08", Readout, new Rectangle(Point.Empty, sample.Size), Color.White, StatusbarDraw.TextFlags);
+    }
+    int top = height, bottom = -1;
+    for (int y = 0; y < height; y++)
+      for (int x = 0; x < sample.Width; x++)
+        if (sample.GetPixel(x, y).G >= 56) { top = Math.Min(top, y); bottom = y; break; }
+    _measuredHeight = height;
+    return _digitMidline = bottom >= top ? (top + bottom) / 2f : (height - 1) / 2f;
+  }
   public void Dispose() { Normal.Dispose(); Strong.Dispose(); Small.Dispose(); Heading.Dispose(); Readout.Dispose(); }
 }
 
@@ -64,10 +92,11 @@ internal readonly record struct StatusbarPills(Rectangle Bounds, Rectangle Speed
     int gap = type.Px(2);
     int halfSlot = (slot.Width - gap) / 2;
     int content = Math.Max(StatusbarDraw.ReadoutWidth(speed, type), StatusbarDraw.ReadoutWidth(cache, type));
-    int inset = type.Px(2);
-    int iconGap = type.Px(3);
+    int inset = type.Px(1);
+    int iconGap = type.IconGap;
     // Both hit targets use the compact cache pill's width. Only a reading too long for that cell expands the pair.
-    int width = Math.Min(halfSlot, Math.Max(type.Px(75), content + type.Px(14) + iconGap + 2 * inset));
+    int desired = content <= type.CompactRateWidth ? type.Px(75) : Math.Max(type.Px(75), content + type.Px(14) + iconGap + 2 * inset);
+    int width = Math.Min(halfSlot, desired);
     int inside = width - 2 * inset;
     if (inside < content) return default;
     int iconSize = Math.Min(type.Px(16), inside - content - iconGap);
@@ -127,12 +156,13 @@ internal static class StatusbarDraw
       using var edge = new Pen(ink, Math.Max(1, type.Scale));
       g.DrawPath(edge, shape);
     }
-    int iconAdvance = iconSize == 0 ? 0 : iconSize + type.Px(3);
+    // A narrow leading digit (notably 1) already has space on its tabular advance. Count it in the optical gap.
+    int iconAdvance = iconSize == 0 ? 0 : iconSize + type.IconGap - type.LeadingCellInset(text);
     int x = bounds.Left + (bounds.Width - ReadoutWidth(text, type) - iconAdvance) / 2;
     if (iconSize > 0)
     {
       float u = iconSize / 24f;
-      var icon = new RectangleF(x + 2.4f * u, bounds.Top + (bounds.Height - iconSize) / 2f + 2.4f * u,
+      var icon = new RectangleF(x + 2.4f * u, bounds.Top + type.DigitMidline(bounds.Height) - 9.6f * u,
         19.2f * u, 19.2f * u);
       using var pen = new Pen(ink, Math.Max(1.4f, 2.4f * u))
       { StartCap = LineCap.Round, EndCap = LineCap.Round };

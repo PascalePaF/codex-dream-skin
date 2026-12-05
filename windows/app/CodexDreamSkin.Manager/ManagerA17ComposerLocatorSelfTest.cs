@@ -50,35 +50,61 @@ internal static class ManagerA17ComposerLocatorSelfTest
     var right = new Rectangle(725, 500, 96, 28);
     var row = new StatusbarComposerLocator.Layout(new Rectangle(271, 500, 440, 28), left, PermissionRight: right);
     var editor = new Rectangle(180, 455, 720, 38);
-    Require(StatusbarComposerLocator.CanRecheckEditingRow(row, row, 700) &&
-        StatusbarComposerLocator.MatchesFocusedRow(row, true, editor, left, right) &&
-        StatusbarComposerLocator.MatchesFocusedRow(row, true, Rectangle.FromLTRB(180, 360, 875, 493), left, right),
-      "A taller focused editor can preserve its unchanged measured toolbar.");
-    Require(!StatusbarComposerLocator.MatchesFocusedRow(row, false, editor, left, right) &&
-        !StatusbarComposerLocator.MatchesFocusedRow(row, true, editor with { Height = 90 }, left, right) &&
-        !StatusbarComposerLocator.MatchesFocusedRow(row, true, editor, left, right with { X = right.X - 24 }),
-      "Losing edit focus, an editor into the toolbar, or a relocated model stops reuse.");
-    Require(!StatusbarComposerLocator.CanRecheckEditingRow(row, row with { Slot = row.Slot with { Width = 220 } }, 150) &&
-        !StatusbarComposerLocator.CanRecheckEditingRow(row, row with { Model = right }, 150) &&
-        !StatusbarComposerLocator.CanRecheckEditingRow(row, row with { Anchor = left with { X = 215 } }, 150) &&
-        !StatusbarComposerLocator.CanRecheckEditingRow(row, row, 3100),
-      "Changed bounds, another toolbar kind, or expired evidence require a new measurement.");
-    Require(StatusbarComposerLocator.CanRecheckEditingRow(row, null, 700) &&
-        !StatusbarComposerLocator.CanRecheckEditingRow(row, null, 1400),
-      "A provider outage has a bounded lease even while the editor retains focus.");
-    Require(StatusbarComposerLocator.CanRecheckEditingRow(row, row, 6000, reappearing: true) &&
-        !StatusbarComposerLocator.CanRecheckEditingRow(row, null, 6000, reappearing: true) &&
-        !StatusbarComposerLocator.CanRecheckEditingRow(row, row with { Model = right }, 6000, reappearing: true) &&
-        !StatusbarComposerLocator.CanRecheckEditingRow(row, row, 13000, reappearing: true),
-      "After a real candidate popup leaves, only a newly measured, identical toolbar is eligible for prompt reconfirmation.");
-    Require(StatusbarComposerLocator.CanConfirmMeasuredRow(true, PermissionHit.Container) &&
-        StatusbarComposerLocator.CanConfirmMeasuredRow(false, PermissionHit.Composer) &&
-        !StatusbarComposerLocator.CanConfirmMeasuredRow(false, PermissionHit.Container) &&
-        !StatusbarComposerLocator.CanConfirmMeasuredRow(true, PermissionHit.Other),
-      "Only a previously verified focused row with a matching composer or exact button can survive coarse points; a different control always blocks.");
-    Require(!StatusbarComposerLocator.ConfirmPermissionHit(() => true, () => PermissionHit.Composer,
-        CancellationToken.None, _ => { }),
-      "The composer alone may never bootstrap a new toolbar or a new conversation.");
+    var add = new ToolbarButton(new Rectangle(170, 500, 28, 28), ToolbarAction.Add);
+    var permission = new ToolbarButton(left, ToolbarAction.Permission);
+    Require(!StatusbarComposerLocator.ConfirmsLostSpace(row, editor, [add, permission], [add.Bounds, left]),
+      "An incomplete row during typing with just Add and Permission has not proved that the old gap disappeared.");
+    Require(StatusbarComposerLocator.ConfirmsLostSpace(row, editor, [permission], [left, new Rectangle(274, 500, 12, 26)]) &&
+      StatusbarComposerLocator.ConfirmsLostSpace(row, editor with { Height = 60 }, [], []),
+      "A real new control in the reserved gap or a measured editor extending into it disarms stale geometry.");
+    var narrower = row with { Slot = row.Slot with { Width = 300 }, PermissionRight = right with { X = 590 } };
+    Require(StatusbarComposerLocator.CanFollowMeasuredRow(row, narrower, false) &&
+      StatusbarComposerLocator.CanFollowMeasuredRow(row, row.Move(0, -27), true) &&
+      !StatusbarComposerLocator.CanFollowMeasuredRow(row, row.Move(0, -27), false) &&
+      !StatusbarComposerLocator.CanFollowMeasuredRow(row, row with { Model = right }, true),
+      "Freshly measured changes of gap width and same-editor reflows keep the native binding; new toolbar kinds require acquisition.");
+    var binding = new StatusbarComposerLocator.Attachment();
+    using var stop = new CancellationTokenSource();
+    bool unresolved = StatusbarComposerLocator.ConfirmPermissionHit(() => true, () => PermissionHit.Composer,
+      stop.Token, _ => { });
+    Require(!unresolved && binding.Slot == null, "The composer alone cannot bootstrap a new toolbar.");
+    binding.Observe(new(StatusbarComposerLocator.RowState.Verified, row));
+    Require(binding.Slot == row.Slot && binding.Title == null, "A permission toolbar in a new conversation can show placeholders.");
+    binding.Observe(new(StatusbarComposerLocator.RowState.Verified, row, "First"));
+    long first = binding.Revision;
+    for (int i = 0; i < 150; i++)
+    {
+      binding.Observe(new(StatusbarComposerLocator.RowState.Unavailable));
+      Require(binding.Slot == row.Slot && binding.Title == "First" && binding.Revision == first,
+        "A confirmed row and route do not expire through an arbitrary number of coarse readings, focus or IME transitions.");
+    }
+    binding.Observe(new(StatusbarComposerLocator.RowState.Menu, row, "First"));
+    Require(binding.Slot == null && binding.Title == "First" && binding.Revision == first,
+      "An identified same-owner menu suspends display without invalidating its conversation.");
+    binding.Observe(new(StatusbarComposerLocator.RowState.Unavailable));
+    Require(binding.Slot == null, "An unobservable menu is not assumed to have closed.");
+    binding.Observe(new(StatusbarComposerLocator.RowState.Verified, row, "First"));
+    Require(binding.Slot == row.Slot && binding.Revision == first, "Closing the real menu resumes the same route.");
+    binding.Move(-400, 19);
+    var moved = row.Move(-400, 19);
+    Require(binding.Slot == moved.Slot && binding.Revision == first &&
+      StatusbarComposerLocator.SameToolbar(moved, binding.Row!) && !StatusbarComposerLocator.SameToolbar(row, moved),
+      "A whole-window move translates its verified client geometry without changing the conversation.");
+    binding.Observe(new(StatusbarComposerLocator.RowState.Verified, moved, "Second"));
+    Require(binding.Revision != first && binding.Title == "Second", "A new visible title invalidates late samples from the old chat.");
+    var second = binding.Revision;
+    binding.Observe(new(StatusbarComposerLocator.RowState.Verified, moved));
+    Require(binding.Slot == moved.Slot && binding.Title == null && binding.Revision != second,
+      "Navigating back to an untitled permission composer clears numbers but preserves placeholders.");
+    binding.Observe(new(StatusbarComposerLocator.RowState.Departed));
+    Require(binding.Row == null && binding.Slot == null && binding.Title == null,
+      "Losing the editor, verified free space or page revokes its attachment.");
+    binding.Observe(new(StatusbarComposerLocator.RowState.Verified, row with { Model = right }));
+    Require(binding.Slot == null, "The compact toolbar needs a named conversation before it can be attached.");
+    Require(StatusbarVisibleConversation.Classify("新聊天").Untitled &&
+      StatusbarVisibleConversation.Classify("Settings").NoConversation &&
+      StatusbarVisibleConversation.Classify("First").Title == "First",
+      "The real title distinguishes a new chat, a settings page and a named conversation.");
   }
 
   private static void CheckAlternativeToolbar()
@@ -156,6 +182,8 @@ internal static class ManagerA17ComposerLocatorSelfTest
     Require(tracker.Observe(other, 803) == null, "An unrelated foreground cannot bootstrap an unknown conversation.");
     Require(tracker.Observe(first.Handle, 801) == first &&
             tracker.Observe(other, 803) == first, "A visible known owner survives ordinary loss of focus.");
+    Require(tracker.Observe(IntPtr.Zero, 0) == first && tracker.Observe(other, 0) == first,
+      "A focus hand-off with no foreground identity keeps the independently verified owner.");
     int prior = identities;
     Require(tracker.Observe(other, 803) == first && prior == identities, "A stable external foreground needs no repeated identity scan.");
     Require(tracker.Observe(second.Handle, 802) == second, "A different official window selects its own conversation.");
@@ -178,6 +206,16 @@ internal static class ManagerA17ComposerLocatorSelfTest
     Require(tray.Observe(other, 803, 5200) == null && searches == 2, "An ambiguous background route cannot select a conversation.");
     Require(tray.Observe(first.Handle, 801, 5500) == first && tray.Observe(other, 803, 14000) == first && searches == 2,
       "A user's actual window choice takes precedence over later background discovery.");
+    var cold = new StatusbarForeground((_, _) => false, (h, pid) => h == first.Handle && pid == first.ProcessId ? first : null,
+      () => { searches++; return discovered; });
+    Require(cold.Observe(IntPtr.Zero, 0, 10) == null, "No foreground identity cannot invent an initial target.");
+    discovered = first;
+    Require(cold.Observe(other, 803, 100) == first, "The cold route can discover a unique owner.");
+    cold.ConfirmAttachment(first);
+    discovered = null;
+    int confirmed = searches;
+    Require(cold.Observe(IntPtr.Zero, 0, 10000) == first && cold.Observe(other, 803, 30000) == first && searches == confirmed,
+      "A successfully attached cold route survives a fully covered owner and does not rediscover it.");
   }
 
   private static void CheckForegroundHit()

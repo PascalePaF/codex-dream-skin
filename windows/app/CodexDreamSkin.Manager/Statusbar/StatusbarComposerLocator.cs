@@ -18,103 +18,118 @@ internal sealed class StatusbarComposerLocator : IDisposable
   ];
   internal enum ToolbarAction { Other, Permission, Add, Model, VoiceOrSubmit }
   internal readonly record struct ToolbarButton(Rectangle Bounds, ToolbarAction Action);
-  internal sealed record RowControls(AutomationElement Composer, AutomationElement Editor, AutomationElement Left, AutomationElement Right);
+  internal sealed record RowControls(AutomationElement Composer, AutomationElement Editor, AutomationElement Left, AutomationElement Right,
+    AutomationElement? Trailing);
   internal sealed record Layout(Rectangle Slot, Rectangle Anchor, Rectangle Model = default, Rectangle Trailing = default,
     Rectangle PermissionRight = default)
   {
     public Rectangle RightControl => RequiresConversation ? Model : PermissionRight;
     public bool RequiresConversation => !Model.IsEmpty;
     internal RowControls? Controls { get; init; }
-    internal bool UnresolvedPoint { get; init; }
-    internal bool PointInsideComposer { get; init; }
+    internal bool MenuOpen { get; init; }
     // A cheap native visibility check covers the left anchor and the beginning of
     // the slot. The presentation layer separately verifies both actual button bounds.
     public Rectangle ProbeArea => Rectangle.FromLTRB(Anchor.Left, Anchor.Top,
       Math.Min(Slot.Right, Slot.Left + Math.Max(32, Anchor.Height * 2)), Anchor.Bottom);
+
+    internal Layout Move(int dx, int dy)
+    {
+      Rectangle Shift(Rectangle r) { if (!r.IsEmpty) r.Offset(dx, dy); return r; }
+      return this with { Slot = Shift(Slot), Anchor = Shift(Anchor), Model = Shift(Model),
+        Trailing = Shift(Trailing), PermissionRight = Shift(PermissionRight) };
+    }
   }
 
-  private static readonly SemaphoreSlim HeaderProvider = new(1, 1);
-  private readonly Func<AutomationElement, string?>? _readHeader;
+  // Geometry belongs to a verified owner and composer. Wall time and the foreground window
+  // do not describe that relationship; a transient provider failure cannot revoke it.
+  internal enum RowState { Unavailable, Verified, Menu, Departed }
+  internal readonly record struct Observation(RowState State, Layout? Row = null, string? Title = null);
+  internal sealed class Attachment
+  {
+    internal Layout? Row { get; private set; }
+    internal string? Title { get; private set; }
+    internal bool Menu { get; private set; }
+    internal long Revision { get; private set; }
+    internal Rectangle? Slot => Menu ? null : Row?.Slot;
+
+    internal void Move(int dx, int dy) => Row = Row?.Move(dx, dy);
+
+    internal void Observe(Observation result)
+    {
+      if (result.State == RowState.Unavailable) return;
+      if (result.State == RowState.Departed)
+      {
+        if (Row != null) Revision++;
+        Row = null;
+        Title = null;
+        Menu = false;
+        return;
+      }
+      if (result.Row == null || (result.Row.RequiresConversation && !IsNamedConversation(result.Title))) return;
+      if (Row == null || Title != result.Title) Revision++;
+      Row = result.Row;
+      Title = result.Title;
+      Menu = result.State == RowState.Menu;
+    }
+  }
+
+  private readonly Attachment _attachment = new();
   private readonly CancellationTokenSource _lifetime = new();
   private readonly object _sync = new();
   private StatusbarWindowTarget? _target;
   private long _lastAttempt, _generation;
+  private bool _busy, _disposed, _wasForeground;
   private int _misses;
-  private bool _busy, _covered, _awaitingReveal, _disposed, _wasForeground;
-  private Layout? _layout, _visibilityHint;
-  private long _layoutAt, _headerAttempt, _headerAt, _headerVersion;
-  private AutomationElement? _headerElement;
-  private string? _title;
-  private bool _headerBusy;
-
-  // Only the geometry worker owns these provider references.
-  private StatusbarWindowTarget? _lastProbe;
+  // Only the single accessibility worker accesses these provider references.
+  private IntPtr _lastHandle;
+  private uint _lastPid;
   private AutomationElement? _composer;
 
-  public StatusbarComposerLocator(Func<AutomationElement, string?>? readHeader = null) => _readHeader = readHeader;
   public string? VisibleConversationTitle { get; private set; }
+  public Rectangle? Find(StatusbarWindowTarget target) => Find(target, out _, out _);
+  public Rectangle? Find(StatusbarWindowTarget target, out string? title) => Find(target, out title, out _);
 
-  public Rectangle? Find(StatusbarWindowTarget target) => Find(target, out _);
-
-  public Rectangle? Find(StatusbarWindowTarget target, out string? conversationTitle)
+  public Rectangle? Find(StatusbarWindowTarget target, out string? title, out long revision)
   {
     lock (_sync)
     {
-      conversationTitle = null;
+      title = null;
       VisibleConversationTitle = null;
+      revision = _attachment.Revision;
       if (_disposed) return null;
       if (_target != target)
       {
-        Invalidate();
+        if (_target is { } old && _attachment.Row != null && old.Handle == target.Handle &&
+            old.ProcessId == target.ProcessId && old.Dpi == target.Dpi && old.Bounds.Size == target.Bounds.Size)
+        {
+          // Moving a window on the same monitor preserves its verified client-relative controls.
+          _generation++;
+          _lastAttempt = 0;
+          _attachment.Move(target.Bounds.X - old.Bounds.X, target.Bounds.Y - old.Bounds.Y);
+        }
+        else Invalidate();
         _target = target;
       }
       bool foreground = NativeWallpaperWindows.GetForegroundWindow() == target.Handle;
-      if (foreground && !_wasForeground && _layout == null) _lastAttempt = 0;
+      if (foreground && !_wasForeground && _attachment.Row == null) _lastAttempt = 0;
       _wasForeground = foreground;
-      // A hint only controls when to probe the official window again. It never
-      // authorizes display, even if another application has just uncovered the slot.
-      if (_visibilityHint != null && !StatusbarForeground.CanPresent(target, _visibilityHint.ProbeArea))
-      {
-        if (!_covered)
-        {
-          _covered = true;
-          _awaitingReveal = true;
-          _generation++;
-          _lastAttempt = 0;
-        }
-        if (!foreground) return null;
-      }
-      else if (_covered)
-      {
-        _covered = false;
-        _lastAttempt = 0;
-        _misses = 0;
-      }
       var now = Environment.TickCount64;
-      bool coldBackground = !foreground && _visibilityHint == null;
-      int interval = _covered ? 1100 : coldBackground ? 5000 : _awaitingReveal || (_layout == null && foreground && _visibilityHint != null) ? 320 :
-        _layout != null ? (foreground ? 650 : 1100) : _misses < 2 ? 650 : 2400;
+      var previous = _attachment.Row;
+      int interval = previous != null ? (foreground ? 720 : 1800) :
+        !foreground ? 5000 : _misses < 2 ? 500 : 1400;
       if (!_busy && (_lastAttempt == 0 || now - _lastAttempt >= interval))
       {
         _lastAttempt = now;
-        if (coldBackground && !StatusbarForeground.HasExposedContent(target)) return null;
         _busy = true;
         var generation = _generation;
+        var previousTitle = _attachment.Title;
         var token = _lifetime.Token;
-        var previous = _layout;
-        var stamp = _layoutAt;
-        bool reappearing = _awaitingReveal;
-        // Used only for comparison with a fresh title on the same measured row.
-        var lastTitle = _headerAt != 0 ? _title : null;
-        _ = Task.Run(() => Refresh(target, generation, token, previous, stamp, lastTitle, reappearing));
+        _ = Task.Run(() => Refresh(target, generation, previous, previousTitle, foreground, token));
       }
-      // Only verified geometry can be shown. A log read or a slow title provider is
-      // independent of it; neither can expire an otherwise freshly measured toolbar.
-      if (_covered || _awaitingReveal || _layout == null || now - _layoutAt > 3000) return null;
-      if (_headerAt != 0 && now - _headerAt <= 4000) VisibleConversationTitle = _title;
-      if (_layout.RequiresConversation && !IsNamedConversation(VisibleConversationTitle)) return null;
-      conversationTitle = VisibleConversationTitle;
-      return _layout.Slot;
+      revision = _attachment.Revision;
+      title = VisibleConversationTitle = _attachment.Title;
+      if (_attachment.Slot.HasValue && StatusbarForeground.OwnerMenuOpen(target)) return null;
+      return _attachment.Slot;
     }
   }
 
@@ -133,214 +148,149 @@ internal sealed class StatusbarComposerLocator : IDisposable
     _generation++;
     _lastAttempt = 0;
     _misses = 0;
-    _covered = false;
-    _awaitingReveal = false;
     _wasForeground = false;
-    _visibilityHint = null;
-    ClearCurrent();
-  }
-
-  private void ClearCurrent()
-  {
-    _layout = null;
-    ClearHeader();
-  }
-
-  private void ClearHeader()
-  {
-    _headerVersion++;
-    _headerElement = null;
-    _title = null;
-    _headerAttempt = _headerAt = 0;
     VisibleConversationTitle = null;
+    _attachment.Observe(new(RowState.Departed));
   }
 
-  private void Refresh(StatusbarWindowTarget target, long generation, CancellationToken token, Layout? previous, long previousAt,
-    string? previousTitle, bool reappearing)
+  private void Refresh(StatusbarWindowTarget target, long generation, Layout? previous, string? previousTitle,
+    bool foreground, CancellationToken token)
   {
-    Layout? measured = null;
-    Layout? hint = null;
-    AutomationElement? element = null;
-    bool acquired = false, unavailable = false, recheckedTitle = false, recovered = false;
-    string? title = null;
-    long measuredAt = 0;
+    bool acquired = false;
+    Observation result = default;
     try
     {
       token.ThrowIfCancellationRequested();
       acquired = Provider.Wait(0);
       if (!acquired) return;
-      if (_lastProbe != target) _composer = null;
-      _lastProbe = target;
-      element = _composer;
-      if (element != null)
+      if (_lastHandle != target.Handle || _lastPid != target.ProcessId)
       {
-        measuredAt = Environment.TickCount64;
-        try { measured = ReadSlot(element, target, token, out hint); }
-        catch (Exception error) when (AutomationUnavailable(error)) { unavailable = true; }
+        _composer = null;
+        _lastHandle = target.Handle;
+        _lastPid = target.ProcessId;
       }
-      if (measured == null && hint == null)
-      {
-        // A React re-render can replace the editor node during a reply. Recover within
-        // this refresh instead of flashing a missing frame before a later rediscovery.
-        element = LocateComposer(target, token);
-        if (element != null)
-        {
-          measuredAt = Environment.TickCount64;
-          measured = ReadSlot(element, target, token, out hint);
-          unavailable = false; // A completed observation of a missing row is definitive.
-        }
-      }
-      if (Environment.TickCount64 - measuredAt > 1700 && measured != null) { measured = null; unavailable = true; }
+      if (previous == null && !foreground && !StatusbarForeground.HasExposedContent(target)) return;
+      result = Measure(target, previous, previousTitle, token);
     }
-    catch (Exception ex) when (ex is OperationCanceledException || AutomationUnavailable(ex)) { unavailable = true; }
+    catch (Exception ex) when (ex is OperationCanceledException || AutomationUnavailable(ex)) { }
     finally
     {
-      try
-      {
-        if (element == null && unavailable) element = _composer;
-        if (acquired && !token.IsCancellationRequested && previous != null && _readHeader != null && element != null)
-        {
-          // A changing selection or composition can replace the accessibility objects.
-          // Pair the new editor with its actual title before publishing either part.
-          bool replacement = measured != null && (reappearing || !ReferenceEquals(element, _composer));
-          bool retry = measured == null && (hint?.UnresolvedPoint == true || unavailable) &&
-            CanRecheckEditingRow(previous, hint, Environment.TickCount64 - previousAt, reappearing) && IsNamedConversation(previousTitle);
-          if (replacement || retry)
-          {
-            recheckedTitle = true;
-            title = _readHeader(element);
-          }
-          if (retry && title == previousTitle && RecheckEditingRow(target, hint, previous, token))
-          {
-            measured = hint ?? previous;
-            // A missing tree gets one short lease. A fresh identical measured row can
-            // renew it only through an independent, exact button on the other side.
-            measuredAt = hint == null ? previousAt : Environment.TickCount64;
-            recovered = true;
-          }
-        }
-      }
-      catch (Exception error) when (error is OperationCanceledException || AutomationUnavailable(error)) { }
-      if (acquired) _composer = measured == null ? null : element;
       if (acquired) Provider.Release();
       lock (_sync)
       {
         _busy = false;
         if (!_disposed && generation == _generation && acquired)
         {
-          if (measured == null || element == null)
-          {
-            _misses = Math.Min(_misses + 1, 2);
-            // Keep the identity for a fresh recheck after an input candidate moves.
-            // The awaiting flag prevents the cached row from authorizing display.
-            if (_layout != null && hint != null && SameToolbar(_layout, hint) && (_covered || hint.UnresolvedPoint))
-              _awaitingReveal = true;
-            else ClearCurrent();
-            // If the known physical spot is covered, remember where to check again when
-            // revealed. An exposed window that lost its actual editor has no usable route.
-            if (hint != null) _visibilityHint = hint;
-            else if (_visibilityHint != null && StatusbarForeground.CanPresent(target, _visibilityHint.ProbeArea))
-              _visibilityHint = null;
-          }
-          else
-          {
-            if (_layout != null && _layout.RequiresConversation != measured.RequiresConversation) ClearHeader();
-            _misses = 0;
-            _layoutAt = measuredAt;
-            _layout = _visibilityHint = measured;
-            _covered = false;
-            _awaitingReveal = false;
-            if (recheckedTitle)
-            {
-              ClearHeader();
-              _headerElement = element;
-              _title = title;
-              _headerAttempt = _headerAt = Environment.TickCount64;
-            }
-            else ScheduleHeader(element, generation, token);
-            if (recovered) _lastAttempt = Environment.TickCount64 - 440;
-          }
+          _attachment.Observe(result);
+          _misses = _attachment.Row == null ? Math.Min(_misses + 1, 2) : 0;
         }
       }
     }
   }
 
-  internal static bool CanRecheckEditingRow(Layout previous, Layout? observed, long age, bool reappearing = false)
+  private Observation Measure(StatusbarWindowTarget target, Layout? previous, string? previousTitle, CancellationToken token)
   {
-    // An IME can occupy the row for several seconds. Its removal can admit only
-    // a fresh tree with the same title and actual input focus, never cached coordinates.
-    if (age < 0 || age > (observed == null ? 1300 : reappearing ? 12000 : 3000)) return false;
-    return observed == null || SameToolbar(previous, observed);
+    var composer = _composer;
+    Layout? row = null;
+    bool definitive = false;
+    if (composer != null)
+    {
+      try { row = ReadRow(composer, target, previous, token, out definitive); }
+      catch (ElementNotAvailableException) { composer = null; }
+    }
+    if (row == null)
+    {
+      var candidate = LocateComposer(target, token, out bool inspectedPage);
+      if (candidate == null)
+      {
+        if (inspectedPage || definitive) { _composer = null; return new(RowState.Departed); }
+        return default;
+      }
+      composer = candidate;
+      row = ReadRow(composer, target, previous, token, out definitive);
+      if (row == null)
+      {
+        _composer = composer;
+        if (definitive) return new(RowState.Departed);
+        if (previous != null)
+        {
+          var page = StatusbarVisibleConversation.InspectHeader(composer);
+          if (page.NoConversation || (page.Untitled && previousTitle != null) || (page.Title != null && page.Title != previousTitle) ||
+              previous.Controls is { } prior && !SameElement(prior.Composer, composer)) return new(RowState.Departed);
+        }
+        return default;
+      }
+    }
+    _composer = composer;
+    var controls = row.Controls!;
+    bool sameEditor = previous?.Controls is { } old &&
+      SameElement(old.Composer, controls.Composer) && SameElement(old.Editor, controls.Editor);
+    bool continuing = previous != null && CanFollowMeasuredRow(previous, row, sameEditor &&
+      SameElement(previous.Controls!.Left, controls.Left));
+
+    StatusbarVisibleConversation.HeaderReading header = default;
+    try { header = StatusbarVisibleConversation.InspectHeader(controls.Composer); }
+    catch (Exception ex) when (AutomationUnavailable(ex)) { }
+    if (header.NoConversation) return new(RowState.Departed);
+    // A briefly unavailable title is meaningful only in the very same official editor.
+    // A replaced composer on an unidentifiable page must not inherit a previous chat.
+    var title = header.Untitled ? null : header.Title ?? (sameEditor ? previousTitle : null);
+    if (row.RequiresConversation && !IsNamedConversation(title)) return new(RowState.Departed);
+
+    bool menu;
+    try { menu = row.MenuOpen || HasComposerMenu(target, row); }
+    catch (Exception ex) when (AutomationUnavailable(ex))
+    {
+      // A late popup-provider error cannot preserve the previous chat's readings after navigation.
+      return title != previousTitle ? new(RowState.Departed) : default;
+    }
+    if (continuing) return new(menu ? RowState.Menu : RowState.Verified, row, title);
+    if (menu || !StatusbarForeground.CanPresent(target, row.ProbeArea) ||
+        !VerifiedAtPoint(controls.Left, row.Anchor) ||
+        (row.RequiresConversation && (!VerifiedAtPoint(controls.Right, row.Model) ||
+          controls.Trailing == null || !VerifiedAtPoint(controls.Trailing, row.Trailing))))
+      return new(RowState.Departed);
+    return new(RowState.Verified, row, title);
+
+    bool VerifiedAtPoint(AutomationElement button, Rectangle rect) =>
+      PointVerdict(button, rect, target.Handle, token, controls.Composer) == PermissionHit.Confirmed;
   }
 
-  private static bool SameToolbar(Layout previous, Layout observed) => previous.Slot == observed.Slot &&
+  private static bool SameElement(AutomationElement first, AutomationElement second)
+  {
+    try { return ReferenceEquals(first, second) || Automation.Compare(first, second); }
+    catch (ElementNotAvailableException) { return false; }
+  }
+
+  internal static bool SameToolbar(Layout previous, Layout observed) => previous.Slot == observed.Slot &&
     previous.Anchor == observed.Anchor && previous.RightControl == observed.RightControl &&
     previous.RequiresConversation == observed.RequiresConversation;
 
-  private static bool RecheckEditingRow(StatusbarWindowTarget target, Layout? observed, Layout previous, CancellationToken token)
+  // The A11y tree has freshly measured all real controls and excluded intervening commands.
+  // Moving the model or swapping Voice for Send can change the far boundary without
+  // moving the left anchor. A genuine reflow can also move the very same editor and action.
+  internal static bool CanFollowMeasuredRow(Layout previous, Layout observed, bool sameEditorAndAction) =>
+    previous.RequiresConversation == observed.RequiresConversation && (sameEditorAndAction ||
+      (previous.Anchor == observed.Anchor && previous.Slot.Location == observed.Slot.Location &&
+        previous.Slot.Height == observed.Slot.Height));
+
+  private static bool HasComposerMenu(StatusbarWindowTarget target, Layout row)
   {
-    var row = observed ?? previous;
-    if (row.Controls is not { } controls || NativeWallpaperWindows.GetForegroundWindow() != target.Handle ||
-        !StatusbarForeground.CanPresent(target, row.ProbeArea) || !StatusbarForeground.CanPresent(target, row.RightControl)) return false;
-    if (!MatchesFocusedRow(row, controls.Editor.Current.HasKeyboardFocus, ToRect(controls.Editor.Current.BoundingRectangle),
-          ToRect(controls.Left.Current.BoundingRectangle), ToRect(controls.Right.Current.BoundingRectangle))) return false;
-    if (Expanded(controls.Left) || Expanded(controls.Right)) return false;
-    var otherHit = PointVerdict(controls.Right, row.RightControl, target.Handle, token, controls.Composer);
-    if (observed != null) return CanConfirmMeasuredRow(observed.PointInsideComposer, otherHit);
-    return otherHit == PermissionHit.Confirmed && ButtonIsExposed(controls.Left, row.Anchor, target.Handle, token);
-  }
-
-  internal static bool CanConfirmMeasuredRow(bool knownComposerAtFirstPoint, PermissionHit otherHit) =>
-    otherHit == PermissionHit.Confirmed || otherHit == PermissionHit.Composer ||
-    (knownComposerAtFirstPoint && otherHit == PermissionHit.Container);
-
-  internal static bool MatchesFocusedRow(Layout row, bool editing, Rectangle editor, Rectangle left, Rectangle right) =>
-    editing && !editor.IsEmpty && editor.Bottom <= row.Anchor.Top + 3 && left == row.Anchor && right == row.RightControl;
-
-  private void ScheduleHeader(AutomationElement element, long generation, CancellationToken token)
-  {
-    if (_readHeader == null) return;
-    if (!ReferenceEquals(_headerElement, element))
+    // Chromium menus can share the app's render HWND. Only a real semantic popup
+    // on the official surface can suspend the strip. An IME or another application
+    // is already above our ordinary owned window and must never be inspected.
+    if (NativeWallpaperWindows.GetForegroundWindow() != target.Handle) return false;
+    var point = new Point(row.Anchor.Left + row.Anchor.Width / 2, row.Anchor.Top + row.Anchor.Height / 2);
+    if (GetAncestor(WindowFromPoint(point), 2) != target.Handle) return false;
+    var popup = AutomationElement.FromPoint(new UiPoint(point.X, point.Y));
+    var walker = TreeWalker.RawViewWalker;
+    for (int i = 0; popup != null && i < 5; i++, popup = walker.GetParent(popup))
     {
-      ClearHeader();
-      _headerElement = element;
+      var type = popup.Current.ControlType;
+      if (type == ControlType.Menu || type == ControlType.MenuItem) return true;
+      if (type == ControlType.Window || type == ControlType.Document || IsComposer(popup.Current.ClassName)) break;
     }
-    var now = Environment.TickCount64;
-    if (_headerBusy || (_headerAttempt != 0 && now - _headerAttempt < 650)) return;
-    _headerBusy = true;
-    _headerAttempt = now;
-    var headerVersion = _headerVersion;
-    bool wasNamed = IsNamedConversation(_title);
-    _ = Task.Run(() =>
-    {
-      string? title = null;
-      bool acquired = false;
-      try
-      {
-        token.ThrowIfCancellationRequested();
-        acquired = HeaderProvider.Wait(0);
-        if (acquired)
-        {
-          title = _readHeader(element);
-          if (title == null && wasNamed && !token.WaitHandle.WaitOne(60)) title = _readHeader(element);
-        }
-      }
-      catch (Exception ex) when (ex is OperationCanceledException || AutomationUnavailable(ex)) { }
-      finally
-      {
-        if (acquired) HeaderProvider.Release();
-        lock (_sync)
-        {
-          _headerBusy = false;
-          if (!_disposed && acquired && generation == _generation && headerVersion == _headerVersion && ReferenceEquals(_headerElement, element) &&
-              Environment.TickCount64 - now < 3500)
-          {
-            _title = title;
-            _headerAt = now;
-          }
-        }
-      }
-    });
+    return false;
   }
 
   private static bool AutomationUnavailable(Exception ex) => ex is ElementNotAvailableException or
@@ -362,8 +312,9 @@ internal sealed class StatusbarComposerLocator : IDisposable
     name.Contains("ComposerLayoutBody", StringComparison.OrdinalIgnoreCase) ||
     name.Contains("ComposerLayoutRoot", StringComparison.OrdinalIgnoreCase);
 
-  private static AutomationElement? LocateComposer(StatusbarWindowTarget target, CancellationToken token)
+  private static AutomationElement? LocateComposer(StatusbarWindowTarget target, CancellationToken token, out bool inspectedPage)
   {
+    inspectedPage = false;
     var single = Properties(TreeScope.Element);
     var walker = TreeWalker.RawViewWalker;
     var scale = Math.Max(96u, target.Dpi) / 96d;
@@ -396,11 +347,14 @@ internal sealed class StatusbarComposerLocator : IDisposable
     var root = AutomationElement.FromHandle(render);
     if (root == null) return null;
     int remaining = 120;
-    return SearchContainers(root, target.Bounds, single, 0, ref remaining, token);
+    bool sawPage = false;
+    var located = SearchContainers(root, target.Bounds, single, 0, ref remaining, ref sawPage, token);
+    inspectedPage = sawPage && remaining > 0;
+    return located;
   }
 
   private static AutomationElement? SearchContainers(AutomationElement parent, Rectangle client, CacheRequest request,
-      int depth, ref int remaining, CancellationToken token)
+      int depth, ref int remaining, ref bool sawPage, CancellationToken token)
   {
     if (remaining <= 0 || depth > 32) return null;
     var walker = TreeWalker.RawViewWalker;
@@ -412,6 +366,8 @@ internal sealed class StatusbarComposerLocator : IDisposable
       var type = data.ControlType;
       var rect = ToRect(data.BoundingRectangle);
       var css = data.ClassName;
+      if (!data.IsOffscreen && rect.IntersectsWith(client) && css.Contains("app-shell-main-content", StringComparison.Ordinal))
+        sawPage = true;
       if (IsComposer(css) && !data.IsOffscreen && rect.IntersectsWith(client)) return node;
       if ((type == ControlType.Group || type == ControlType.Pane || type == ControlType.Document) &&
           !data.IsOffscreen && rect.Width >= 160 && rect.Height >= 32 && rect.IntersectsWith(client) &&
@@ -431,13 +387,13 @@ internal sealed class StatusbarComposerLocator : IDisposable
             if (IsComposer(childCss)) return tail;
             if (!childCss.StartsWith("footer-", StringComparison.OrdinalIgnoreCase) &&
                 !childCss.Contains("--thread-composer-bottom-inset", StringComparison.Ordinal)) continue;
-            var nested = SearchContainers(tail, client, request, depth + 1, ref remaining, token);
+            var nested = SearchContainers(tail, client, request, depth + 1, ref remaining, ref sawPage, token);
             if (nested != null) return nested;
           }
         }
         else
         {
-          var nested = SearchContainers(node, client, request, depth + 1, ref remaining, token);
+          var nested = SearchContainers(node, client, request, depth + 1, ref remaining, ref sawPage, token);
           if (nested != null) return nested;
         }
       }
@@ -446,27 +402,46 @@ internal sealed class StatusbarComposerLocator : IDisposable
     return null;
   }
 
-  private static Layout? ReadSlot(AutomationElement composer, StatusbarWindowTarget target, CancellationToken token, out Layout? hint)
+  private static Layout? ReadRow(AutomationElement composer, StatusbarWindowTarget target, Layout? previous,
+    CancellationToken token, out bool definitive)
   {
-    hint = null;
+    definitive = false;
     var cache = Properties(TreeScope.Element | TreeScope.Children);
     var container = composer.GetUpdatedCache(cache);
     var body = ToRect(container.Cached.BoundingRectangle);
-    if (container.Cached.IsOffscreen || !body.IntersectsWith(target.Bounds)) return null;
+    if (!IsComposer(container.Cached.ClassName) || container.Cached.IsOffscreen || !body.IntersectsWith(target.Bounds))
+    {
+      definitive = true;
+      return null;
+    }
     if (container.CachedChildren.Count > 40) return null;
     var observed = new List<(AutomationElement Element, ControlType Type, Rectangle Bounds)>();
     var editor = Rectangle.Empty;
     AutomationElement? editorElement = null;
+    bool otherEditor = false;
     int visited = 0;
     if (!Collect(container, 0)) return null;
-    if (editor.IsEmpty || editorElement == null) return null;
+    if (editor.IsEmpty || editorElement == null)
+    {
+      // A partial accessibility frame can expose the toolbar before its editor.
+      // A replacement input or a detached/offscreen original is actual evidence.
+      definitive = otherEditor || (container.CachedChildren.Count > 0 && previous?.Controls is { } earlier &&
+        LostEditorAndAnchors(earlier));
+      return null;
+    }
     // Read only action labels in the composer's bottom row. The editor, transcript,
     // model menu contents and text entered by the user are never queried.
     var controls = observed.Where(o => (o.Type == ControlType.Button || o.Type == ControlType.ComboBox) &&
       o.Bounds.Top >= editor.Bottom - 3).Select(o => (o.Element, Button: new ToolbarButton(o.Bounds, ActionOf(o.Element.Current.Name)))).ToArray();
     var layout = IdentifyLayout(target.Bounds, editor, body, controls.Select(o => o.Button).ToArray(),
       observed.Select(o => o.Bounds), target.Dpi);
-    if (layout == null) return null;
+    if (layout == null)
+    {
+      // An occupied or clipped gap is affirmative evidence once actual row controls are present.
+      // A renderer temporarily answering with only an editor has supplied no layout evidence.
+      definitive = ConfirmsLostSpace(previous, editor, controls.Select(c => c.Button).ToArray(), observed.Select(c => c.Bounds));
+      return null;
+    }
     AutomationElement? At(Rectangle at)
     {
       var matches = controls.Where(c => c.Button.Bounds == at).ToArray();
@@ -475,25 +450,10 @@ internal sealed class StatusbarComposerLocator : IDisposable
     var left = At(layout.Anchor);
     var right = At(layout.RightControl);
     if (left == null || right == null) return null;
-    layout = layout with { Controls = new(composer, editorElement, left, right) };
-    hint = layout;
-    if (!StatusbarForeground.CanPresent(target, layout.ProbeArea)) return null;
-    var leftHit = Check(left, layout.Anchor);
-    var modelHit = PermissionHit.Confirmed;
-    var trailingHit = PermissionHit.Confirmed;
-    if (layout.RequiresConversation)
-    {
-      modelHit = Check(right, layout.Model);
-      trailingHit = Check(At(layout.Trailing), layout.Trailing);
-    }
-    if (leftHit == PermissionHit.Other || modelHit == PermissionHit.Other || trailingHit == PermissionHit.Other) return null;
-    if (leftHit == PermissionHit.Confirmed && modelHit == PermissionHit.Confirmed && trailingHit == PermissionHit.Confirmed) return layout;
-    hint = layout with { UnresolvedPoint = true, PointInsideComposer = leftHit == PermissionHit.Composer ||
-      modelHit == PermissionHit.Composer || trailingHit == PermissionHit.Composer };
-    return null;
-
-    PermissionHit Check(AutomationElement? element, Rectangle at) => element == null || Expanded(element) ? PermissionHit.Other :
-      PointVerdict(element, at, target.Handle, token, composer);
+    var trailing = layout.RequiresConversation ? At(layout.Trailing) : null;
+    if (layout.RequiresConversation && trailing == null) return null;
+    return layout with { Controls = new(composer, editorElement, left, right, trailing),
+      MenuOpen = controls.Any(c => Expanded(c.Element)) };
 
     bool Collect(AutomationElement group, int depth)
     {
@@ -513,7 +473,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
           editor = bounds;
           continue;
         }
-        if (type == ControlType.Edit || type == ControlType.Document) continue;
+        if (type == ControlType.Edit || type == ControlType.Document) { otherEditor = true; continue; }
         if (type == ControlType.Group || type == ControlType.Pane || type == ControlType.ToolBar)
         {
           // The tiny scrollbar lives in the same composer, but can itself cover a slot.
@@ -526,13 +486,37 @@ internal sealed class StatusbarComposerLocator : IDisposable
     }
   }
 
+  private static bool LostEditorAndAnchors(RowControls controls)
+  {
+    static bool Gone(AutomationElement element)
+    {
+      try { return element.Current.IsOffscreen || ToRect(element.Current.BoundingRectangle).IsEmpty; }
+      catch (ElementNotAvailableException) { return true; }
+    }
+    return Gone(controls.Editor) && Gone(controls.Left) && Gone(controls.Right);
+  }
+
+  internal static bool ConfirmsLostSpace(Layout? previous, Rectangle editor, ToolbarButton[] controls, IEnumerable<Rectangle> occupied)
+  {
+    if (previous != null)
+    {
+      var expected = previous.RequiresConversation ? ToolbarAction.Add : ToolbarAction.Permission;
+      if (editor.Bottom > previous.Anchor.Top + 3 || controls.Any(c => c.Action == expected && c.Bounds != previous.Anchor) ||
+          occupied.Any(bounds => bounds.Left >= previous.Anchor.Right && bounds.IntersectsWith(previous.ProbeArea))) return true;
+    }
+    foreach (var permission in controls.Where(c => c.Action == ToolbarAction.Permission))
+    {
+      if (controls.Any(c => c.Bounds.Left >= permission.Bounds.Right && c.Bounds.Bottom > permission.Bounds.Top &&
+          c.Bounds.Top < permission.Bounds.Bottom)) return true;
+    }
+    return controls.Any(c => c.Action == ToolbarAction.Add) && controls.Any(c => c.Action == ToolbarAction.Model) &&
+      controls.Any(c => c.Action == ToolbarAction.VoiceOrSubmit);
+  }
+
   internal enum PermissionHit { Confirmed, Composer, Container, Other }
 
   private static bool Expanded(AutomationElement button) => button.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out var pattern) &&
     ((ExpandCollapsePattern)pattern).Current.ExpandCollapseState is ExpandCollapseState.Expanded or ExpandCollapseState.PartiallyExpanded;
-
-  private static bool ButtonIsExposed(AutomationElement button, Rectangle rect, IntPtr hwnd, CancellationToken token) =>
-    PointVerdict(button, rect, hwnd, token) == PermissionHit.Confirmed;
 
   private static PermissionHit PointVerdict(AutomationElement button, Rectangle rect, IntPtr hwnd, CancellationToken token,
     AutomationElement? composer = null)

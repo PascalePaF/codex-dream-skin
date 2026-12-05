@@ -17,6 +17,9 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
   private int _held;
   private nint _foreground;
   private bool _observingMouse;
+  private Bitmap? _surface, _staging;
+  private nint _surfaceDc;
+  private bool _retryFrame;
 
   public CodexStatusbarWindow()
   {
@@ -26,53 +29,106 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
     _outsideClicks.Tick += WatchOutsideClick;
   }
 
+  protected override CreateParams CreateParams
+  {
+    get { var p = base.CreateParams; p.ExStyle |= 0x80000; return p; } // WS_EX_LAYERED, deliberately not topmost.
+  }
+
   public void Present(StatusbarWindowTarget target, Rectangle availableSlot, StatusbarDashboard dashboard)
   {
-    if (_target.Handle != target.Handle && Visible) Hide();
-    bool dpiChanged = _type == null || _target.Dpi != target.Dpi;
-    if (dpiChanged)
-    {
-      Dismiss();
-      _type?.Dispose();
-      _type = new StatusbarType(target.Dpi);
-    }
+    bool sameOwner = _target.Handle == target.Handle && _target.ProcessId == target.ProcessId;
+    if (!sameOwner && Visible) Hide();
     var slot = Rectangle.Intersect(availableSlot, target.Bounds);
-    var next = !dpiChanged && _slot == slot && _pills.SpeedText == dashboard.SpeedValue &&
-      _pills.CacheText == dashboard.CachedInputValue ? _pills : StatusbarPills.Arrange(slot, _type!, dashboard);
-    if (!next.Available || !StatusbarForeground.CanPresent(target, next.Bounds)) { Hide(); return; }
-    var palette = StatusbarPalette.ForWindow(target.Handle);
-    bool chipChanged = _pills != next || _palette != palette;
-    bool reshape = dpiChanged || Region == null || _pills.Speed != next.Speed || _pills.Cache != next.Cache;
-    _target = target; _slot = slot; _data = dashboard; _pills = next; _palette = palette;
-    if (BackColor != palette.ChipFill) BackColor = palette.ChipFill;
-    if (Bounds != next.Bounds) Bounds = next.Bounds;
-    if (reshape)
+    bool dpiChanged = _type == null || _target.Dpi != target.Dpi;
+    var type = dpiChanged ? new StatusbarType(target.Dpi) : _type!;
+    try
     {
-      using var speed = StatusbarDraw.Capsule(next.Speed);
-      using var cache = StatusbarDraw.Capsule(next.Cache);
-      var shape = new Region(speed);
-      shape.Union(cache);
-      Region = shape;
+      var next = !dpiChanged && _slot == slot && _pills.SpeedText == dashboard.SpeedValue &&
+        _pills.CacheText == dashboard.CachedInputValue ? _pills : StatusbarPills.Arrange(slot, type, dashboard);
+      if (!next.Available || !StatusbarForeground.CanRemainAttached(target, next.Bounds)) { if (Visible) Hide(); return; }
+      // A verified new slot in the same composer can move when its input wraps. Owned windows follow the real z-order even under an IME.
+      if ((!sameOwner || !Visible || dpiChanged) && !StatusbarForeground.CanPresent(target, next.Bounds))
+      {
+        if (Visible && !slot.Contains(_pills.Bounds)) Hide();
+        return;
+      }
+      var palette = StatusbarPalette.ForWindow(target.Handle);
+      if (dpiChanged) Dismiss(false);
+      bool changed = dpiChanged || _surface == null || _pills.Speed != next.Speed || _pills.Cache != next.Cache ||
+        _pills.SpeedText != next.SpeedText || _pills.CacheText != next.CacheText || _pills.IconSize != next.IconSize || _palette != palette;
+      if (!IsHandleCreated) Bounds = next.Bounds;
+      if ((changed || _retryFrame || !Visible || _pills.Bounds != next.Bounds) && !SubmitFrame(next, type, palette, dashboard, changed || _retryFrame))
+      {
+        if (Visible && !slot.Contains(_pills.Bounds)) Hide();
+        return;
+      }
+      if (dpiChanged) { _type?.Dispose(); _type = type; }
+      _target = target; _slot = slot; _data = dashboard; _pills = next; _palette = palette;
+      // UpdateLayeredWindow moves/resizes the HWND directly. Synchronize WinForms without issuing a second native resize.
+      if (Bounds != next.Bounds) UpdateBounds();
+      if (!Visible) Show(new TargetOwner(target.Handle));
+      if (_open.HasValue) UpdateDetails();
     }
-    if (!Visible) Show(new TargetOwner(target.Handle));
-    if (chipChanged) Invalidate();
-    if (_open.HasValue) UpdateDetails();
+    finally { if (dpiChanged && !ReferenceEquals(type, _type)) type.Dispose(); }
   }
 
   internal StatusbarChip? ChipAt(Point point) =>
-    !ClientRectangle.Contains(point) || Region?.IsVisible(point) != true ? null :
+    _surface == null || !new Rectangle(Point.Empty, _surface.Size).Contains(point) || _surface.GetPixel(point.X, point.Y).A == 0 ? null :
     _pills.Speed.Contains(point) ? StatusbarChip.Session : _pills.Cache.Contains(point) ? StatusbarChip.Context : null;
 
+  // Windows keeps the last complete premultiplied frame, including its transparent hit-test mask.
+  // Submit position, size, text and both rounded shapes together. Changing a native HRGN first exposed a blank intermediate frame.
+  private bool SubmitFrame(StatusbarPills next, StatusbarType type, StatusbarPalette palette, StatusbarDashboard data, bool redraw)
+  {
+    var size = next.Bounds.Size;
+    if (redraw)
+    {
+      if (_staging == null || _staging.Size != size)
+      {
+        _staging?.Dispose();
+        _staging = new Bitmap(size.Width, size.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+      }
+      using var g = Graphics.FromImage(_staging);
+      g.Clear(Color.Transparent);
+      g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+      g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+      StatusbarDraw.PaintChip(g, next.Speed, StatusbarChip.Session, next.SpeedText, next.IconSize,
+        _open == StatusbarChip.Session || _hover == StatusbarChip.Session, type, palette, null);
+      StatusbarDraw.PaintChip(g, next.Cache, StatusbarChip.Context, next.CacheText, next.IconSize,
+        _open == StatusbarChip.Context || _hover == StatusbarChip.Context, type, palette, data.CachedInputPercent);
+    }
+    if (_surfaceDc == 0) _surfaceDc = CreateCompatibleDC(0);
+    _retryFrame = true;
+    if (_surfaceDc == 0) return false;
+    nint bitmap = (redraw ? _staging! : _surface!).GetHbitmap(Color.FromArgb(0));
+    nint previous = SelectObject(_surfaceDc, bitmap);
+    try
+    {
+      if (previous == 0 || previous == -1) return false;
+      var location = next.Bounds.Location;
+      var origin = Point.Empty;
+      var blend = new AlphaBlend { Constant = 255, Format = 1 }; // AC_SRC_OVER, AC_SRC_ALPHA.
+      _retryFrame = !UpdateLayeredWindow(Handle, 0, ref location, ref size, _surfaceDc, ref origin, 0, ref blend, 2);
+      if (!_retryFrame && redraw) (_surface, _staging) = (_staging, _surface);
+      return !_retryFrame;
+    }
+    finally
+    {
+      if (previous != 0 && previous != -1) SelectObject(_surfaceDc, previous);
+      DeleteObject(bitmap);
+    }
+  }
+
+  protected override void OnPaintBackground(PaintEventArgs e) { }
   protected override void OnPaint(PaintEventArgs e)
   {
-    if (_type == null || _data == null || !_pills.Available) return;
-    var g = e.Graphics;
-    g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-    StatusbarDraw.PaintChip(g, _pills.Speed, StatusbarChip.Session, _pills.SpeedText, _pills.IconSize,
-      _open == StatusbarChip.Session || _hover == StatusbarChip.Session, _type, _palette, null);
-    StatusbarDraw.PaintChip(g, _pills.Cache, StatusbarChip.Context, _pills.CacheText, _pills.IconSize,
-      _open == StatusbarChip.Context || _hover == StatusbarChip.Context, _type, _palette, _data.CachedInputPercent);
+    if (_surface != null) e.Graphics.DrawImageUnscaled(_surface, Point.Empty);
+  }
+
+  private void RepaintReadings()
+  {
+    if (Visible && !Disposing && _type != null && _data != null)
+      SubmitFrame(_pills, _type, _palette, _data, true);
   }
 
   protected override void OnMouseMove(MouseEventArgs e)
@@ -92,7 +148,7 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
     if (_hover == chip) return;
     _hover = chip;
     Cursor = chip.HasValue ? Cursors.Hand : Cursors.Default;
-    Invalidate();
+    RepaintReadings();
   }
 
   protected override void OnMouseUp(MouseEventArgs e)
@@ -104,7 +160,7 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
   private void Toggle(StatusbarChip chip)
   {
     if (_open == chip) { Dismiss(); return; }
-    if (!Visible || !StatusbarForeground.CanPresent(_target, Bounds)) return;
+    if (!Visible || !StatusbarForeground.CanPresent(_target, _pills.Bounds)) return;
     if (!_open.HasValue)
     {
       _foreground = NativeWallpaperWindows.GetForegroundWindow();
@@ -116,7 +172,7 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
     }
     _open = chip;
     UpdateDetails();
-    Invalidate();
+    RepaintReadings();
   }
 
   private void UpdateDetails()
@@ -127,11 +183,18 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
     if (!_details.Display(this, _target, entry, area, chip, _data, _type, _palette)) Dismiss();
   }
 
-  private Rectangle ScreenChipBounds(StatusbarChip chip) => RectangleToScreen(_pills.Chip(chip));
+  private Rectangle ScreenChipBounds(StatusbarChip chip)
+  {
+    var bounds = _pills.Chip(chip);
+    bounds.Offset(_pills.Bounds.Location);
+    return bounds;
+  }
 
   internal void DismissConversationDetails() => Dismiss();
 
-  private void Dismiss()
+  private void Dismiss() => Dismiss(true);
+
+  private void Dismiss(bool repaint)
   {
     if (!_open.HasValue) return;
     _open = null;
@@ -140,7 +203,7 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
     System.Windows.Forms.Application.RemoveMessageFilter(this);
     System.Windows.Interop.ComponentDispatcher.ThreadFilterMessage -= ObserveDispatcher;
     _details.Hide();
-    Invalidate();
+    if (repaint) RepaintReadings();
   }
 
   // The local message pumps deliver even very quick clicks over other manager controls. Always pass the original message on.
@@ -239,6 +302,7 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
 
   protected override void WndProc(ref Message message)
   {
+    if (message.Msg == 0x14) { message.Result = 1; return; } // A retained surface never needs WM_ERASEBKGND.
     if (message.Msg == 0xff && _open.HasValue && _observingMouse)
     {
       uint size = MousePacketSize;
@@ -292,15 +356,28 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
   {
     if (disposing)
     {
-      Dismiss();
+      Dismiss(false);
       _outsideClicks.Dispose();
       _details.Dispose();
       _type?.Dispose();
+      _surface?.Dispose();
+      _surface = null;
+      _staging?.Dispose();
+      _staging = null;
+      if (_surfaceDc != 0) { DeleteDC(_surfaceDc); _surfaceDc = 0; }
     }
     base.Dispose(disposing);
   }
 
   [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+  [StructLayout(LayoutKind.Sequential, Pack = 1)]
+  private struct AlphaBlend { public byte Operation, Flags, Constant, Format; }
+  [DllImport("user32.dll")] private static extern bool UpdateLayeredWindow(nint window, nint screen, ref Point position, ref Size size,
+    nint source, ref Point origin, uint colorKey, ref AlphaBlend blend, uint flags);
+  [DllImport("gdi32.dll")] private static extern nint CreateCompatibleDC(nint source);
+  [DllImport("gdi32.dll")] private static extern nint SelectObject(nint dc, nint item);
+  [DllImport("gdi32.dll")] private static extern bool DeleteObject(nint item);
+  [DllImport("gdi32.dll")] private static extern bool DeleteDC(nint dc);
   [DllImport("user32.dll")] private static extern nint WindowFromPoint(Point position);
   [DllImport("user32.dll")] private static extern uint GetMessagePos();
   [DllImport("user32.dll")] private static extern bool RegisterRawInputDevices(ref RawDevice mouse, uint count, uint size);

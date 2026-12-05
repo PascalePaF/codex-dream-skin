@@ -33,8 +33,10 @@ internal sealed class StatusbarForeground
 
   internal StatusbarWindowTarget? Observe(IntPtr handle, uint process, long now = 0)
   {
-    if (handle == IntPtr.Zero || process == 0) return null;
-    if (handle != _previous || process != _process)
+    // Focus is briefly absent while Windows hands it from an editor to an IME or another application.
+    // An already chosen owner has its own independently verifiable lifetime.
+    if ((handle == IntPtr.Zero || process == 0) && !_selected) return null;
+    if (handle != IntPtr.Zero && process != 0 && (handle != _previous || process != _process))
     {
       _previous = handle;
       _process = process;
@@ -64,6 +66,11 @@ internal sealed class StatusbarForeground
       _ownerProcess = unique?.ProcessId ?? 0;
     }
     return _readOwner(_owner, _ownerProcess);
+  }
+
+  internal void ConfirmAttachment(StatusbarWindowTarget target)
+  {
+    if (target.Handle == _owner && target.ProcessId == _ownerProcess) _selected = true;
   }
 
   internal static StatusbarWindowTarget? DiscoverUnique(Func<IntPtr, uint, bool> isOfficial)
@@ -109,11 +116,26 @@ internal sealed class StatusbarForeground
     return new(handle, new Rectangle(point.X, point.Y, rect.Right, rect.Bottom), NativeWallpaperWindows.GetDpiForWindow(handle), pid);
   }
 
-  internal static bool CanPresent(StatusbarWindowTarget target, Rectangle screenArea)
+  internal static bool CanRemainAttached(StatusbarWindowTarget target, Rectangle screenArea)
   {
     var owner = ReadOwner(target.Handle, target.ProcessId);
-    if (owner == null || owner.Value.Bounds != target.Bounds || owner.Value.Dpi != target.Dpi ||
-        screenArea.Width < 1 || screenArea.Height < 1 || !target.Bounds.Contains(screenArea)) return false;
+    return owner.HasValue && owner.Value.Bounds == target.Bounds && owner.Value.Dpi == target.Dpi &&
+      screenArea.Width > 0 && screenArea.Height > 0 && target.Bounds.Contains(screenArea);
+  }
+
+  internal static bool OwnerMenuOpen(StatusbarWindowTarget target)
+  {
+    var thread = NativeWallpaperWindows.GetWindowThreadProcessId(target.Handle, out var pid);
+    if (thread == 0 || pid != target.ProcessId) return false;
+    var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf<GuiThreadInfo>() };
+    const uint menuFlags = 0x4 | 0x8 | 0x10; // GUI_INMENUMODE, GUI_SYSTEMMENUMODE, GUI_POPUPMENUMODE
+    if (!GetGUIThreadInfo(thread, ref info) || (info.Flags & menuFlags) == 0 || info.MenuOwner == IntPtr.Zero) return false;
+    return GetAncestor(info.MenuOwner, 3) == target.Handle; // GA_ROOTOWNER includes owned native menus
+  }
+
+  internal static bool CanPresent(StatusbarWindowTarget target, Rectangle screenArea)
+  {
+    if (!CanRemainAttached(target, screenArea)) return false;
     // Our own owned controls can receive point hits. Inspect windows lying between them
     // and Codex as well so a partly covered button cannot leak onto another application.
     var center = new Point(screenArea.Left + screenArea.Width / 2, screenArea.Top + screenArea.Height / 2);
@@ -213,6 +235,14 @@ internal sealed class StatusbarForeground
   [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
   [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetExtendedStyle(IntPtr hwnd, int index);
   private delegate bool WindowVisitor(IntPtr hwnd, IntPtr parameter);
+  [StructLayout(LayoutKind.Sequential)]
+  private struct GuiThreadInfo
+  {
+    internal uint Size, Flags;
+    internal IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+    internal NativeWallpaperWindows.Rect CaretRect;
+  }
+  [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint threadId, ref GuiThreadInfo info);
   [DllImport("user32.dll")] private static extern bool EnumWindows(WindowVisitor callback, IntPtr parameter);
   [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flag);
   [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out NativeWallpaperWindows.Rect rect);

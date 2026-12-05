@@ -3,7 +3,11 @@ using CodexStatusbar;
 
 namespace CodexDreamSkin.Manager;
 
-internal sealed record StatusbarSample(CodexStatusbarReading Reading, string Source);
+internal sealed record StatusbarSample(CodexStatusbarReading Reading, string Source)
+{
+  internal string? ConfirmedThreadId { get; init; }
+  internal bool TemporarilyUnavailable { get; init; }
+}
 
 /// <summary>Runs on a single worker while an official desktop window is in use.</summary>
 internal sealed class CodexStatusbarSource : IDisposable
@@ -81,7 +85,11 @@ internal sealed class CodexStatusbarSource : IDisposable
       StateThreadRecord? row = active == null ? FindRecentDesktop()
         : StateDatabase.TryReadThread(_database, active);
       var id = active ?? row?.Id;
-      var path = ResolveRollout(row?.RolloutPath, id);
+      // A SQLite read can momentarily return no row. When the visible thread id is still
+      // confirmed, its previously checked local path can be revalidated directly on disk.
+      var candidate = row == null && visible != null && visible == _thread && _reader?.Accepted == true
+        ? _path : row?.RolloutPath;
+      var path = ResolveRollout(candidate, id);
       if (id != _thread || !string.Equals(path, _path, StringComparison.OrdinalIgnoreCase))
       {
         _reader = id == null || path == null ? null : new StatusbarRollout(path, id);
@@ -92,7 +100,18 @@ internal sealed class CodexStatusbarSource : IDisposable
       }
       _total = row?.TokensUsed is > 0 ? row.TokensUsed : null;
     }
-    if (_reader != null && _reader.Poll())
+    bool ready;
+    try { ready = _reader?.Poll() == true; }
+    catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33 or 170 or 1237)
+    {
+      // Only an actual share/byte-range lock, busy or retry response on the same verified
+      // file can hold the display. Missing, replaced or malformed files follow the normal
+      // empty path, as does a freshly selected thread that has never produced a reading.
+      if (visible != null && visible == _thread && _reader?.Accepted == true)
+        return new(new(), "会话记录暂不可用") { ConfirmedThreadId = visible, TemporarilyUnavailable = true };
+      return new(new(), "会话记录暂不可用");
+    }
+    if (ready && _reader != null)
     {
       if (DateTime.UtcNow >= _nextChildLookup)
       {
@@ -101,7 +120,7 @@ internal sealed class CodexStatusbarSource : IDisposable
           (child, index) => _childContexts.Read(_thread!, child, index));
       }
       var reading = CodexStatusbarReading.From(_reader.State, _total) with { Children = _children };
-      return new(reading, active == null ? "最近的桌面会话" : "当前会话");
+      return new(reading, active == null ? "最近的桌面会话" : "当前会话") { ConfirmedThreadId = active };
     }
     // With no checked metadata a recency row could belong to Codex CLI or a background agent.
     return new(new(), "等待桌面会话记录");

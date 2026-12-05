@@ -25,6 +25,14 @@ internal static class ManagerA17StatusbarViewSelfTest
       var screenshotPair = StatusbarPills.Arrange(slot, type, data with { SpeedValue = "37 tok/s", CachedInputPercent = 99.5 });
       Require(screenshotPair.Speed.Size == new Size(type.Px(75), type.Px(28)) && screenshotPair.Cache.Size == screenshotPair.Speed.Size,
         "A short speed and a decimal percentage each use the original compact cache width.");
+      var fractional = StatusbarPills.Arrange(slot, type, data with { SpeedValue = "44.9 tok/s", CachedInputPercent = 99.9 });
+      Require(fractional.Speed == screenshotPair.Speed && fractional.Cache == screenshotPair.Cache && fractional.Icons,
+        "A two-digit fractional speed retains both compact 75-DIP cells with complete icons.");
+      if (!SystemInformation.HighContrast)
+      {
+        RequireAlignedReadout(fractional, StatusbarChip.Session, type);
+        RequireAlignedReadout(fractional, StatusbarChip.Context, type);
+      }
       var changing = StatusbarPills.Arrange(slot, type, data with { SpeedValue = "1.2 tok/s", CachedInputPercent = 100 });
       Require(changing.Speed == screenshotPair.Speed && changing.Cache == screenshotPair.Cache && changing.Bounds == screenshotPair.Bounds,
         "Ordinary compact readings keep both click targets in place.");
@@ -33,7 +41,7 @@ internal static class ManagerA17StatusbarViewSelfTest
       Require(compact.Available && slot.Contains(compact.Bounds) && compact.SpeedText == "109.5 tok/s" &&
         compact.CacheText == "97.9%" && compact.Speed.Right < compact.Cache.Left && compact.Speed.Size == compact.Cache.Size &&
         compact.Speed.Width >= StatusbarDraw.ReadoutWidth(compact.SpeedText, type) +
-          (compact.Icons ? compact.IconSize + type.Px(3) : 0) + 2 * type.Px(2),
+          (compact.Icons ? compact.IconSize + type.IconGap : 0) + 2 * type.Px(1),
         "Compact chips preserve both complete readings.");
       Require(StatusbarPills.Arrange(new(1, 1, type.Px(55), type.Px(28)), type, data).Available == false &&
         StatusbarPills.Arrange(new(1, 1, type.Px(300), type.Px(12)), type, data).Available == false,
@@ -65,10 +73,39 @@ internal static class ManagerA17StatusbarViewSelfTest
     {
       long flags = NativeWallpaperWindows.GetWindowLongPtr(form.Handle, -20).ToInt64();
       const long noActivateToolWindow = 0x08000000L | 0x80;
-      Require((flags & noActivateToolWindow) == noActivateToolWindow && (flags & 0x20) == 0 && !form.ShowInTaskbar &&
+      Require((flags & noActivateToolWindow) == noActivateToolWindow && (flags & (0x20 | 8)) == 0 &&
+        (form != strip || (flags & 0x80000) != 0) && !form.ShowInTaskbar &&
         !form.Visible && SendMessage(form.Handle, 0x21, IntPtr.Zero, IntPtr.Zero) == new IntPtr(3),
         "Chips and popovers accept local clicks without taking keyboard focus or adding taskbar buttons.");
     }
+  }
+
+  private static void RequireAlignedReadout(StatusbarPills layout, StatusbarChip chip, StatusbarType type)
+  {
+    var bounds = new Rectangle(Point.Empty, layout.Speed.Size);
+    using var bitmap = new Bitmap(bounds.Width, bounds.Height);
+    using (var g = Graphics.FromImage(bitmap))
+    {
+      g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+      g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+      StatusbarDraw.PaintChip(g, bounds, chip, chip == StatusbarChip.Session ? layout.SpeedText : layout.CacheText,
+        layout.IconSize, false, type, StatusbarPalette.Dark, 99.9);
+    }
+    var columns = Enumerable.Range(0, bounds.Width).Select(x => Enumerable.Range(0, bounds.Height).Where(y =>
+    {
+      var ink = bitmap.GetPixel(x, y);
+      return ink.G > 65 && ink.G - ink.R > 16 && ink.G - ink.B > 24;
+    }).ToArray()).ToArray();
+    var filled = Enumerable.Range(0, bounds.Width).Where(x => columns[x].Length > 0).ToArray();
+    var ring = filled.TakeWhile((x, i) => x == filled[0] + i).ToArray();
+    Require(ring.Length > 0 && filled.Length > ring.Length, "Rendered icon and number are distinct.");
+    var rest = filled[ring.Length..];
+    var digit = rest.TakeWhile((x, i) => x == rest[0] + i).ToArray();
+    double ringMid = (ring.Min(x => columns[x][0]) + ring.Max(x => columns[x][^1])) / 2d;
+    double digitMid = (digit.Min(x => columns[x][0]) + digit.Max(x => columns[x][^1])) / 2d;
+    double gap = (digit[0] - ring[^1] - 1) / type.Scale;
+    Require(gap is >= 4.5 and <= 6.5 && Math.Abs(ringMid - digitMid) <= .5,
+      "Visible icon and numeric ink have an optical gap and share a midline to half a physical pixel.");
   }
 
   private static void Require(bool passed, string label)

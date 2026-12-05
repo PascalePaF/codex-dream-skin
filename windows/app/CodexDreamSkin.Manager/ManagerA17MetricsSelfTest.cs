@@ -219,6 +219,33 @@ internal static class ManagerA17MetricsSelfTest
       File.AppendAllText(files[0], new string(' ', 4 * 1024 * 1024 + 1) + "\n");
       Require(StatusbarDashboard.From(source.ReadForHeader("Known"), new()) is { SpeedValue: "30 tok/s", CachedInputValue: "99.5%" },
         "Recovering the same conversation keeps its last real measurements even after a large intervening append");
+      var measured = source.ReadForHeader("Known");
+      Require(measured.ConfirmedThreadId == ids[0] && !measured.TemporarilyUnavailable, "A verified reading carries its actual UUID");
+      using (var writer = new FileStream(files[0], FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+      {
+        writer.Position = writer.Length;
+        writer.WriteByte((byte)'\n');
+        writer.Flush(true);
+        var locked = source.ReadForHeader("Known");
+        Require(locked.TemporarilyUnavailable && locked.ConfirmedThreadId == measured.ConfirmedThreadId &&
+          locked.Reading.History == null, "Only an actual lock on the same confirmed rollout may hold the previous presentation");
+        Require(source.ReadForHeader("Known") == locked, "A continuing lock preserves the same verified identity on retry");
+        StatusbarDashboard Merge(StatusbarSample next) =>
+          StatusbarDashboard.From(CodexStatusbarRuntime.MergeReading(measured, next), new());
+        Require(Merge(locked) is { SpeedValue: "30 tok/s", CachedInputValue: "99.5%" },
+          "The final dashboard displays both measured numbers while the same confirmed rollout is locked");
+        Require(Merge(locked with { ConfirmedThreadId = ids[2] }) is { SpeedValue: "— tok/s", CachedInputValue: "—%" } &&
+          Merge(locked with { ConfirmedThreadId = null }) is { SpeedValue: "— tok/s", CachedInputValue: "—%" } &&
+          Merge(new(new(), "当前会话") { ConfirmedThreadId = ids[0] }) is { SpeedValue: "— tok/s", CachedInputValue: "—%" },
+          "Another UUID, an unidentified failure and a genuinely empty same-UUID result cannot borrow either number");
+        var different = source.ReadForHeader("Same");
+        Require(!different.TemporarilyUnavailable && different.ConfirmedThreadId == ids[2] &&
+          StatusbarDashboard.From(different, new()).CachedInputValue == "—%", "Switching to an empty thread never borrows the locked reading");
+        var firstReadLocked = source.ReadForHeader("Known");
+        Require(!firstReadLocked.TemporarilyUnavailable && firstReadLocked.ConfirmedThreadId == null,
+          "A locked first read after changing threads cannot claim presentation continuity");
+      }
+      Require(source.ReadForHeader("Known").ConfirmedThreadId == ids[0], "Releasing the lock restores normal sampling");
       Require(source.ReadForHeader("Same") is { Source: "当前会话", Reading.Total: 300 }, "IPC disambiguates only a matching title");
       Require(StatusbarDashboard.From(source.ReadForHeader("Same"), new()) is { SpeedValue: "— tok/s", CachedInputValue: "—%",
         AverageSpeedValue: null, SpeedHistory.Count: 0 }, "Switching to a verified empty thread clears the previous speed, average and trend");
@@ -228,6 +255,15 @@ internal static class ManagerA17MetricsSelfTest
       Follow(ids[1], "two");
       Require(source.ReadForHeader("Same") is { Source: "等待当前会话记录", Reading.Total: null } &&
         source.ReadForHeader(null).Source == "多个窗口正在显示会话", "Multiple routes cannot disambiguate");
+      File.WriteAllText(files[0], JsonSerializer.Serialize(new { type = "session_meta",
+        payload = new { id = ids[1], originator = "Codex Desktop" } }) + "\n");
+      var mismatched = source.ReadForHeader("Known");
+      Require(!mismatched.TemporarilyUnavailable && mismatched.ConfirmedThreadId == null && mismatched.Reading.History == null,
+        "A replaced file with a different thread header clears the readings");
+      File.Delete(files[0]);
+      var missing = source.ReadForHeader("Known");
+      Require(!missing.TemporarilyUnavailable && missing.ConfirmedThreadId == null && missing.Reading.History == null,
+        "A genuinely missing file is not treated as a retryable sharing violation");
     }
     finally
     {
