@@ -37,6 +37,27 @@ internal static class ManagerA17ComposerLocatorSelfTest
       "Recognize the official permission action across access modes.");
     CheckForegroundHit();
     CheckRememberedOwner();
+    CheckPassThroughSurface();
+  }
+
+  private static void CheckPassThroughSurface()
+  {
+    const int layered = 0x80000, transparent = 0x20;
+    var area = new Rectangle(-52, 12, 18, 11);
+    var points = new HashSet<Point>();
+    Require(StatusbarForeground.IsVerifiedPassThrough(layered | transparent, false, area, p => points.Add(p)) &&
+        points.Count == 5 && points.All(area.Contains), "A passive surface must pass the centre and all four corners to the owner.");
+    foreach (var covered in points)
+      Require(!StatusbarForeground.IsVerifiedPassThrough(layered | transparent, false, area, p => p != covered),
+        "A foreign point in a supposedly passive surface still blocks placement.");
+    Require(!StatusbarForeground.IsVerifiedPassThrough(layered, false, area, _ => true) &&
+        !StatusbarForeground.IsVerifiedPassThrough(transparent, false, area, _ => true) &&
+        !StatusbarForeground.IsVerifiedPassThrough(layered | transparent, true, area, _ => true),
+      "A foreground surface or a window without both native passive styles cannot be ignored.");
+    int queries = 0;
+    Require(StatusbarForeground.IsVerifiedPassThrough(layered | transparent, false,
+        new Rectangle(2, 3, 1, 1), p => { queries++; return p == new Point(2, 3); }) && queries == 1,
+      "Background owner discovery needs one actual hit at a one-pixel probe.");
   }
 
   private static void CheckRememberedOwner()

@@ -117,14 +117,13 @@ internal sealed class StatusbarForeground
     // Our own owned controls can receive point hits. Inspect windows lying between them
     // and Codex as well so a partly covered button cannot leak onto another application.
     var center = new Point(screenArea.Left + screenArea.Width / 2, screenArea.Top + screenArea.Height / 2);
-    var under = GetAncestor(WindowFromPoint(center), 2); // GA_ROOT
-    if (under != target.Handle && !IsOurOverlay(under, target.Handle)) return false;
+    if (!HitBelongsToOwner(center, target.Handle)) return false;
     var above = NativeWallpaperWindows.GetWindow(target.Handle, 3); // GW_HWNDPREV, in front of the owner
     for (int visited = 0; above != IntPtr.Zero && visited < 2048; visited++)
     {
       if (NativeWallpaperWindows.IsWindowVisible(above) && !NativeWallpaperWindows.IsIconic(above) &&
           GetWindowRect(above, out var outer) && screenArea.IntersectsWith(ToRectangle(outer)) &&
-          !IsOurOverlay(above, target.Handle) && Covers(above, outer, screenArea)) return false;
+          !IsOurOverlay(above, target.Handle) && Covers(above, outer, screenArea, target.Handle)) return false;
       above = NativeWallpaperWindows.GetWindow(above, 3);
     }
     return above == IntPtr.Zero;
@@ -143,14 +142,27 @@ internal sealed class StatusbarForeground
     return false;
   }
 
-  private static bool Covers(IntPtr window, NativeWallpaperWindows.Rect outer, Rectangle area)
+  private static bool HitBelongsToOwner(Point point, IntPtr owner)
   {
-    if (IsCloaked(window) ||
-        (NativeWallpaperWindows.GetLayeredWindowAttributes(window, out _, out var alpha, out var flags) && (flags & 2) != 0 && alpha == 0))
-      return false;
+    var root = GetAncestor(WindowFromPoint(point), 2); // GA_ROOT
+    return root == owner || IsOurOverlay(root, owner);
+  }
+
+  private static bool Covers(IntPtr window, NativeWallpaperWindows.Rect outer, Rectangle area, IntPtr owner)
+  {
+    if (IsCloaked(window)) return false;
+    bool hasLayerAttributes = NativeWallpaperWindows.GetLayeredWindowAttributes(window, out _, out var alpha, out var flags);
+    if (hasLayerAttributes && (flags & 2) != 0 && alpha == 0) return false;
+    area = Rectangle.Intersect(area, ToRectangle(outer));
     if (GetFrameBounds(window, 9, out var frame, Marshal.SizeOf<NativeWallpaperWindows.Rect>()) == 0)
       area = Rectangle.Intersect(area, ToRectangle(frame)); // exclude invisible resize borders
     if (area.Width <= 0 || area.Height <= 0) return false;
+    // An idle compositor can keep a monitor-sized HWND whose entire input passes
+    // through to Codex. Its bounding rectangle alone does not identify a blocker.
+    // Known nonzero opacity, colour-keyed and unknown per-pixel surfaces stay conservative.
+    if (hasLayerAttributes && flags == 0 &&
+        IsVerifiedPassThrough(GetExtendedStyle(window, -20), window == NativeWallpaperWindows.GetForegroundWindow(),
+          area, point => HitBelongsToOwner(point, owner))) return false;
     var region = CreateRectRgn(0, 0, 0, 0);
     if (region == IntPtr.Zero) return true;
     try
@@ -163,6 +175,17 @@ internal sealed class StatusbarForeground
       return RectInRegion(region, ref relative);
     }
     finally { DeleteObject(region); }
+  }
+
+  internal static bool IsVerifiedPassThrough(int extendedStyle, bool foreground, Rectangle area, Func<Point, bool> hitsOwner)
+  {
+    const int layeredAndTransparent = 0x80000 | 0x20; // WS_EX_LAYERED | WS_EX_TRANSPARENT
+    if (foreground || (extendedStyle & layeredAndTransparent) != layeredAndTransparent ||
+        area.Width < 1 || area.Height < 1) return false;
+    if (!hitsOwner(new Point(area.Left + area.Width / 2, area.Top + area.Height / 2))) return false;
+    if (area.Width == 1 && area.Height == 1) return true;
+    return hitsOwner(area.Location) && hitsOwner(new Point(area.Right - 1, area.Top)) &&
+      hitsOwner(new Point(area.Left, area.Bottom - 1)) && hitsOwner(new Point(area.Right - 1, area.Bottom - 1));
   }
 
   private static Rectangle ToRectangle(NativeWallpaperWindows.Rect rect) =>
@@ -188,6 +211,7 @@ internal sealed class StatusbarForeground
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(
     IntPtr hwnd, StringBuilder buffer, int capacity);
   [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
+  [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetExtendedStyle(IntPtr hwnd, int index);
   private delegate bool WindowVisitor(IntPtr hwnd, IntPtr parameter);
   [DllImport("user32.dll")] private static extern bool EnumWindows(WindowVisitor callback, IntPtr parameter);
   [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flag);
