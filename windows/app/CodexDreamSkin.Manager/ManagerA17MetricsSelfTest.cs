@@ -204,6 +204,24 @@ internal static class ManagerA17MetricsSelfTest
         "A matching model alias at a different provider does not acquire an OpenAI charge");
       File.WriteAllText(file, Header(id:"other") + Turn("t1", astra) + first);
       Require(reader.Poll().Requests == 0, "A replaced file is reverified on its own handle before any charging");
+      var original = Header() + Turn("t1", sol) + first;
+      var originalStamp = DateTime.UtcNow.AddMinutes(-2);
+      File.WriteAllText(file, original);
+      File.SetLastWriteTimeUtc(file, originalStamp);
+      Require(reader.Poll().Priced == 1, "An eligible replacement can be priced again");
+      originalStamp = File.GetLastWriteTimeUtc(file);
+      var foreign = Header(id:"else") + Turn("t1", sol) + first;
+      Require(foreign.Length == original.Length, "Same-length replacement fixture");
+      File.WriteAllText(file, foreign);
+      File.SetLastWriteTimeUtc(file, originalStamp);
+      Require(reader.Poll().Requests == 0 && reader.Poll().Requests == 0,
+        "A same-size foreign rewrite with unchanged timestamps cannot retain a previous subtotal");
+      File.WriteAllText(file, original);
+      File.SetLastWriteTimeUtc(file, originalStamp);
+      Require(reader.Poll().Priced == 1, "A same-size restoration is also recognized");
+      File.WriteAllText(file, foreign + Request("extra", "t1", 2100));
+      File.SetLastWriteTimeUtc(file, originalStamp);
+      Require(reader.Poll().Requests == 0, "A longer foreign rewrite cannot masquerade as an append");
       File.WriteAllText(file, Header() + Turn("t1", sol) + first + new string(' ', 4 * 1024 * 1024 + 128) + "\n" +
         Request("r4", "t1", 2100));
       var paced = new StatusbarCostReader(file, "main");
