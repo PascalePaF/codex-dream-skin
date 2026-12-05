@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows.Automation;
 using UiPoint = System.Windows.Point;
@@ -17,24 +16,33 @@ internal sealed class StatusbarComposerLocator : IDisposable
     "permissão", "permissões", "acesso total", "autorizzazioni", "accesso completo",
     "権限", "フルアクセス", "권한", "전체 액세스"
   ];
-  private sealed record Sample(Rectangle Slot, string? Title, long Timestamp);
+  private sealed record Layout(Rectangle Slot, Rectangle Permission)
+  {
+    // A cheap native visibility check covers the permission control and the beginning of
+    // the slot. The presentation layer separately verifies both actual button bounds.
+    public Rectangle ProbeArea => Rectangle.FromLTRB(Permission.Left, Permission.Top,
+      Math.Min(Slot.Right, Slot.Left + Math.Max(32, Permission.Height * 2)), Permission.Bottom);
+  }
+
+  private static readonly SemaphoreSlim HeaderProvider = new(1, 1);
   private readonly Func<AutomationElement, string?>? _readHeader;
   private readonly CancellationTokenSource _lifetime = new();
   private readonly object _sync = new();
   private StatusbarWindowTarget? _target;
-  private long _lastAttempt;
-  private long _generation;
+  private long _lastAttempt, _generation;
   private int _misses;
-  private bool _busy;
-  private bool _disposed;
-  private Sample? _sample;
+  private bool _busy, _covered, _disposed, _wasForeground;
+  private Layout? _layout, _visibilityHint;
+  private long _layoutAt, _headerAttempt, _headerAt;
+  private AutomationElement? _headerElement;
+  private string? _title;
+  private bool _headerBusy;
 
-  // These two fields are used only by the single outstanding automation query.
+  // Only the geometry worker owns these provider references.
   private StatusbarWindowTarget? _lastProbe;
   private AutomationElement? _composer;
 
   public StatusbarComposerLocator(Func<AutomationElement, string?>? readHeader = null) => _readHeader = readHeader;
-
   public string? VisibleConversationTitle { get; private set; }
 
   public Rectangle? Find(StatusbarWindowTarget target)
@@ -45,28 +53,43 @@ internal sealed class StatusbarComposerLocator : IDisposable
       if (_disposed) return null;
       if (_target != target)
       {
+        Invalidate();
         _target = target;
-        _sample = null;
-        _lastAttempt = 0;
-        _misses = 0;
-        _generation++;
       }
-      // UIA can block inside another application. At most one request is in flight. A slow
-      // or failed provider can never block the foreground/window tracker or extend stale geometry.
-      var now = Stopwatch.GetTimestamp();
-      int interval = _sample != null ? 600 : _misses < 2 ? 850 : 2400;
-      if (!_busy && (_lastAttempt == 0 ||
-          Stopwatch.GetElapsedTime(_lastAttempt, now).TotalMilliseconds >= interval))
+      bool foreground = NativeWallpaperWindows.GetForegroundWindow() == target.Handle;
+      if (foreground && !_wasForeground && _layout == null) _lastAttempt = 0;
+      _wasForeground = foreground;
+      // A hint only controls when to probe the official window again. It never
+      // authorizes display, even if another application has just uncovered the slot.
+      if (_visibilityHint != null && !StatusbarForeground.CanPresent(target, _visibilityHint.ProbeArea))
+      {
+        if (!_covered)
+        {
+          _covered = true;
+          _generation++;
+          ClearCurrent();
+          _lastAttempt = 0;
+        }
+        if (!foreground) return null;
+      }
+      else _covered = false;
+      var now = Environment.TickCount64;
+      bool coldBackground = !foreground && _visibilityHint == null;
+      int interval = coldBackground ? 5000 : _layout != null ? (foreground ? 650 : 1100) : _misses < 2 ? 650 : 2400;
+      if (!_busy && (_lastAttempt == 0 || now - _lastAttempt >= interval))
       {
         _lastAttempt = now;
+        if (coldBackground && !StatusbarForeground.HasExposedContent(target)) return null;
         _busy = true;
         var generation = _generation;
         var token = _lifetime.Token;
         _ = Task.Run(() => Refresh(target, generation, token));
       }
-      if (_sample == null || Stopwatch.GetElapsedTime(_sample.Timestamp, now).TotalMilliseconds > 1100) return null;
-      VisibleConversationTitle = _sample.Title;
-      return _sample.Slot;
+      // Only verified geometry can be shown. A log read or a slow title provider is
+      // independent of it; neither can expire an otherwise freshly measured toolbar.
+      if (_covered || _layout == null || now - _layoutAt > 3000) return null;
+      if (_headerAt != 0 && now - _headerAt <= 4000) VisibleConversationTitle = _title;
+      return _layout.Slot;
     }
   }
 
@@ -75,17 +98,38 @@ internal sealed class StatusbarComposerLocator : IDisposable
     lock (_sync)
     {
       if (!_target.HasValue) return;
+      Invalidate();
       _target = null;
-      _generation++;
-      _sample = null;
-      VisibleConversationTitle = null;
     }
+  }
+
+  private void Invalidate()
+  {
+    _generation++;
+    _lastAttempt = 0;
+    _misses = 0;
+    _covered = false;
+    _wasForeground = false;
+    _visibilityHint = null;
+    ClearCurrent();
+  }
+
+  private void ClearCurrent()
+  {
+    _layout = null;
+    _headerElement = null;
+    _title = null;
+    _headerAttempt = _headerAt = 0;
+    VisibleConversationTitle = null;
   }
 
   private void Refresh(StatusbarWindowTarget target, long generation, CancellationToken token)
   {
-    Sample? found = null;
+    Layout? measured = null;
+    Layout? hint = null;
+    AutomationElement? element = null;
     bool acquired = false;
+    long measuredAt = 0;
     try
     {
       token.ThrowIfCancellationRequested();
@@ -93,21 +137,26 @@ internal sealed class StatusbarComposerLocator : IDisposable
       if (!acquired) return;
       if (_lastProbe != target) _composer = null;
       _lastProbe = target;
-      var element = _composer ?? LocateComposer(target, token);
+      element = _composer;
       if (element != null)
       {
-        var measuredAt = Stopwatch.GetTimestamp();
-        var slot = ReadSlot(element, target, token);
-        if (slot.HasValue)
+        measuredAt = Environment.TickCount64;
+        try { measured = ReadSlot(element, target, token, out hint); }
+        catch (Exception error) when (AutomationUnavailable(error)) { }
+      }
+      if (measured == null && hint == null)
+      {
+        // A React re-render can replace the editor node during a reply. Recover within
+        // this refresh instead of flashing a missing frame before a later rediscovery.
+        element = LocateComposer(target, token);
+        if (element != null)
         {
-          string? title = null;
-          try { title = _readHeader?.Invoke(element); }
-          catch (Exception ex) when (AutomationUnavailable(ex)) { }
-          if (Stopwatch.GetElapsedTime(measuredAt).TotalMilliseconds <= 1100)
-            found = new(slot.Value, title, measuredAt);
+          measuredAt = Environment.TickCount64;
+          measured = ReadSlot(element, target, token, out hint);
         }
       }
-      _composer = found == null ? null : element;
+      if (Environment.TickCount64 - measuredAt > 1700) measured = null;
+      _composer = measured == null ? null : element;
     }
     catch (Exception ex) when (ex is OperationCanceledException || AutomationUnavailable(ex))
     {
@@ -118,14 +167,71 @@ internal sealed class StatusbarComposerLocator : IDisposable
       if (acquired) Provider.Release();
       lock (_sync)
       {
-        if (!_disposed && generation == _generation)
-        {
-          _sample = found;
-          _misses = found == null ? Math.Min(_misses + 1, 2) : 0;
-        }
         _busy = false;
+        if (!_disposed && generation == _generation && acquired)
+        {
+          if (measured == null || element == null)
+          {
+            _misses = Math.Min(_misses + 1, 2);
+            ClearCurrent();
+            // If the known physical spot is covered, remember where to check again when
+            // revealed. An exposed window that lost its actual editor has no usable route.
+            if (hint != null) _visibilityHint = hint;
+            else if (_visibilityHint != null && StatusbarForeground.CanPresent(target, _visibilityHint.ProbeArea))
+              _visibilityHint = null;
+          }
+          else
+          {
+            _misses = 0;
+            _layoutAt = measuredAt;
+            _layout = _visibilityHint = measured;
+            _covered = false;
+            ScheduleHeader(element, generation, token);
+          }
+        }
       }
     }
+  }
+
+  private void ScheduleHeader(AutomationElement element, long generation, CancellationToken token)
+  {
+    if (_readHeader == null) return;
+    if (!ReferenceEquals(_headerElement, element))
+    {
+      _headerElement = element;
+      _title = null;
+      _headerAttempt = _headerAt = 0;
+    }
+    var now = Environment.TickCount64;
+    if (_headerBusy || (_headerAttempt != 0 && now - _headerAttempt < 650)) return;
+    _headerBusy = true;
+    _headerAttempt = now;
+    _ = Task.Run(() =>
+    {
+      string? title = null;
+      bool acquired = false;
+      try
+      {
+        token.ThrowIfCancellationRequested();
+        acquired = HeaderProvider.Wait(0);
+        if (acquired) title = _readHeader(element);
+      }
+      catch (Exception ex) when (ex is OperationCanceledException || AutomationUnavailable(ex)) { }
+      finally
+      {
+        if (acquired) HeaderProvider.Release();
+        lock (_sync)
+        {
+          _headerBusy = false;
+          if (!_disposed && acquired && generation == _generation && ReferenceEquals(_headerElement, element) &&
+              Environment.TickCount64 - now < 3500)
+          {
+            _title = title;
+            _headerAt = now;
+          }
+        }
+      }
+    });
   }
 
   private static bool AutomationUnavailable(Exception ex) => ex is ElementNotAvailableException or
@@ -231,8 +337,9 @@ internal sealed class StatusbarComposerLocator : IDisposable
     return null;
   }
 
-  private static Rectangle? ReadSlot(AutomationElement composer, StatusbarWindowTarget target, CancellationToken token)
+  private static Layout? ReadSlot(AutomationElement composer, StatusbarWindowTarget target, CancellationToken token, out Layout? hint)
   {
+    hint = null;
     var cache = Properties(TreeScope.Element | TreeScope.Children);
     var container = composer.GetUpdatedCache(cache);
     var body = ToRect(container.Cached.BoundingRectangle);
@@ -253,8 +360,12 @@ internal sealed class StatusbarComposerLocator : IDisposable
       if (!observed.Any(o => (o.Type == ControlType.Button || o.Type == ControlType.ComboBox) &&
           o.Bounds.Left >= item.Bounds.Right && o.Bounds.Bottom > item.Bounds.Top && o.Bounds.Top < item.Bounds.Bottom))
         return null;
-      if (!PermissionIsExposed(item.Element, item.Bounds, target.Handle, token)) return null;
-      return AvailableSpace(target.Bounds, editor, body, item.Bounds, observed.Select(o => o.Bounds), target.Dpi);
+      var slot = AvailableSpace(target.Bounds, editor, body, item.Bounds, observed.Select(o => o.Bounds), target.Dpi);
+      if (slot == null) return null;
+      var layout = new Layout(slot.Value, item.Bounds);
+      hint = layout;
+      return StatusbarForeground.CanPresent(target, layout.ProbeArea) &&
+        PermissionIsExposed(item.Element, item.Bounds, target.Handle, token) ? layout : null;
     }
     return null;
 
@@ -290,8 +401,10 @@ internal sealed class StatusbarComposerLocator : IDisposable
   private static bool PermissionIsExposed(AutomationElement permission, Rectangle rect, IntPtr hwnd, CancellationToken token)
   {
     var point = new Point(rect.Left + rect.Width / 2, rect.Top + rect.Height / 2);
+    var foreground = NativeWallpaperWindows.GetForegroundWindow();
+    if (foreground == IntPtr.Zero) return false;
     return ConfirmPermissionHit(
-      () => NativeWallpaperWindows.GetForegroundWindow() == hwnd && GetAncestor(WindowFromPoint(point), 2) == hwnd,
+      () => NativeWallpaperWindows.GetForegroundWindow() == foreground && GetAncestor(WindowFromPoint(point), 2) == hwnd,
       () => HitAtPermission(point, rect, permission), token,
       static cancellation => cancellation.WaitHandle.WaitOne(40));
   }
@@ -374,8 +487,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
     {
       if (_disposed) return;
       _disposed = true;
-      _sample = null;
-      VisibleConversationTitle = null;
+      Invalidate();
       _lifetime.Cancel();
       _lifetime.Dispose();
     }

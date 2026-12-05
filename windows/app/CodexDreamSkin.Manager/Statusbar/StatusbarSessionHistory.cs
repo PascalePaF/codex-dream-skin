@@ -8,8 +8,12 @@ internal readonly record struct TextSpeedSample(long Tokens, long DurationMs)
 }
 
 internal sealed record StatusbarSessionSnapshot(long Turns, long Steps, long Tools, bool Partial,
-  long? RequestInput, long? RequestCached, TextSpeedSample? CurrentText,
-  IReadOnlyList<TextSpeedSample> Samples, IReadOnlyList<TextSpeedSample> ModelTurns, long? ToolMs);
+  long? RequestInput, long? RequestCached,
+  IReadOnlyList<TextSpeedSample> Samples, IReadOnlyList<TextSpeedSample> ModelTurns, long? ToolMs)
+{
+  internal long? RequestOutput { get; init; }
+  internal long? RequestReasoning { get; init; }
+}
 
 /// <summary>Numeric observations from this reader only. No message or tool contents are retained.</summary>
 internal sealed class StatusbarSessionHistory
@@ -25,8 +29,7 @@ internal sealed class StatusbarSessionHistory
   private string? _turn, _modelTurn;
   private bool _started, _hasUntimedTools, _partial;
   private long _turns, _steps, _tools;
-  private TextSpeedSample? _currentText;
-  private long? _requestInput, _requestCached;
+  private long? _requestInput, _requestCached, _requestOutput, _requestReasoning;
   private StatusbarSessionSnapshot? _snapshot;
 
   public void MarkPartial()
@@ -44,7 +47,6 @@ internal sealed class StatusbarSessionHistory
       _turn = id;
       _started = false;
       _hasUntimedTools = false;
-      _currentText = null;
       _toolIntervals.Clear();
       _snapshot = null;
     }
@@ -59,9 +61,14 @@ internal sealed class StatusbarSessionHistory
     var input = Number(usage, "input_tokens");
     var cached = Number(usage, "cached_input_tokens");
     if (cached > input || !input.HasValue) cached = null;
-    if (input == _requestInput && cached == _requestCached) return;
+    var output = Number(usage, "output_tokens");
+    var reasoning = Number(usage, "reasoning_output_tokens");
+    if (reasoning > output || !output.HasValue) reasoning = null;
+    if (input == _requestInput && cached == _requestCached && output == _requestOutput && reasoning == _requestReasoning) return;
     _requestInput = input;
     _requestCached = cached;
+    _requestOutput = output;
+    _requestReasoning = reasoning;
     _snapshot = null;
   }
 
@@ -101,7 +108,6 @@ internal sealed class StatusbarSessionHistory
       var sample = new TextSpeedSample(count, end.Value - start.Value);
       if (sample.PerSecond > TpsRules.ImplausibleTps) return;
       _history = AppendSample(_speeds, sample);
-      _currentText = sample;
     }
     else if (type is "CommandExecution" or "FileChange" or "McpToolCall" or "WebSearch")
     {
@@ -116,6 +122,15 @@ internal sealed class StatusbarSessionHistory
     if (history.Count == HistoryLimit) history.Dequeue();
     history.Enqueue(sample);
     return history.ToArray();
+  }
+
+  internal void RetainEarlierSpeeds(StatusbarSessionSnapshot earlier)
+  {
+    foreach (var speed in earlier.Samples) _speeds.Enqueue(speed);
+    foreach (var speed in earlier.ModelTurns) _modelTurns.Enqueue(speed);
+    _history = earlier.Samples;
+    _modelHistory = earlier.ModelTurns;
+    _snapshot = null;
   }
 
   private void AddToolInterval(long start, long end)
@@ -135,8 +150,9 @@ internal sealed class StatusbarSessionHistory
   }
 
   public StatusbarSessionSnapshot Snapshot() => _snapshot ??= new(_turns, _steps, _tools, _partial,
-    _requestInput, _requestCached, _currentText, _history, _modelHistory,
-    _started && !_hasUntimedTools && _toolIntervals.Count > 0 ? _toolIntervals.Sum(i => i.End - i.Start) : null);
+    _requestInput, _requestCached, _history, _modelHistory,
+    _started && !_hasUntimedTools && _toolIntervals.Count > 0 ? _toolIntervals.Sum(i => i.End - i.Start) : null)
+    { RequestOutput = _requestOutput, RequestReasoning = _requestReasoning };
 
   private static long? Number(JsonElement item, string name) =>
     item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number &&

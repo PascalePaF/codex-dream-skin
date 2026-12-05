@@ -3,22 +3,28 @@ using CodexStatusbar;
 
 namespace CodexDreamSkin.Manager;
 
-internal sealed record StatusbarDetailRow(string Label, string Value, double? Percent = null);
+internal sealed record StatusbarDetailRow(string Label, string Value, double? Percent = null, string? Section = null);
 
 internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue, double? ContextPercent,
   IReadOnlyList<StatusbarDetailRow> ContextRows, IReadOnlyList<StatusbarDetailRow> SessionRows,
   IReadOnlyList<double> SpeedHistory, string SourceLabel)
 {
+  internal string? AverageSpeedValue { get; init; }
+  internal double? CachedInputPercent { get; init; }
+
   internal static StatusbarDashboard From(StatusbarSample sample, CodexStatusbarPreferences options)
   {
-    var reading = sample.Reading;
-    var history = reading.History;
     var current = sample.Source == "当前会话";
+    var reading = current ? sample.Reading : new CodexStatusbarReading();
+    var history = reading.History;
     var knownContext = reading.Context is >= 0 and <= 100 ? reading.Context : null;
-    var textRate = history?.CurrentText?.PerSecond;
-    var textBasis = textRate.HasValue || (!reading.Speed.HasValue && history?.Samples.Count > 0);
+    // A newly started turn has no measured text yet. Retain the most recent real segment
+    // from this very reader, without carrying its TTFT or duration forward to the new turn.
+    var latestText = history?.Samples is { Count: > 0 } text ? text[^1] : (TextSpeedSample?)null;
+    var textBasis = latestText.HasValue;
     var speeds = (textBasis ? history?.Samples : history?.ModelTurns) ?? [];
-    var speed = textRate ?? reading.Speed;
+    var speed = latestText?.PerSecond ?? reading.Speed ?? (speeds.Count > 0 ? speeds[^1].PerSecond : null);
+    string? averageValue = null;
     var rows = new List<StatusbarDetailRow>();
     var range = history?.Partial == true ? "已读记录" : "会话";
     if (history is { } observed && (observed.Turns > 0 || observed.Steps > 0))
@@ -30,10 +36,11 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
     {
       var rangeLabel = $"近 {speeds.Count}" + (textBasis ? " 段正文" : " 个已完成轮次");
       var average = speeds.Sum(s => (double)s.Tokens) * 1000 / speeds.Sum(s => (double)s.DurationMs);
-      rows.Add(new(rangeLabel + "平均", Rate(average)));
+      averageValue = Rate(average);
+      rows.Add(new(rangeLabel + "平均", averageValue));
       rows.Add(new(rangeLabel + "峰值", Rate(speeds.Max(s => s.PerSecond))));
     }
-    if (history?.CurrentText is { } latest)
+    if (latestText is { } latest)
       rows.Add(new("最近正文输出", $"{Count(latest.Tokens)} token · {Seconds(latest.DurationMs)}"));
     if (options.Cache && reading.Cache is >= 0 and <= 100)
       rows.Add(reading.CachedInput is { } cached
@@ -44,6 +51,7 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
     if (history?.ToolMs is { } toolMs) rows.Add(new("本轮工具用时", Seconds(toolMs)));
     if (reading.TurnElapsedMs.HasValue) rows.Add(new("本轮总用时", Seconds(reading.TurnElapsedMs.Value)));
     if (history is { Tools: > 0 }) rows.Add(new(range + "工具步骤", Count(history.Tools)));
+    if (current && reading.Total.HasValue) rows.Add(new("API 参考费用", "本机会话记录未提供"));
     if (reading.Children is { } children)
     {
       rows.Add(new("直属子智能体", (children.More ? "≥ " : "") + Count(children.Count)));
@@ -61,7 +69,12 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
       _ => sample.Source
     };
     return new(current ? Percent(knownContext) : "—", current ? Rate(speed) : "— tok/s",
-      current ? knownContext : null, ContextDetails(reading), rows, speeds.Select(s => s.PerSecond).ToArray(), source);
+      current ? knownContext : null, ContextDetails(reading), rows, speeds.Select(s => s.PerSecond).ToArray(), source)
+    {
+      AverageSpeedValue = averageValue,
+      CachedInputPercent = history?.RequestInput is > 0 && history.RequestCached is { } cachedTokens
+        ? 100d * cachedTokens / history.RequestInput.Value : null
+    };
   }
 
   private static IReadOnlyList<StatusbarDetailRow> ContextDetails(CodexStatusbarReading reading)
@@ -83,8 +96,26 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
         var fresh = input - cached;
         var cachePercent = 100d * cached / input;
         var freshPercent = 100d * fresh / input;
-        rows.Add(new("复用输入", Count(cached), cachePercent));
-        rows.Add(new("新输入", Count(fresh), freshPercent));
+        rows.Add(new("复用输入", Count(cached), cachePercent, "占最近请求输入"));
+        rows.Add(new("新输入", Count(fresh), freshPercent, "占最近请求输入"));
+      }
+    }
+    if (reading.History?.RequestOutput is { } output)
+    {
+      rows.Add(new("最近请求输出", Count(output)));
+      if (reading.History.RequestReasoning is { } reasoning)
+        rows.Add(new("其中推理输出", Count(reasoning), output > 0 ? 100d * reasoning / output : null));
+    }
+    if (reading.Capacity.HasValue) rows.Add(new("消息、系统提示等分类", "未提供"));
+    if (reading.Children is { } children)
+    {
+      var childSection = children.Contexts.Count < children.Count
+        ? $"直属子智能体 · {children.Contexts.Count} / {Count(children.Count)}" : "直属子智能体";
+      foreach (var child in children.Contexts)
+      {
+        var value = child.Used.HasValue && child.Capacity.HasValue
+          ? $"{Count(child.Used.Value)} / {Count(child.Capacity.Value)}" : "未提供";
+        rows.Add(new(child.Label, value, child.Percent, childSection));
       }
     }
     return rows;

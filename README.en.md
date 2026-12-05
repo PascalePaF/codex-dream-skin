@@ -6,7 +6,7 @@ Image and video wallpapers for a normally launched official Codex desktop window
 
 [简体中文](README.md) · [Downloads](https://github.com/PascalePaF/codex-dream-skin/releases) · [Changes](CUSTOM_CHANGELOG.md) · [Issues](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.0.A18**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
+This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.0.A19**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
 
 ## Features
 
@@ -20,6 +20,7 @@ This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-D
 - Local images, videos and downloaded Wallpaper Engine projects, with groups, reordering, rename and search.
 - Filter by type, source and favorites; sort, mark ranges with Ctrl/Shift, assign groups and remove library references in batches.
 - Removing a library item preserves the other cards, decoded thumbnails, scroll position and unaffected preview.
+- Enable session metrics under **Codex 状态栏** to keep green output speed and session statistics beside **Full access** in the composer. Click either indicator to pin its details and switch between the speed trend and context usage.
 - Visible thumbnails load first, with bounded parallel decoding and memory reuse across scrolling, filtering and group changes; original aspect ratios are retained.
 - Settings includes a fixed section outline with click-to-jump navigation and scroll-synchronized highlighting.
 - Enable Codex Statusbar to see context usage and output tokens per second beside the permission control in the composer. Click either indicator for its details. This feature is off by default.

@@ -4,7 +4,7 @@
   <StackPanel>
     <CheckBox x:Name="EnableStatusbar" Content="在 Codex 输入框显示会话指标" IsChecked="{Binding StatusbarEnabled}"
               FontWeight="SemiBold" Margin="0,0,0,6" />
-    <TextBlock Text="在「完全访问」右侧查看上下文占用和输出速度。点击对应指标可查看详情。"
+    <TextBlock Text="输出速度常驻在「完全访问」右侧。点速度看上下文，点「会话统计」看趋势。点击后详情会固定，可切换页签。"
                TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
     <TextBlock Text="{Binding StatusbarState}" Margin="0,12,0,2"
                Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" />

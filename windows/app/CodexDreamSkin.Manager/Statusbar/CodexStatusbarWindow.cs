@@ -1,53 +1,4 @@
-using System.Runtime.InteropServices;
-using System.Text;
-using Microsoft.Win32.SafeHandles;
-
 namespace CodexDreamSkin.Manager;
-
-internal readonly record struct StatusbarWindowTarget(IntPtr Handle, Rectangle Bounds, uint Dpi);
-
-internal sealed class StatusbarForeground
-{
-  private IntPtr _previous;
-  private uint _process;
-  private bool _official;
-
-  public StatusbarWindowTarget? Current()
-  {
-    var handle = NativeWallpaperWindows.GetForegroundWindow();
-    if (handle == IntPtr.Zero || NativeWallpaperWindows.GetWindowThreadProcessId(handle, out var process) == 0) return null;
-    if (handle != _previous || process != _process)
-    {
-      _previous = handle;
-      _process = process;
-      _official = IsOfficialMainWindow(handle, process);
-    }
-    if (!_official || !NativeWallpaperWindows.IsWindowVisible(handle) || NativeWallpaperWindows.IsIconic(handle) ||
-        !NativeWallpaperWindows.GetClientRect(handle, out var rect)) return null;
-    var point = Point.Empty;
-    if (rect.Right < 160 || rect.Bottom < 120 || !NativeWallpaperWindows.ClientToScreen(handle, ref point)) return null;
-    return new(handle, new Rectangle(point.X, point.Y, rect.Right, rect.Bottom), NativeWallpaperWindows.GetDpiForWindow(handle));
-  }
-
-  private static bool IsOfficialMainWindow(IntPtr hwnd, uint pid)
-  {
-    if (NativeWallpaperWindows.GetWindow(hwnd, 4) != IntPtr.Zero) return false; // GW_OWNER
-    var className = new StringBuilder(80);
-    if (GetClassName(hwnd, className, className.Capacity) == 0 ||
-        !className.ToString().StartsWith("Chrome_WidgetWin_", StringComparison.Ordinal)) return false;
-    using var process = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
-    if (process.IsInvalid) return false;
-    var buffer = new StringBuilder(2048);
-    int size = buffer.Capacity;
-    return QueryFullProcessImageName(process, 0, buffer, ref size) && NativeWallpaperTarget.IsOfficialPath(buffer.ToString());
-  }
-
-  [DllImport("kernel32.dll")] private static extern SafeProcessHandle OpenProcess(uint access, bool inherit, uint process);
-  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool QueryFullProcessImageName(
-    SafeProcessHandle process, int flags, StringBuilder path, ref int length);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(
-    IntPtr hwnd, StringBuilder buffer, int capacity);
-}
 
 /// <summary>Two non-activating input targets. The rest of the toolbar stays in the official window.</summary>
 internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm
@@ -60,6 +11,7 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm
   private StatusbarPills _pills;
   private StatusbarWindowTarget _target;
   private StatusbarChip? _hover, _open, _suppressHover;
+  private StatusbarChip _page;
   private long _hoverSince, _outsideSince;
   private bool _pinned;
 
@@ -67,14 +19,12 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm
   {
     AccessibleName = "Codex 会话指标";
     AccessibleRole = AccessibleRole.ToolBar;
-    _details = new StatusbarDetailsWindow(Dismiss);
+    _details = new StatusbarDetailsWindow(Dismiss, SelectPage);
     _proximity.Tick += WatchPointer;
   }
 
   public void Present(StatusbarWindowTarget target, Rectangle availableSlot, StatusbarDashboard dashboard)
   {
-    if (target.Handle == IntPtr.Zero || NativeWallpaperWindows.GetForegroundWindow() != target.Handle)
-    { Hide(); return; }
     if (_target.Handle != target.Handle && Visible) Hide();
     bool dpiChanged = _type == null || _target.Dpi != target.Dpi;
     if (dpiChanged)
@@ -84,15 +34,15 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm
       _type = new StatusbarType(target.Dpi);
     }
     var next = StatusbarPills.Arrange(Rectangle.Intersect(availableSlot, target.Bounds), _type!, dashboard);
-    if (!next.Available) { Hide(); return; }
+    if (!next.Available || !StatusbarForeground.CanPresent(target, next.Bounds)) { Hide(); return; }
     var palette = StatusbarPalette.ForWindow(target.Handle);
-    bool chipChanged = _pills != next || _palette != palette || _data?.ContextPercent != dashboard.ContextPercent;
-    bool reshape = dpiChanged || Region == null || _pills.Context != next.Context || _pills.Session != next.Session;
+    bool chipChanged = _pills != next || _palette != palette;
+    bool reshape = dpiChanged || Region == null || _pills.Output != next.Output || _pills.Session != next.Session;
     _target = target; _data = dashboard; _pills = next; _palette = palette;
     if (Bounds != next.Bounds) Bounds = next.Bounds;
     if (reshape)
     {
-      using var context = StatusbarDraw.Capsule(next.Context);
+      using var context = StatusbarDraw.Capsule(next.Output);
       using var session = StatusbarDraw.Capsule(next.Session);
       var shape = new Region(context);
       shape.Union(session);
@@ -105,17 +55,17 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm
 
   internal StatusbarChip? ChipAt(Point point) =>
     !ClientRectangle.Contains(point) || Region?.IsVisible(point) != true ? null :
-    _pills.Context.Contains(point) ? StatusbarChip.Context : _pills.Session.Contains(point) ? StatusbarChip.Session : null;
+    _pills.Output.Contains(point) ? StatusbarChip.Context : _pills.Session.Contains(point) ? StatusbarChip.Session : null;
 
   protected override void OnPaint(PaintEventArgs e)
   {
     if (_type == null || _data == null || !_pills.Available) return;
     var g = e.Graphics;
     g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-    StatusbarDraw.PaintChip(g, _pills.Context, StatusbarChip.Context, _pills.ContextText, _pills.Icons,
-      _data.ContextPercent, _open == StatusbarChip.Context || _hover == StatusbarChip.Context, _type, _palette);
+    StatusbarDraw.PaintChip(g, _pills.Output, StatusbarChip.Context, _pills.OutputText, _pills.Icons,
+      _open == StatusbarChip.Context || _hover == StatusbarChip.Context, _type, _palette);
     StatusbarDraw.PaintChip(g, _pills.Session, StatusbarChip.Session, _pills.SessionText, _pills.Icons,
-      null, _open == StatusbarChip.Session || _hover == StatusbarChip.Session, _type, _palette);
+      _open == StatusbarChip.Session || _hover == StatusbarChip.Session, _type, _palette);
   }
 
   protected override void OnMouseMove(MouseEventArgs e)
@@ -151,18 +101,29 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm
   private void Toggle(StatusbarChip chip)
   {
     if (_open == chip && _pinned) { Dismiss(); return; }
-    _pinned = true;
-    Open(chip);
+    Open(chip, pin: true);
   }
 
-  private void Open(StatusbarChip chip)
+  private void Open(StatusbarChip chip, bool pin = false)
   {
-    if (!Visible || NativeWallpaperWindows.GetForegroundWindow() != _target.Handle) return;
+    if (!Visible || !StatusbarForeground.CanPresent(_target, Bounds)) return;
+    _pinned = pin;
+    _proximity.Interval = pin ? 240 : 120;
     _open = chip;
+    _page = chip;
     _outsideSince = 0;
     _proximity.Start();
     UpdateDetails();
     Invalidate();
+  }
+
+  private void SelectPage(StatusbarChip page)
+  {
+    if (!_open.HasValue || !Visible) return;
+    _pinned = true;
+    _proximity.Interval = 240;
+    _page = page;
+    UpdateDetails();
   }
 
   private void UpdateDetails()
@@ -170,23 +131,31 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm
     if (_open is not { } chip || _data == null || _type == null) return;
     var entry = ScreenChipBounds(chip);
     var area = Rectangle.Intersect(_target.Bounds, Screen.FromRectangle(entry).WorkingArea);
-    if (!_details.Display(this, entry, area, chip, _data, _type, _palette)) Dismiss();
+    if (!_details.Display(this, _target, entry, area, _page, _data, _type, _palette) && !_pinned) Dismiss();
   }
 
   private Rectangle ScreenChipBounds(StatusbarChip chip) => RectangleToScreen(_pills.Chip(chip));
+
+  internal void DismissConversationDetails() => Dismiss();
 
   private void Dismiss()
   {
     _details.Hide();
     _open = null; _pinned = false; _outsideSince = 0;
     _suppressHover = _hover;
-    if (_hover == null || !Visible) _proximity.Stop();
+    _proximity.Stop();
+    _proximity.Interval = 120;
     Invalidate();
   }
 
   private void WatchPointer(object? sender, EventArgs e)
   {
-    if (!Visible || NativeWallpaperWindows.GetForegroundWindow() != _target.Handle) { Hide(); return; }
+    if (!Visible || !StatusbarForeground.CanPresent(_target, Bounds)) { Hide(); return; }
+    if (_details.Visible && !StatusbarForeground.CanPresent(_target, _details.Bounds))
+    {
+      _details.Hide();
+      if (!_pinned) Dismiss();
+    }
     var pos = Cursor.Position;
     var chip = ChipAt(PointToClient(pos));
     SetHover(chip);
@@ -197,10 +166,11 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm
       if (_suppressHover != key && _open != key && !_pinned && now - _hoverSince >= 440) Open(key);
       return;
     }
+    if (_pinned) return;
     if (!_details.Visible) { _proximity.Stop(); return; }
     if (_details.Bounds.Contains(pos)) { _outsideSince = 0; return; }
     if (_outsideSince == 0) _outsideSince = now;
-    if (Control.MouseButtons != MouseButtons.None || now - _outsideSince >= (_pinned ? 800 : 440)) Dismiss();
+    if (Control.MouseButtons != MouseButtons.None || now - _outsideSince >= 440) Dismiss();
   }
 
   protected override void OnVisibleChanged(EventArgs e)
@@ -241,10 +211,11 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm
     public override AccessibleObject? Parent => view.AccessibilityObject;
     public override string? Name
     {
-      get => chip == StatusbarChip.Context ? "上下文窗口 " + view._data?.ContextValue : "会话统计 " + view._data?.SpeedValue;
+      get => chip == StatusbarChip.Context ? "输出速度 " + view._data?.SpeedValue : StatusbarPills.SessionLabel(view._data);
       set { }
     }
-    public override string? Description => view._data?.SourceLabel;
+    public override string? Description => (chip == StatusbarChip.Context ? "打开上下文窗口" : "打开会话统计") +
+      "，" + view._data?.SourceLabel;
     public override string? DefaultAction => "展开或收起详情";
     public override Rectangle Bounds => view.ScreenChipBounds(chip);
     public override AccessibleStates State => view._open == chip ? AccessibleStates.Expanded : AccessibleStates.Collapsed;

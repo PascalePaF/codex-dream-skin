@@ -15,9 +15,10 @@ internal static class ManagerA17MetricsSelfTest
     void Item(string turn, string id, string type, long start, long end, long? tokens = null) =>
       Event(state, new { type = "item_completed", turn_id = turn, started_at_ms = start, completed_at_ms = end,
         content_token_count = tokens, item = new { id, type } });
-    Require(Dashboard().ContextValue == "—" && Dashboard().SpeedValue == "— tok/s", "Empty session");
+    Require(Dashboard().ContextValue == "—" && Dashboard().SpeedValue == "— tok/s" &&
+      Dashboard().AverageSpeedValue == null && Dashboard().SpeedHistory.Count == 0, "Empty session");
     Start("one");
-    var last = new { input_tokens = 300, cached_input_tokens = 120, output_tokens = 100, total_tokens = 400 };
+    var last = new { input_tokens = 300, cached_input_tokens = 120, output_tokens = 100, reasoning_output_tokens = 20, total_tokens = 400 };
     var cumulative = new { input_tokens = 7000, cached_input_tokens = 6300, output_tokens = 3000, total_tokens = 10000 };
     Event(state, new { type = "token_count", info = new { total_token_usage = cumulative, last_token_usage = last, model_context_window = 1000 } });
     Item("one", "a", "AgentMessage", 1000, 3000, 240);
@@ -29,19 +30,23 @@ internal static class ManagerA17MetricsSelfTest
     var first = Dashboard();
     Require(first.ContextValue == "40%" && first.ContextRows.Any(row => row is { Label: "剩余空间", Value: "600" }) &&
       first.ContextRows.Any(row => row is { Label: "复用输入", Percent: 40 }) &&
-      first.ContextRows.Any(row => row is { Label: "新输入", Percent: 60 }), "Latest request is separate from session totals");
-    Require(first.SpeedValue == "40 tok/s" && first.SpeedHistory.SequenceEqual([120d, 40d]) &&
+      first.ContextRows.Any(row => row is { Label: "新输入", Percent: 60, Section: "占最近请求输入" }) &&
+      first.CachedInputPercent == 40 && first.ContextRows.Any(row => row is { Label: "最近请求输出", Value: "100" }) &&
+      first.ContextRows.Any(row => row is { Label: "其中推理输出", Value: "20", Percent: 20 }),
+      "Latest request, cache and reasoning have distinct denominators");
+    Require(first.SpeedValue == "40 tok/s" && first.AverageSpeedValue == "66.7 tok/s" && first.SpeedHistory.SequenceEqual([120d, 40d]) &&
       first.SessionRows.Any(row => row is { Label: "近 2 段正文平均", Value: "66.7 tok/s" }) &&
       first.SessionRows.Any(row => row is { Label: "本轮工具用时", Value: "5 s" }) &&
       first.SessionRows.Any(row => row is { Label: "会话输入缓存命中", Percent: 90 }) &&
       first.SessionRows.Any(row => row is { Label: "会话轮次 / 完成步骤", Value: "1 / 4" }), "Weighted recent text sampling, deduplication and overlapping tool clocks");
     var recent = Dashboard("最近的桌面会话");
     Require(recent.SpeedValue == "— tok/s" && recent.ContextValue == "—" && recent.ContextPercent == null &&
-      recent.SourceLabel.Contains("最近") && recent.SessionRows.Any(row => row.Value == "40 tok/s"), "Unconfirmed selection cannot populate composer values");
+      recent.SourceLabel.Contains("最近") && recent.AverageSpeedValue == null && !recent.SpeedHistory.Any() &&
+      !recent.SessionRows.Any(row => row.Value == "40 tok/s"), "Unconfirmed selection cannot populate pills, charts or details");
     Start("two");
     var waiting = Dashboard();
-    Require(waiting.SpeedValue == "— tok/s" && waiting.SpeedHistory.Count == 2 &&
-      !waiting.SessionRows.Any(row => row.Label is "本轮总用时" or "本轮工具用时"), "New turn resets speed and timing, retaining labelled history");
+    Require(waiting.SpeedValue == "40 tok/s" && waiting.AverageSpeedValue == "66.7 tok/s" && waiting.SpeedHistory.Count == 2 &&
+      !waiting.SessionRows.Any(row => row.Label is "本轮总用时" or "本轮工具用时"), "Same session retains a measured text rate between turns without carrying its clocks forward");
     for (int i = 1; i <= 20; i++) Item("two", i.ToString(), "AgentMessage", i * 1000, (i + 1) * 1000, i);
     Item("two", "bad", "AgentMessage", 50000, 50100, 99999999);
     var bounded = Dashboard();
@@ -59,6 +64,8 @@ internal static class ManagerA17MetricsSelfTest
     Event(state, new { type = "task_complete", turn_id = "older" });
     Require(Dashboard().SpeedValue == "50 tok/s" && Dashboard().SpeedHistory.SequenceEqual([50d]) &&
       Dashboard().SessionRows.Any(row => row.Label.Contains("含推理")), "Older client explicitly labels model output fallback and repeated completion");
+    Start("next-older");
+    Require(Dashboard().SpeedValue == "50 tok/s" && Dashboard().AverageSpeedValue == "50 tok/s", "Older clients retain their own measured turn sample");
     Event(state, new { type = "token_count", info = new { last_token_usage = new { input_tokens = 500, total_tokens = 550 } } });
     Require(!Dashboard().ContextRows.Any(row => row.Label is "新输入" or "复用输入"), "Missing cache split must remain unknown");
     var children = StateDatabase.SummarizeChildren([new("a", null, 100), new("b", null, -1), new("c", null, 200)]);
@@ -71,6 +78,65 @@ internal static class ManagerA17MetricsSelfTest
       StateDatabase.SummarizeChildren([new("a", null, long.MaxValue), new("b", null, 12)]) is { Tokens: null },
       "Bounded child lookup and saturating count validation");
     CheckVisibleSession();
+    CheckChildContextAndHistory();
+  }
+
+  private static void CheckChildContextAndHistory()
+  {
+    const string parent = "00000000-0000-7000-8000-000000000091";
+    const string child = "00000000-0000-7000-8000-000000000092";
+    const string other = "00000000-0000-7000-8000-000000000093";
+    var root = Directory.CreateTempSubdirectory("codex-a19-child-context-");
+    var childFile = Path.Combine(root.FullName, $"rollout-test-{child}.jsonl");
+    var parentFile = Path.Combine(root.FullName, $"rollout-test-{parent}.jsonl");
+    static string Row(string type, object payload) => JsonSerializer.Serialize(new { type, payload }) + "\n";
+    var header = Row("session_meta", new { id = child, originator = "Codex Desktop",
+      source = new { subagent = new { thread_spawn = new { parent_thread_id = parent } } },
+      base_instructions = new string('x', 16 * 1024) });
+    var usage = Row("event_msg", new { type = "token_count", info = new { model_context_window = 1000,
+      total_token_usage = new { total_tokens = 45000 }, last_token_usage = new { total_tokens = 200 } } });
+    var unknown = Row("event_msg", new { type = "token_count", info = new { model_context_window = 1000,
+      total_token_usage = new { total_tokens = 45000 } } });
+    var record = new StateThreadRecord(child, childFile, 45000);
+    try
+    {
+      File.WriteAllText(childFile, header + usage);
+      var inspector = new StatusbarChildContextReader([root.FullName]);
+      var exact = inspector.Read(parent, record, 2);
+      Require(exact is { Label: "子智能体 2", Used: 200, Capacity: 1000, Percent: 20 } &&
+        inspector.Read(other, record, 1).Used == null, "Nested parent identity, missing nickname and child window denominator");
+      File.WriteAllText(childFile, Row("session_meta", new { id = child, parent_thread_id = other, thread_source = "subagent",
+        originator = "Codex Desktop", source = new { subagent = new { thread_spawn = new { parent_thread_id = parent } } } }) + usage);
+      Require(inspector.Read(parent, record, 2).Used == null, "Inconsistent child provenance is rejected");
+      File.WriteAllText(childFile, header + unknown);
+      Require(inspector.Read(parent, record, 2).Used == null, "Cumulative child usage alone cannot supply context");
+      File.WriteAllText(childFile, header + usage + new string(' ', 150 * 1024) + "\n");
+      Require(inspector.Read(parent, record, 2).Used == null, "Child lookup limits historical I/O");
+      File.AppendAllText(childFile, usage);
+      Require(inspector.Read(parent, record, 2).Used == 200, "Changed child tail can acquire a fresh window");
+      var current = StatusbarDashboard.From(new(new(Total: 1000) { Children = new(1, 1, 45000, false) { Contexts = [exact] } }, "当前会话"), new());
+      Require(current.ContextRows.Any(row => row is { Section: "直属子智能体", Value: "200 / 1,000", Percent: 20 }),
+        "Child row has its own occupied window rather than its parent's context or historical total");
+      var subset = StatusbarDashboard.From(new(new() { Children = new(18, 18, 45000, false)
+        { Contexts = Enumerable.Repeat(exact, 5).ToArray() } }, "当前会话"), new());
+      Require(subset.ContextRows.Count(row => row.Section == "直属子智能体 · 5 / 18") == 5,
+        "Visible child section labels distinguish the five shown from the full family");
+
+      var parentHeader = Row("session_meta", new { id = parent, originator = "Codex Desktop" });
+      var message = Row("event_msg", new { type = "item_completed", turn_id = "one", started_at_ms = 1000,
+        completed_at_ms = 3000, content_token_count = 60, item = new { type = "AgentMessage", id = "message" } });
+      File.WriteAllText(parentFile, parentHeader + message);
+      var stream = new StatusbarRollout(parentFile, parent);
+      Require(stream.Poll(), "Accept parent for speed recovery");
+      File.AppendAllText(parentFile, new string(' ', 4 * 1024 * 1024 + 1) + "\n" +
+        Row("event_msg", new { type = "task_started", turn_id = "two" }));
+      Require(stream.Poll() && stream.State.History.Snapshot().Samples is [{ Tokens: 60, DurationMs: 2000 }],
+        "Retain the last recorded speed when a large append advances past the read budget");
+      File.WriteAllText(parentFile, parentHeader);
+      Require(stream.Poll() && stream.State.History.Snapshot().Samples.Count == 0,
+        "Truncating the rollout cannot resurrect obsolete speed observations");
+    }
+    finally { File.Delete(childFile); File.Delete(parentFile); root.Delete(false); }
   }
 
   private static void CheckVisibleSession()
@@ -92,14 +158,23 @@ internal static class ManagerA17MetricsSelfTest
       using (var output = File.Create(db)) input.CopyTo(output);
       for (var i = 0; i < ids.Length; i++)
         File.WriteAllText(files[i], JsonSerializer.Serialize(new { type = "session_meta", payload = new { id = ids[i], originator = "Codex Desktop" } }) + "\n");
+      File.AppendAllText(files[0], JsonSerializer.Serialize(new { type = "event_msg", payload = new {
+        type = "item_completed", turn_id = "one", started_at_ms = 1000, completed_at_ms = 3000,
+        content_token_count = 60, item = new { type = "AgentMessage", id = "text" } } }) + "\n");
       var ipc = new CodexIpcActiveThreadMonitor();
       using var source = new CodexStatusbarSource(root.FullName, ipc);
       void Follow(string id, string window) => ipc.ProcessFrame(JsonSerializer.SerializeToUtf8Bytes(new {
           type = "broadcast", method = "thread-stream-following-changed", sourceClientId = window,
           @params = new { conversationId = id, hostId = "local", following = true } }));
       Follow(ids[2], "one");
+      Require(source.ReadForHeader(null) is { Source: "等待当前会话记录", Reading.Total: null },
+        "Untitled composer cannot reuse an old single-window route");
       Require(source.ReadForHeader("Known") is { Source: "当前会话", Reading.Total: 100 }, "Visible unique title overrides stale IPC");
+      Require(StatusbarDashboard.From(source.ReadForHeader("Known"), new()) is { SpeedValue: "30 tok/s",
+        AverageSpeedValue: "30 tok/s", SpeedHistory.Count: 1 }, "Chosen conversation has its own verified speed");
       Require(source.ReadForHeader("Same") is { Source: "当前会话", Reading.Total: 300 }, "IPC disambiguates only a matching title");
+      Require(StatusbarDashboard.From(source.ReadForHeader("Same"), new()) is { SpeedValue: "— tok/s",
+        AverageSpeedValue: null, SpeedHistory.Count: 0 }, "Switching to a verified empty thread clears the previous speed, average and trend");
       Require(source.ReadForHeader("Other") is { Source: "等待当前会话记录", Reading.Total: null }, "Unknown visible title clears stale data");
       Follow(ids[0], "one");
       Require(source.ReadForHeader("Same") is { Source: "等待当前会话记录", Reading.Total: null }, "IPC with different title cannot select a duplicate");

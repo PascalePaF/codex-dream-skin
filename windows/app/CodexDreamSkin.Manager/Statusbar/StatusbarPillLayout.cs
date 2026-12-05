@@ -4,17 +4,17 @@ namespace CodexDreamSkin.Manager;
 
 internal enum StatusbarChip { Context, Session }
 
-internal sealed record StatusbarPalette(Color Surface, Color Border, Color Key, Color Muted, Color Blue,
-  Color Green, Color ContextFill, Color SpeedFill, Color Hover)
+internal sealed record StatusbarPalette(Color Surface, Color Border, Color Key, Color Muted, Color Fresh,
+  Color Green, Color ChartFill, Color SpeedFill, Color Hover)
 {
   internal static readonly StatusbarPalette Dark = new(
     Color.FromArgb(28, 30, 35), Color.FromArgb(69, 73, 81), Color.FromArgb(243, 244, 246),
-    Color.FromArgb(173, 179, 188), Color.FromArgb(127, 167, 255), Color.FromArgb(168, 214, 135),
-    Color.FromArgb(44, 47, 55), Color.FromArgb(42, 49, 43), Color.FromArgb(55, 61, 69));
+    Color.FromArgb(174, 181, 179), Color.FromArgb(54, 114, 82), Color.FromArgb(163, 222, 149),
+    Color.FromArgb(37, 42, 39), Color.FromArgb(38, 47, 40), Color.FromArgb(48, 65, 52));
   internal static readonly StatusbarPalette Light = new(
     Color.FromArgb(252, 252, 253), Color.FromArgb(204, 211, 219), Color.FromArgb(32, 35, 39),
-    Color.FromArgb(84, 92, 103), Color.FromArgb(38, 92, 185), Color.FromArgb(42, 97, 39),
-    Color.FromArgb(239, 242, 247), Color.FromArgb(234, 242, 231), Color.FromArgb(223, 230, 238));
+    Color.FromArgb(83, 93, 88), Color.FromArgb(137, 201, 158), Color.FromArgb(34, 99, 56),
+    Color.FromArgb(241, 246, 241), Color.FromArgb(231, 242, 232), Color.FromArgb(210, 231, 213));
 
   internal static StatusbarPalette ForWindow(IntPtr handle)
   {
@@ -45,37 +45,41 @@ internal sealed class StatusbarType : IDisposable
   public void Dispose() { Normal.Dispose(); Strong.Dispose(); Small.Dispose(); Heading.Dispose(); }
 }
 
-internal readonly record struct StatusbarPills(Rectangle Bounds, Rectangle Context, Rectangle Session,
-  string ContextText, string SessionText, bool Icons)
+internal readonly record struct StatusbarPills(Rectangle Bounds, Rectangle Output, Rectangle Session,
+  string OutputText, string SessionText, bool Icons)
 {
   internal bool Available => Bounds.Width > 0 && Bounds.Height > 0;
-  internal Rectangle Chip(StatusbarChip chip) => chip == StatusbarChip.Context ? Context : Session;
+  internal Rectangle Chip(StatusbarChip chip) => chip == StatusbarChip.Context ? Output : Session;
+
+  internal static string SessionLabel(StatusbarDashboard? data) =>
+    data is { SpeedHistory.Count: >= 2, AverageSpeedValue.Length: > 0 } &&
+    data.AverageSpeedValue != data.SpeedValue ? "会话统计 · 均速 " + data.AverageSpeedValue : "会话统计";
 
   internal static StatusbarPills Arrange(Rectangle slot, StatusbarType type, StatusbarDashboard data)
   {
     var h = Math.Min(type.Px(26), slot.Height);
     if (h < type.Px(18) || slot.Width < type.Px(42)) return default;
-    var recent = data.SourceLabel.Contains("最近", StringComparison.Ordinal);
-    var context = recent ? "最近 " + data.ContextValue : data.ContextValue;
     var speed = data.SpeedValue;
-    // Always keep both readings and the speed unit. First drop labels, then decorative icons.
-    var widths = new (string Context, string Session, bool Icons)[] {
-      (recent ? "最近上下文 " + data.ContextValue : "上下文窗口 " + context, "会话统计 " + speed, true),
-      (context, speed, true),
-      (context, speed, false)
+    const string stats = "会话统计";
+    var choices = new (string Output, string Session, bool Icons)[] {
+      ("输出速度 " + speed, SessionLabel(data), true),
+      ("输出速度 " + speed, stats, true),
+      (speed, stats, true),
+      (speed, stats, false),
+      (speed, "统计", false)
     };
-    foreach (var item in widths)
+    foreach (var item in choices)
     {
       int pad = type.Px(item.Icons ? 8 : 5);
       int extra = pad * 2 + (item.Icons ? type.Px(17) : 0);
-      int left = StatusbarDraw.TextWidth(item.Context, type.Normal) + extra;
-      int right = StatusbarDraw.TextWidth(item.Session, type.Strong) + extra;
+      int left = StatusbarDraw.TextWidth(item.Output, type.Strong) + extra;
+      int right = StatusbarDraw.TextWidth(item.Session, type.Normal) + extra;
       int gap = type.Px(4);
       int total = left + gap + right;
       if (total > slot.Width) continue;
       return new(new Rectangle(slot.X, slot.Y + (slot.Height - h) / 2, total, h),
         new Rectangle(0, 0, left, h), new Rectangle(left + gap, 0, right, h),
-        item.Context, item.Session, item.Icons);
+        item.Output, item.Session, item.Icons);
     }
     return default;
   }
@@ -107,12 +111,12 @@ internal static class StatusbarDraw
   }
 
   internal static void PaintChip(Graphics g, Rectangle bounds, StatusbarChip chip, string text,
-    bool icons, double? percent, bool hot, StatusbarType type, StatusbarPalette colors)
+    bool icons, bool hot, StatusbarType type, StatusbarPalette colors)
   {
     bool session = chip == StatusbarChip.Session;
-    Color ink = session ? colors.Green : colors.Key;
+    Color ink = colors.Green;
     using var shape = Capsule(bounds);
-    using var fill = new SolidBrush(hot ? colors.Hover : session ? colors.SpeedFill : colors.ContextFill);
+    using var fill = new SolidBrush(hot ? colors.Hover : colors.SpeedFill);
     using var line = new Pen(hot ? ink : colors.Border, Math.Max(1, type.Scale));
     g.FillPath(fill, shape);
     g.DrawPath(line, shape);
@@ -122,9 +126,9 @@ internal static class StatusbarDraw
     {
       int n = type.Px(11);
       var icon = new RectangleF(textBounds.Left + type.Px(1), bounds.Top + (bounds.Height - n) / 2f, n, n);
-      using var pen = new Pen(session ? colors.Green : colors.Muted, Math.Max(1.5f, 1.45f * type.Scale))
+      using var pen = new Pen(ink, Math.Max(1.5f, 1.45f * type.Scale))
       { StartCap = LineCap.Round, EndCap = LineCap.Round };
-      if (session)
+      if (!session)
       {
         g.DrawArc(pen, icon, 134, 272);
         g.DrawLine(pen, icon.Left + icon.Width * .5f, icon.Top + icon.Height * .57f,
@@ -132,25 +136,28 @@ internal static class StatusbarDraw
       }
       else
       {
-        g.DrawEllipse(pen, icon);
-        if (percent is > 0 && double.IsFinite(percent.Value))
-        {
-          pen.Color = colors.Blue;
-          g.DrawArc(pen, icon, -90, (float)Math.Clamp(percent.Value * 3.6, .1, 360));
-        }
+        g.DrawLine(pen, icon.Left + n * .14f, icon.Top + n * .63f, icon.Left + n * .14f, icon.Bottom);
+        g.DrawLine(pen, icon.Left + n * .49f, icon.Top + n * .24f, icon.Left + n * .49f, icon.Bottom);
+        g.DrawLine(pen, icon.Left + n * .84f, icon.Top + n * .42f, icon.Left + n * .84f, icon.Bottom);
       }
       textBounds.X += type.Px(17); textBounds.Width -= type.Px(17);
     }
-    TextRenderer.DrawText(g, text, session ? type.Strong : type.Normal, textBounds, ink, TextFlags);
+    TextRenderer.DrawText(g, text, session ? type.Normal : type.Strong, textBounds, ink, TextFlags);
   }
 
   internal static void Band(Graphics g, Rectangle bounds, double percent, Color track, Color ink)
   {
     if (bounds.Width < 2 || bounds.Height < 1 || !double.IsFinite(percent)) return;
-    using var basePaint = new SolidBrush(track);
-    using var used = new SolidBrush(ink);
+    bool contrast = SystemInformation.HighContrast;
+    using var basePaint = new SolidBrush(contrast ? SystemColors.Window : track);
+    using var used = new SolidBrush(contrast ? SystemColors.WindowText : ink);
     g.FillRectangle(basePaint, bounds);
     int width = (int)Math.Round(bounds.Width * Math.Clamp(percent, 0, 100) / 100d);
     if (width > 0) g.FillRectangle(used, bounds.X, bounds.Y, width, bounds.Height);
+    if (contrast && bounds.Height > 2)
+    {
+      using var outline = new Pen(SystemColors.WindowText);
+      g.DrawRectangle(outline, bounds.X, bounds.Y, bounds.Width - 1, bounds.Height - 1);
+    }
   }
 }

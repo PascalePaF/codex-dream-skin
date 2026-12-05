@@ -12,6 +12,7 @@ internal sealed class CodexStatusbarSource : IDisposable
   private readonly string[] _aliases;
   private readonly CodexIpcActiveThreadMonitor _ipc;
   private readonly StatusbarVisibleConversation _visibleConversation;
+  private readonly StatusbarChildContextReader _childContexts;
   private StatusbarRollout? _reader;
   private string? _thread, _path, _lastRoute;
   private long? _total;
@@ -43,19 +44,20 @@ internal sealed class CodexStatusbarSource : IDisposable
     _ipc = ipc;
     _aliases = SessionAliases(_sessions);
     if (_aliases.Length == 0) throw new IOException("需要本机 Codex 数据目录。");
+    _childContexts = new(_aliases);
   }
 
   internal StatusbarSample ReadForHeader(string? title)
   {
     var visibleId = _visibleConversation.Resolve(title);
-    if (visibleId != null || string.IsNullOrWhiteSpace(title)) return Read(visibleId);
+    if (visibleId != null) return Read(visibleId);
     // A thread-follow broadcast can lag a navigation. An ambiguous title is usable only when
     // the single-window route identifies a thread carrying that exact visible title.
     var route = _ipc.GetStatus();
-    if (route.ActiveWindowCount == 1 && _visibleConversation.Matches(route.ThreadId, title))
+    if (!string.IsNullOrWhiteSpace(title) && route.ActiveWindowCount == 1 && _visibleConversation.Matches(route.ThreadId, title))
       return Read(route.ThreadId);
     Clear();
-    return new(new(), "等待当前会话记录");
+    return new(new(), string.IsNullOrWhiteSpace(title) && route.ActiveWindowCount > 1 ? "多个窗口正在显示会话" : "等待当前会话记录");
   }
 
   public StatusbarSample Read(string? visibleThreadId = null)
@@ -95,7 +97,8 @@ internal sealed class CodexStatusbarSource : IDisposable
       if (DateTime.UtcNow >= _nextChildLookup)
       {
         _nextChildLookup = DateTime.UtcNow.AddSeconds(20);
-        _children = StateDatabase.ReadDirectChildren(_database, _thread!);
+        _children = StateDatabase.ReadDirectChildren(_database, _thread!,
+          (child, index) => _childContexts.Read(_thread!, child, index));
       }
       var reading = CodexStatusbarReading.From(_reader.State, _total) with { Children = _children };
       return new(reading, active == null ? "最近的桌面会话" : "当前会话");

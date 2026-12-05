@@ -41,8 +41,11 @@ internal sealed class StatusbarRollout
       (length == _seenLength && write != _seenWrite) || length - _offset > TailBudget;
     if (reopen || !_accepted)
     {
+      var earlier = _accepted && creation == _seenCreation && length > _seenLength && length - _offset > TailBudget
+        ? State.History.Snapshot() : null;
       _accepted = IsDesktopThread(stream, _thread);
       State = new();
+      if (_accepted && earlier != null) State.History.RetainEarlierSpeeds(earlier);
       _offset = Math.Max(0, length - TailBudget);
       _skipLine = _offset > 0;
       if (_skipLine) State.History.MarkPartial();

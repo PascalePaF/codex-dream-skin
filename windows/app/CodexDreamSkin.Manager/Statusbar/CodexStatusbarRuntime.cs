@@ -49,6 +49,8 @@ internal sealed class CodexStatusbarRuntime : IDisposable
     var foreground = new StatusbarForeground();
     using var locator = new StatusbarComposerLocator(StatusbarVisibleConversation.ReadHeader);
     CodexStatusbarSource? source = null;
+    Task<StatusbarSample>? pendingRead = null;
+    int readingRoute = -1;
     StatusbarFrame? previous = null;
     var sample = new StatusbarSample(new(), "");
     var clock = Stopwatch.StartNew();
@@ -66,11 +68,18 @@ internal sealed class CodexStatusbarRuntime : IDisposable
         bool external = StandaloneRunning();
         if (external || target == null) locator.Reset();
         var slot = !external && target is { } active ? locator.Find(active) : null;
+        bool focused = target.HasValue && NativeWallpaperWindows.GetForegroundWindow() == target.Value.Handle;
+        StatusbarSample? completed = null;
+        if (pendingRead is { IsCompleted: true })
+        {
+          completed = await pendingRead.ConfigureAwait(false);
+          pendingRead = null;
+        }
         string status;
         if (slot == null || target == null)
         {
           status = external ? "独立版 CodexStatusbar 正在运行" :
-            target == null ? "切回 Codex 时显示" : "正在等待输入框权限按钮右侧的空位";
+            target == null || !focused ? "等待可见的 Codex 输入框" : "正在等待输入框权限按钮右侧的空位";
           if (hiddenSince == null)
           {
             hiddenSince = clock.Elapsed;
@@ -80,7 +89,7 @@ internal sealed class CodexStatusbarRuntime : IDisposable
             sample = new(new(), "");
             route++;
           }
-          if (external || clock.Elapsed - hiddenSince >= TimeSpan.FromSeconds(6))
+          if (pendingRead == null && (external || clock.Elapsed - hiddenSince >= TimeSpan.FromSeconds(6)))
           {
             source?.Dispose();
             source = null;
@@ -96,21 +105,33 @@ internal sealed class CodexStatusbarRuntime : IDisposable
             previousWindow = target.Value.Handle;
             nextRead = TimeSpan.Zero;
             route++;
+            sample = new(new(), "等待当前会话记录");
           }
-          if (clock.Elapsed >= nextRead)
+          if (completed != null && readingRoute == route)
           {
-            nextRead = clock.Elapsed + TimeSpan.FromSeconds(1);
-            try
-            {
-              source ??= new CodexStatusbarSource();
-              sample = source.ReadForHeader(title);
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or
-                ArgumentException or NotSupportedException or System.Security.SecurityException)
-            {
-              sample = new(new(), "会话记录暂不可用");
+            sample = completed;
+            if (sample.Source == "会话记录暂不可用")
               nextRead = clock.Elapsed + TimeSpan.FromSeconds(4);
-            }
+          }
+          // One reader at a time. Disk/IPC work must not suspend visibility checks or
+          // expire the toolbar, and a late result may never cross a window or chat change.
+          if (!string.IsNullOrEmpty(title) && pendingRead == null && clock.Elapsed >= nextRead)
+          {
+            readingRoute = route;
+            nextRead = clock.Elapsed + TimeSpan.FromMilliseconds(focused ? 900 : 1400);
+            pendingRead = Task.Run(() =>
+            {
+              try
+              {
+                source ??= new CodexStatusbarSource();
+                return source.ReadForHeader(title);
+              }
+              catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+                  ArgumentException or NotSupportedException or System.Security.SecurityException)
+              {
+                return new StatusbarSample(new(), "会话记录暂不可用");
+              }
+            });
           }
           status = sample.Source;
         }
@@ -122,12 +143,16 @@ internal sealed class CodexStatusbarRuntime : IDisposable
             if (!token.IsCancellationRequested && !_disposed) { _last = frame; Present(frame); }
           }, DispatcherPriority.Background, token).Task.ConfigureAwait(false);
           previous = frame;
-          nextVisibilityCheck = clock.Elapsed + TimeSpan.FromSeconds(2);
+          nextVisibilityCheck = clock.Elapsed + TimeSpan.FromMilliseconds(750);
         }
-        await Task.Delay(target.HasValue ? 350 : 1000, token).ConfigureAwait(false);
+        await Task.Delay(focused || slot.HasValue ? 320 : 1000, token).ConfigureAwait(false);
       }
     }
-    finally { source?.Dispose(); }
+    finally
+    {
+      try { if (pendingRead != null) await pendingRead.ConfigureAwait(false); }
+      finally { source?.Dispose(); }
+    }
   }
 
   internal static bool StandaloneRunning(string name = @"Local\CodexStatusbar.SingleInstance")
@@ -148,11 +173,11 @@ internal sealed class CodexStatusbarRuntime : IDisposable
     if (_options.Enabled && frame.Target is { } target && frame.Slot is { } slot)
     {
       if (_overlay == null || _overlay.IsDisposed) _overlay = new CodexStatusbarWindow();
-      if (_shownRoute != frame.Route && _overlay.Visible) _overlay.Hide();
+      if (_shownRoute != frame.Route && _overlay.Visible) _overlay.DismissConversationDetails();
       _shownRoute = frame.Route;
       var dashboard = StatusbarDashboard.From(frame.Sample, _options);
       _overlay.Present(target, slot, dashboard);
-      summary = "上下文窗口  " + dashboard.ContextValue + "      会话统计  " + dashboard.SpeedValue;
+      summary = "输出速度  " + dashboard.SpeedValue + "      会话统计 · 均速  " + (dashboard.AverageSpeedValue ?? "—");
     }
     else if (_overlay?.Visible == true) _overlay.Hide();
     _changed(frame.Status, summary);

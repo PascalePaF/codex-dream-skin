@@ -36,6 +36,46 @@ internal static class ManagerA17ComposerLocatorSelfTest
             StatusbarComposerLocator.IsPermissionLabel("Change permissions") && !StatusbarComposerLocator.IsPermissionLabel("Open model picker"),
       "Recognize the official permission action across access modes.");
     CheckForegroundHit();
+    CheckRememberedOwner();
+  }
+
+  private static void CheckRememberedOwner()
+  {
+    var first = new StatusbarWindowTarget(new IntPtr(101), new Rectangle(10, 10, 760, 520), 96, 801);
+    var second = new StatusbarWindowTarget(new IntPtr(202), new Rectangle(820, 10, 640, 680), 144, 802);
+    var other = new IntPtr(303);
+    var visible = new Dictionary<IntPtr, StatusbarWindowTarget> { [first.Handle] = first, [second.Handle] = second };
+    int identities = 0;
+    var tracker = new StatusbarForeground((h, pid) =>
+    {
+      identities++;
+      return visible.TryGetValue(h, out var target) && target.ProcessId == pid;
+    }, (h, pid) => visible.TryGetValue(h, out var target) && target.ProcessId == pid ? target : null);
+    Require(tracker.Observe(other, 803) == null, "An unrelated foreground cannot bootstrap an unknown conversation.");
+    Require(tracker.Observe(first.Handle, 801) == first &&
+            tracker.Observe(other, 803) == first, "A visible known owner survives ordinary loss of focus.");
+    int prior = identities;
+    Require(tracker.Observe(other, 803) == first && prior == identities, "A stable external foreground needs no repeated identity scan.");
+    Require(tracker.Observe(second.Handle, 802) == second, "A different official window selects its own conversation.");
+    var shifted = second with { Bounds = new Rectangle(-920, 18, 600, 420) };
+    visible[second.Handle] = shifted;
+    Require(tracker.Observe(other, 803) == shifted, "A surviving owner uses its current screen and bounds.");
+    visible.Remove(second.Handle);
+    Require(tracker.Observe(other, 803) == null, "A minimized or closed owner cannot jump back to another conversation.");
+    visible[second.Handle] = shifted with { ProcessId = 900 };
+    Require(tracker.Observe(other, 803) == null, "A recycled window handle cannot inherit the previous owner.");
+
+    StatusbarWindowTarget? discovered = first;
+    int searches = 0;
+    var tray = new StatusbarForeground((h, pid) => h == first.Handle && pid == first.ProcessId,
+      (h, pid) => visible.TryGetValue(h, out var t) && t.ProcessId == pid ? t : null,
+      () => { searches++; return discovered; }, (h, pid) => visible.TryGetValue(h, out var t) && t.ProcessId == pid);
+    Require(tray.Observe(other, 803, 100) == first && searches == 1, "Tray startup can use a unique exposed official window.");
+    discovered = null;
+    Require(tray.Observe(other, 803, 4500) == first && searches == 1, "Background discovery must back off.");
+    Require(tray.Observe(other, 803, 5200) == null && searches == 2, "An ambiguous background route cannot select a conversation.");
+    Require(tray.Observe(first.Handle, 801, 5500) == first && tray.Observe(other, 803, 14000) == first && searches == 2,
+      "A user's actual window choice takes precedence over later background discovery.");
   }
 
   private static void CheckForegroundHit()
