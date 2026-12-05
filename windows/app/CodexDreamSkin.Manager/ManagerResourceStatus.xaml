@@ -3,28 +3,37 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              Focusable="False" AutomationProperties.Name="皮肤软件资源占用">
   <Border Background="{DynamicResource RaisedBrush}" CornerRadius="5" Padding="6,5">
-    <WrapPanel>
-      <WrapPanel.Resources>
+    <UniformGrid x:Name="ResourceColumns" Rows="1" Columns="3" Margin="0,2">
+      <UniformGrid.Resources>
+        <Style TargetType="Viewbox">
+          <Setter Property="Stretch" Value="Uniform" />
+          <Setter Property="StretchDirection" Value="DownOnly" />
+          <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style TargetType="StackPanel">
+          <Setter Property="Width" Value="56" />
+        </Style>
         <Style TargetType="TextBlock">
           <Setter Property="FontSize" Value="11" />
           <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+          <Setter Property="TextAlignment" Value="Center" />
         </Style>
-        <Style x:Key="ResourceValue" TargetType="TextBlock">
+        <Style x:Key="ResourceValue" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
           <Setter Property="FontSize" Value="12" />
           <Setter Property="FontWeight" Value="SemiBold" />
           <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
           <Setter Property="Typography.NumeralAlignment" Value="Tabular" />
         </Style>
-      </WrapPanel.Resources>
-      <StackPanel Width="44" Margin="0,2">
+      </UniformGrid.Resources>
+      <Viewbox><StackPanel>
         <TextBlock Text="CPU" /><TextBlock x:Name="CpuValue" Style="{StaticResource ResourceValue}" Text="—" />
-      </StackPanel>
-      <StackPanel Width="44" Margin="0,2">
+      </StackPanel></Viewbox>
+      <Viewbox><StackPanel>
         <TextBlock Text="GPU" /><TextBlock x:Name="GpuValue" Style="{StaticResource ResourceValue}" Text="—" />
-      </StackPanel>
-      <StackPanel MinWidth="56" Margin="0,2">
+      </StackPanel></Viewbox>
+      <Viewbox><StackPanel>
         <TextBlock Text="内存" /><TextBlock x:Name="MemoryValue" Style="{StaticResource ResourceValue}" Text="—" />
-      </StackPanel>
-    </WrapPanel>
+      </StackPanel></Viewbox>
+    </UniformGrid>
   </Border>
 </UserControl>

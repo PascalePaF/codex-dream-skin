@@ -105,7 +105,9 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
     if (reset) AccessibleName = ContextPage ? "上下文窗口" : "会话统计";
     if (changed)
       AccessibleDescription = data.SourceLabel + "，" + string.Join("，",
-        (ContextPage ? data.ContextRows : data.SessionRows).Select(row => row.Label + " " + row.Value));
+        (ContextPage ? data.ContextRows : data.SessionRows).Select(row =>
+          (row.Section is null ? "" : row.Section + "，") + row.Label + " " + row.Value +
+          (row.Percent.HasValue ? " " + StatusbarDashboard.FormatPercent(row.Percent) : "")));
     if (!Visible) Show(owner);
     if (changed) Invalidate();
     return true;
@@ -182,7 +184,7 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
         if (HasCachedShare)
         {
           double cached = data.CachedInputPercent!.Value;
-          DrawText(g, "复用输入 / 新输入", t.Small, new(margin, t.Px(113), t.Px(110), t.Px(17)), _colors.Muted);
+          DrawText(g, "最近输入 · 复用 / 新增", t.Small, new(margin, t.Px(113), t.Px(115), t.Px(17)), _colors.Muted);
           DrawText(g, data.CachedInputValue + " / " + StatusbarDashboard.FormatPercent(100 - cached), t.Strong,
             Rectangle.FromLTRB(margin + t.Px(115), t.Px(113), right, t.Px(130)), _colors.Key, true);
           StatusbarDraw.Band(g, new(margin, t.Px(135), right - margin, t.Px(5)), cached, _colors.Fresh, _colors.Green);

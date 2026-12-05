@@ -402,6 +402,36 @@
       </ControlTemplate>
     </Setter.Value></Setter>
   </Style>
+  <Style x:Key="WallpaperRevealSlider" TargetType="Slider" BasedOn="{StaticResource {x:Type Slider}}">
+    <Setter Property="MinHeight" Value="39" />
+    <Setter Property="Template"><Setter.Value>
+      <ControlTemplate TargetType="Slider">
+        <Grid Margin="3,0" Background="Transparent">
+          <Grid.RowDefinitions><RowDefinition Height="34" /><RowDefinition Height="5" /></Grid.RowDefinitions>
+          <Track x:Name="PART_Track" VerticalAlignment="Center" Height="32">
+            <Track.DecreaseRepeatButton><RepeatButton Command="{x:Static Slider.DecreaseLarge}" Style="{StaticResource SliderTrackButton}" Background="{DynamicResource AccentBrush}" /></Track.DecreaseRepeatButton>
+            <Track.IncreaseRepeatButton><RepeatButton Command="{x:Static Slider.IncreaseLarge}" Style="{StaticResource SliderTrackButton}" Background="{DynamicResource LineBrush}" /></Track.IncreaseRepeatButton>
+            <Track.Thumb>
+              <Thumb Width="32" Height="32" Cursor="Hand">
+                <Thumb.Template><ControlTemplate TargetType="Thumb">
+                  <Grid Background="Transparent">
+                    <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
+                    <Border Height="3" Background="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
+                    <Border Grid.Column="1" Height="3" Background="{DynamicResource LineBrush}" VerticalAlignment="Center" />
+                    <Ellipse Grid.ColumnSpan="2" Width="22" Height="22" Fill="{DynamicResource AccentBrush}"
+                             Stroke="{DynamicResource ThumbOutlineBrush}" StrokeThickness="1.5" />
+                  </Grid>
+                </ControlTemplate></Thumb.Template>
+              </Thumb>
+            </Track.Thumb>
+          </Track>
+          <TickBar x:Name="Ticks" Grid.Row="1" Fill="{DynamicResource MutedBrush}" Placement="Bottom"
+                   Minimum="{TemplateBinding Minimum}" Maximum="{TemplateBinding Maximum}" ReservedSpace="32"
+                   TickFrequency="{TemplateBinding TickFrequency}" Ticks="{TemplateBinding Ticks}" />
+        </Grid>
+      </ControlTemplate>
+    </Setter.Value></Setter>
+  </Style>
   <Style TargetType="ScrollBar">
     <Setter Property="Width" Value="9" />
     <Setter Property="Background" Value="Transparent" />

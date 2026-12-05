@@ -94,9 +94,10 @@ public sealed class WpfFocusSlider : System.Windows.Controls.Slider
         !IsThumbSource(e.OriginalSource as DependencyObject))
     {
       SetCurrentValue(ValueProperty, ValueForTrackPoint(e.GetPosition(track)));
-      // Prevent the track's RepeatButton from adding LargeChange after the
-      // requested position has already been selected.
+      // The new value is already set. WPF's move-to-point handler would calculate
+      // a second change against the thumb's position from the previous layout.
       e.Handled = true;
+      return;
     }
     base.OnPreviewMouseLeftButtonDown(e);
   }

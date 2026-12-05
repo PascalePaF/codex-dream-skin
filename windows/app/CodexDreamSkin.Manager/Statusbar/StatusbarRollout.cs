@@ -93,7 +93,7 @@ internal sealed class StatusbarRollout
     return IsDesktopThread(stream, thread);
   }
 
-  private static bool IsDesktopThread(FileStream stream, string thread)
+  internal static bool IsDesktopThread(FileStream stream, string thread)
   {
     // Session metadata can include a large instruction block. Read the first physical line only.
     var maximum = (int)Math.Min(MaxLine, stream.Length);

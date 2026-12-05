@@ -126,6 +126,9 @@ internal static class ManagerA15PlaylistSelfTest
         "Closing the group editor did not return to ordinary single-wallpaper Apply.");
       Check(!window.IsVisible && new System.Windows.Interop.WindowInteropHelper(window).Handle == IntPtr.Zero, "Fixture created a desktop window.");
       report.Add("PASS drawer Apply, failed-job retry, in-flight edits, explicit Stop, persisted time and ordinary single-wallpaper Apply");
+      // A final group change schedules thumbnail reads of the same temporary images.
+      // Let these readers finish before the fixture removes their directory.
+      Pump(model.ThumbnailsReady);
     }
     catch (Exception error) { report.Add("FAIL " + error); throw; }
     finally

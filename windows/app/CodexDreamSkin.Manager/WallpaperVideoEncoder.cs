@@ -23,7 +23,7 @@ internal sealed record WallpaperVideoLayout(int Width, int Height, int CaptureWi
 // Windows SDK mfapi.h / mfobjects.h / mfreadwrite.h ABI. Encoding uses the
 // installed Media Foundation H.264 implementation; no executable/download,
 // microphone, loopback device or audio stream is opened.
-internal static class WallpaperVideoEncoder
+internal static partial class WallpaperVideoEncoder
 {
   internal const long MaximumBytes = 128L * 1024 * 1024;
   internal const int FramesPerSecond = 30;

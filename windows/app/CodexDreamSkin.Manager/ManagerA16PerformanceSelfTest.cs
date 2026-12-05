@@ -16,6 +16,7 @@ internal static class ManagerA16PerformanceSelfTest
       CheckImageDecoding(root);
       CheckOrientation(root);
       CheckPlaybackOwnership(root);
+      CheckVideoSizing();
       CheckLibraryWorkingSet(root);
     }
     finally
@@ -97,6 +98,30 @@ internal static class ManagerA16PerformanceSelfTest
         "Hiding, editing or releasing the preview modified wallpaper playback.");
     }
     finally { player.Close(); }
+  }
+
+  private static void CheckVideoSizing()
+  {
+    var original = new Size(3840, 2160);
+    var window = new Size(1477, 951);
+    var fill = WallpaperPresentation.Default;
+    Require(WallpaperPlaybackSizing.Choose(original, window, fill) == new Size(1920, 1080),
+      "A window-sized decode must cover each actual output pixel while preserving the original aspect.");
+    Require(WallpaperPlaybackSizing.Choose(original, window, fill with { Fit = WallpaperFitMode.Center }) == original &&
+      WallpaperPlaybackSizing.Choose(original, window, fill with { Fit = WallpaperFitMode.Tile }) == original &&
+      WallpaperPlaybackSizing.Choose(original, new Size(3400, 2000), fill) == original &&
+      WallpaperPlaybackSizing.Choose(original, window, fill with { ZoomPercent = 240 }) == original,
+      "Pixel-size, tiled, large and high-zoom layouts must select the original movie.");
+    var portrait = new Size(2160, 3840);
+    foreach (var mode in new[] { WallpaperFitMode.Fit, WallpaperFitMode.Fill, WallpaperFitMode.Stretch })
+    {
+      var presentation = fill with { Fit = mode };
+      var wanted = WallpaperPlaybackSizing.Required(portrait, new Size(520, 860), presentation);
+      var decoded = WallpaperPlaybackSizing.Choose(portrait, new Size(520, 860), presentation);
+      Require(decoded.Width >= wanted.Width && decoded.Height >= wanted.Height &&
+        Math.Abs((double)decoded.Width / decoded.Height - (double)portrait.Width / portrait.Height) < .002,
+        "A non-landscape source must keep sufficient pixels on both physical axes.");
+    }
   }
 
   private static void CheckLibraryWorkingSet(string root)

@@ -32,6 +32,7 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
       rows.Add(new(range + "轮次 / 完成步骤", $"{observed.Turns:N0} / {observed.Steps:N0}"));
     if (options.Total && reading.Total is long total && total >= 0)
       rows.Add(new("会话累计 token", Count(total)));
+    AddCacheComparison(rows, reading, options.Cache);
     rows.Add(new(textBasis ? "最近正文输出速度" : "模型输出速度（含推理）", Rate(speed)));
     if (speeds.Count > 0)
     {
@@ -40,19 +41,17 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
       averageValue = Rate(average);
       rows.Add(new(rangeLabel + "平均", averageValue));
       rows.Add(new(rangeLabel + "峰值", Rate(speeds.Max(s => s.PerSecond))));
+      rows.Add(new(rangeLabel + "最低", Rate(speeds.Min(s => s.PerSecond))));
     }
     if (latestText is { } latest)
       rows.Add(new("最近正文输出", $"{Count(latest.Tokens)} token · {Seconds(latest.DurationMs)}"));
-    if (options.Cache && reading.Cache is >= 0 and <= 100)
-      rows.Add(reading.CachedInput is { } cached
-        ? new("会话输入缓存命中", Count(cached), reading.Cache) : new("会话输入缓存命中", Percent(reading.Cache)));
     if (options.FirstToken && reading.FirstToken is >= 0) rows.Add(new("首 token 延迟", Seconds(reading.FirstToken.Value)));
     if (options.FirstText && reading.FirstText is >= 0) rows.Add(new("首段正文延迟", Seconds(reading.FirstText.Value)));
     if (reading.ModelElapsedMs.HasValue) rows.Add(new("本轮模型用时", Seconds(reading.ModelElapsedMs.Value)));
     if (history?.ToolMs is { } toolMs) rows.Add(new("本轮工具用时", Seconds(toolMs)));
     if (reading.TurnElapsedMs.HasValue) rows.Add(new("本轮总用时", Seconds(reading.TurnElapsedMs.Value)));
     if (history is { Tools: > 0 }) rows.Add(new(range + "工具步骤", Count(history.Tools)));
-    if (current && reading.Total.HasValue) rows.Add(new("API 参考费用", "本机会话记录未提供"));
+    if (current) (reading.ApiCost ?? StatusbarApiCost.Empty).AddRows(rows, reading.Total);
     if (reading.Children is { } children)
     {
       rows.Add(new("直属子智能体", (children.More ? "≥ " : "") + Count(children.Count)));
@@ -70,19 +69,37 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
       _ => sample.Source
     };
     return new(current ? Percent(knownContext) : "—", current ? Rate(speed) : "— tok/s",
-      current ? knownContext : null, ContextDetails(reading), rows, speeds.Select(s => s.PerSecond).ToArray(), source)
+      current ? knownContext : null, ContextDetails(reading, options.Cache), rows, speeds.Select(s => s.PerSecond).ToArray(), source)
     {
       AverageSpeedValue = averageValue,
       CachedInputPercent = history?.LastMeasuredCache?.Percent
     };
   }
 
-  private static IReadOnlyList<StatusbarDetailRow> ContextDetails(CodexStatusbarReading reading)
+  private static void AddCacheComparison(List<StatusbarDetailRow> rows, CodexStatusbarReading reading, bool showSession)
+  {
+    // Each fraction is a single measured pair. Never divide a previous hit count by a newer prompt's input.
+    const string section = "输入缓存命中率 · 复用输入 / 总输入（token）";
+    if (reading.History?.LastMeasuredCache is { } request)
+    {
+      bool latest = reading.History.RequestInput == request.Input && reading.History.RequestCached == request.Cached;
+      rows.Add(new(latest ? "最近一次请求" : "上次可测请求",
+        Count(request.Cached) + " / " + Count(request.Input), request.Percent, section));
+    }
+    else rows.Add(new("最近一次请求", "未提供", Section: section));
+    if (showSession)
+      rows.Add(reading is { CachedInput: { } cached, SessionInput: > 0, Cache: >= 0 and <= 100 }
+        ? new("整段会话累计", Count(cached) + " / " + Count(reading.SessionInput.Value), reading.Cache, section)
+        : new("整段会话累计", "未提供", Section: section));
+  }
+
+  private static IReadOnlyList<StatusbarDetailRow> ContextDetails(CodexStatusbarReading reading, bool showSession)
   {
     var rows = new List<StatusbarDetailRow>(5)
     {
       new("最近请求 / 窗口容量", $"{MaybeCount(reading.Used)} / {MaybeCount(reading.Capacity)}", reading.Context)
     };
+    AddCacheComparison(rows, reading, showSession);
     if (reading.Capacity is { } capacity && reading.Used is { } used)
     {
       var remaining = Math.Max(0, capacity - used);

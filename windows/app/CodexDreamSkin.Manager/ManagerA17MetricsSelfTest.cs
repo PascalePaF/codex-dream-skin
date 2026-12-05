@@ -44,8 +44,10 @@ internal static class ManagerA17MetricsSelfTest
       "Latest request, cache and reasoning have distinct denominators");
     Require(first.SpeedValue == "40 tok/s" && first.AverageSpeedValue == "66.7 tok/s" && first.SpeedHistory.SequenceEqual([120d, 40d]) &&
       first.SessionRows.Any(row => row is { Label: "近 2 段正文平均", Value: "66.7 tok/s" }) &&
+      first.SessionRows.Any(row => row is { Label: "近 2 段正文最低", Value: "40 tok/s" }) &&
+      first.SessionRows.Any(row => row is { Label: "近 2 段正文峰值", Value: "120 tok/s" }) &&
       first.SessionRows.Any(row => row is { Label: "本轮工具用时", Value: "5 s" }) &&
-      first.SessionRows.Any(row => row is { Label: "会话输入缓存命中", Percent: 90 }) &&
+      first.SessionRows.Any(row => row is { Label: "整段会话累计", Value: "6,300 / 7,000", Percent: 90 }) &&
       first.SessionRows.Any(row => row is { Label: "会话轮次 / 完成步骤", Value: "1 / 4" }), "Weighted recent text sampling, deduplication and overlapping tool clocks");
     var recent = Dashboard("最近的桌面会话");
     Require(recent.SpeedValue == "— tok/s" && recent.CachedInputValue == "—%" && recent.ContextValue == "—" && recent.ContextPercent == null &&
@@ -90,6 +92,7 @@ internal static class ManagerA17MetricsSelfTest
     CheckVisibleSession();
     CheckChildContextAndHistory();
     CheckRequestCache();
+    CheckApiPricingAndRollout();
   }
 
   private static void CheckRequestCache()
@@ -103,14 +106,20 @@ internal static class ManagerA17MetricsSelfTest
     Require(Current().CachedInputValue == "—%", "Aggregate cache rate alone cannot populate current-request cache");
     Request(new { input_tokens = 200, cached_input_tokens = 199 });
     Require(Current() is { CachedInputValue: "99.5%", CachedInputPercent: 99.5 } &&
-      Current().SessionRows.Any(r => r is { Label: "会话输入缓存命中", Percent: 98.9 }) &&
+      new[] { Current().SessionRows, Current().ContextRows }.All(page =>
+        page.Any(r => r is { Label: "整段会话累计", Value: "9,890 / 10,000", Percent: 98.9,
+          Section: "输入缓存命中率 · 复用输入 / 总输入（token）" }) &&
+        page.Any(r => r is { Label: "最近一次请求", Value: "199 / 200", Percent: 99.5,
+          Section: "输入缓存命中率 · 复用输入 / 总输入（token）" })) &&
       Current().ContextRows.Any(r => r.Label == "复用输入" && StatusbarDashboard.FormatPercent(r.Percent) == Current().CachedInputValue),
       "Request rate and detail agree; session-wide hit rate uses a different denominator");
     Event(state, new { type = "task_started", turn_id = "next" });
     Event(state, new { type = "token_count" });
     Request(new { input_tokens = 0, cached_input_tokens = 0, output_tokens = 0 });
     Request(new { input_tokens = 10, output_tokens = 25 });
-    Require(Current().CachedInputValue == "99.5%" && Current().ContextRows.Any(r => r is
+    Require(Current().CachedInputValue == "99.5%" &&
+      Current().ContextRows.Any(r => r is { Label: "上次可测请求", Value: "199 / 200", Percent: 99.5 }) &&
+      Current().ContextRows.Any(r => r is
       { Label: "复用输入", Value: "199", Percent: 99.5, Section: "最近有缓存记录的请求 · 200 输入" }),
       "Pending, empty and partially metered requests retain an intact previous cache sample with its own denominator");
     Request(new { input_tokens = 25, cached_input_tokens = 30 });
@@ -119,6 +128,95 @@ internal static class ManagerA17MetricsSelfTest
     Require(Current().CachedInputValue == "0%", "A positive input with zero cached tokens is a real zero-hit sample");
     Request(new { input_tokens = 25, cached_input_tokens = 25 });
     Require(Current().CachedInputValue == "100%", "A fully reused prompt shows 100% without padding");
+    state.ObserveRecord(JsonSerializer.SerializeToUtf8Bytes(new { type = "token_usage_record", payload = new {
+      thread_token_usage = new { input_tokens = 250, cached_input_tokens = 200, output_tokens = 20, total_tokens = 270 } } }));
+    Event(state, new { type = "token_count", info = new { total_token_usage = all } });
+    var withoutSession = StatusbarDashboard.From(new(CodexStatusbarReading.From(state, null), current), new() { Cache = false });
+    Require(Current().ContextRows.Any(r => r is { Label: "整段会话累计", Value: "200 / 250", Percent: 80 }) &&
+      !withoutSession.SessionRows.Any(r => r.Label == "整段会话累计") && withoutSession.CachedInputValue == "100%",
+      "A delayed legacy event cannot regress the thread cache; hiding its optional row leaves request hits independent");
+  }
+
+  private static void CheckApiPricingAndRollout()
+  {
+    const string sol = "gpt-6.2-sol", astra = "gpt-6.2-astra";
+    var now = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
+    StatusbarCostRange? Quote(string? tier = null, string? retention = "30m", string? model = sol) =>
+      StatusbarApiPricing.Quote(model, tier, retention, now, 1000, 200, 100, 50);
+    Require(Quote() == new StatusbarCostRange(.00217m, .00217m) && Quote("fast")?.Low == .00434m &&
+      Quote("priority") == Quote("fast") && Quote("batch")?.Low == .001085m &&
+      Quote(null, null) == new StatusbarCostRange(.00217m, .00242m) && Quote(model: astra)?.Low == .00868m,
+      "Per-model public prices partition fresh, read and write tokens; billing retention bounds and service tiers");
+    Require(Quote(model:"gpt-6-astra")?.Low == .01095m && Quote("flex",model:"gpt-6-astra")?.Low == .005475m &&
+      Quote("ultrafast",model:"gpt-6.1-sol")?.Low == .01302m && Quote("ultrafast",model:"gpt-6.1-terra") == null,
+      "Earlier Astra uses its own 10% cache-read price; eligible older models retain their own service tiers");
+    Require(StatusbarApiPricing.Quote(sol, null, null, now, 272000, 272000, 0, 1000)?.Low == .0372m &&
+      StatusbarApiPricing.Quote(sol, null, null, now, 272001, 272001, 0, 1000)?.Low == .0694002m &&
+      Quote("ultrafast")?.Low == .00651m &&
+      StatusbarApiPricing.Quote(sol, "ultrafast", "30m", new(2027,3,1,8,0,0,TimeSpan.Zero),
+        1000, 200, 100, 50)?.Low == .01302m &&
+      Quote("flex") == null && Quote(model:"gpt-reserve") == null &&
+      StatusbarApiPricing.Quote(sol, null, null, now, 1000, 950, 60, 2) == null &&
+      StatusbarApiPricing.Quote(sol, null, null, now, 1000, 0, null, 2) == null,
+      "Long context is per request, Ultrafast switches on Pacific midnight, unsupported or invalid usage has no price");
+    var root = Directory.CreateTempSubdirectory("codex-a21-pricing-");
+    var file = Path.Combine(root.FullName, "rollout.jsonl");
+    static string Row(string type, object payload) => JsonSerializer.Serialize(new { type, payload }) + "\n";
+    string Header(string provider = "openai", string id = "main") => Row("session_meta",
+      new { id, originator = "Codex Desktop", source = "desktop", model_provider = provider });
+    string Turn(string turn, string model) => Row("turn_context", new { turn_id = turn, model });
+    string Request(string id, string turn, long total, string thread = "main") => Row("token_usage_record", new
+    {
+      response_id = id, thread_id = thread, turn_id = turn,
+      usage = new { input_tokens = 1000, cached_input_tokens = 200, cache_write_input_tokens = 100,
+        output_tokens = 50, reasoning_output_tokens = 35, total_tokens = 1050 },
+      thread_token_usage = new { total_tokens = total }
+    });
+    try
+    {
+      var reader = new StatusbarCostReader(file, "main");
+      var first = Request("r1", "t1", 1050);
+      File.WriteAllText(file, Header() + Turn("t1", sol) + first + Row("event_msg", new { type = "token_count", info = new
+        { total_token_usage = new { total_tokens = 1050 }, last_token_usage = new { total_tokens = 1050 } } }) + first +
+        Turn("t2", astra) + Request("r2", "t2", 2100) + Request("foreign", "t1", 8500, "other"));
+      var mixed = reader.Poll();
+      Require(mixed is { Requests: 2, Priced: 2, Low: .01085m, High: .0121m, AssumedStandard:true,
+        CaughtUp: true, Incomplete:false } && mixed.Models.Contains(astra) && mixed.Models.Contains(sol) &&
+        reader.Poll() == mixed, "Mixed actual models, duplicates, alternate cumulative carriers, foreign IDs and reasoning subset");
+      var tail = Request("r3", "missing-turn", 3150);
+      File.AppendAllText(file, tail[..^2]);
+      Require(reader.Poll().Requests == 2, "Incomplete appended JSON cannot create a charged request");
+      File.AppendAllText(file, tail[^2..]);
+      var partial = reader.Poll();
+      var dashboard = StatusbarDashboard.From(new(new(Total:3150) { ApiCost = partial }, "当前会话"), new());
+      Require(partial is { Requests: 3, Priced:2, MissingModel: true } && partial.Low == mixed.Low &&
+        dashboard.SessionRows.Any(r => r.Label == "API 参考费用" && r.Value.Contains("US$")) &&
+        dashboard.SessionRows.Any(r => r.Label == "已核算 / 已读" && r.Value.Contains("2 / 3")) &&
+        !StatusbarDashboard.From(new(new(){ ApiCost = partial }, "等待当前会话记录"), new()).SessionRows.Any(r => r.Value.Contains("US$")),
+        "Unknown models stay unpriced, partial coverage remains visible and costs cannot cross an unconfirmed chat");
+      File.WriteAllText(file, Header() + Turn("t1", "unlisted-model") + first);
+      var replacement = reader.Poll();
+      var missing = new List<StatusbarDetailRow>(); replacement.AddRows(missing);
+      Require(replacement is { Requests:1, Priced:0, MissingModel:true } &&
+        missing.All(r => !r.Value.Contains("US$")), "Replaced file has no old charges and an unpriced model is never zero dollars");
+      File.WriteAllText(file, Header("different-provider") + Turn("t1", sol) + first);
+      Require(new StatusbarCostReader(file, "main").Poll() is { Priced:0, MissingModel:true },
+        "A matching model alias at a different provider does not acquire an OpenAI charge");
+      File.WriteAllText(file, Header(id:"other") + Turn("t1", astra) + first);
+      Require(reader.Poll().Requests == 0, "A replaced file is reverified on its own handle before any charging");
+      File.WriteAllText(file, Header() + Turn("t1", sol) + first + new string(' ', 4 * 1024 * 1024 + 128) + "\n" +
+        Request("r4", "t1", 2100));
+      var paced = new StatusbarCostReader(file, "main");
+      try
+      {
+        Require(paced.ReadForDisplay() is { CaughtUp:false, Priced:1 }, "Large histories return the first subtotal immediately");
+        paced.Pause();
+        Require(SpinWait.SpinUntil(() => paced.ReadForDisplay() is { CaughtUp:true, Priced:2 }, 3000),
+          "An interrupted paced read resumes on the same ledger without duplication");
+      }
+      finally { paced.Pause(); }
+    }
+    finally { root.Delete(true); }
   }
 
   private static void CheckChildContextAndHistory()

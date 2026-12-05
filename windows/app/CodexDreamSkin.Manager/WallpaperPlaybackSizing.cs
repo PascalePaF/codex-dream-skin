@@ -1,0 +1,29 @@
+namespace CodexDreamSkin.Manager;
+
+internal static class WallpaperPlaybackSizing
+{
+  private static readonly int[] LongEdges = [480, 640, 960, 1280, 1600, 1920, 2560, 3200, 3840, 5120, 7680];
+
+  // Dimensions refer to physical pixels. Geometry is always computed from the original,
+  // even when a decoder supplies a smaller frame for this particular screen.
+  internal static Size Required(Size source, Size viewport, WallpaperPresentation presentation)
+  {
+    if (source.IsEmpty || viewport.IsEmpty) return source;
+    var projected = NativeWallpaperHost.PresentationRectangle(source, viewport, presentation);
+    return new((int)Math.Ceiling(projected.Width), (int)Math.Ceiling(projected.Height));
+  }
+
+  internal static Size Choose(Size source, Size viewport, WallpaperPresentation presentation)
+  {
+    if (source.Width <= 0 || source.Height <= 0 || viewport.Width <= 0 || viewport.Height <= 0 ||
+        presentation.Fit is WallpaperFitMode.Center or WallpaperFitMode.Tile) return source;
+    var required = Required(source, viewport, presentation);
+    double scale = Math.Max(required.Width / (double)source.Width, required.Height / (double)source.Height);
+    int sourceEdge = Math.Max(source.Width, source.Height);
+    var edge = Array.Find(LongEdges, x => x >= sourceEdge * scale);
+    if (edge == 0 || edge >= sourceEdge * .86) return source;
+    int Dimension(int original) => 2 * (int)Math.Ceiling(original * (edge / (double)sourceEdge) / 2);
+    var sized = new Size(Dimension(source.Width), Dimension(source.Height));
+    return sized.Width >= required.Width && sized.Height >= required.Height ? sized : source;
+  }
+}

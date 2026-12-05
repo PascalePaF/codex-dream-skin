@@ -323,7 +323,8 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
         return;
       }
       _window.PositionBehind(_target);
-      if (automaticReason is not null || (_window.HasVideo && Presentation.IsMuted && AutomaticPausePolicy.ForegroundCovers(_target.Handle, _window.Bounds)))
+      if (automaticReason is not null || (_window.HasVideo && _window.PlaybackCanBeSilenced &&
+          (RevealPercent == 0 || AutomaticPausePolicy.ForegroundCovers(_target.Handle, _window.Bounds))))
         _window.Pause();
       else if (shouldResumeMedia && !_window.IsPlaying) _window.Play();
     }
@@ -531,6 +532,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
           throw new InvalidOperationException("无法将壁纸放到客户端窗口后方。");
       }
       var maximized = NativeWallpaperWindows.IsZoomed(target.Handle);
+      _surface?.SetPlaybackViewport(rectangle.Size);
       if (_regionSize != rectangle.Size || _regionMaximized != maximized)
       {
         var previous = Region;
@@ -544,6 +546,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
 
     public bool IsPlaying => _surface?.IsPlaying == true;
     public bool HasVideo => _surface?.HasVideo == true;
+    public bool PlaybackCanBeSilenced => _surface?.PlaybackCanBeSilenced == true;
     public SharedWallpaperVideo? SharePlayingVideo() => _surface?.SharePlayingVideo();
     public void Play() { ThrowIfFailed(); _surface?.Play(); }
     public void Pause() => _surface?.Pause();

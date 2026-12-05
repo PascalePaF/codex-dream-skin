@@ -22,7 +22,8 @@ namespace CodexDreamSkin.Manager;
 public partial class ManagerWindow : System.Windows.Window, IDisposable
 {
   private readonly ManagerViewModel _viewModel;
-  private readonly bool _minimized;
+  private bool _startHidden;
+  private readonly ManagerTrayWindows _trayWindows;
   private readonly bool _enableTray;
   private readonly DispatcherTimer _statusTimer;
   private readonly DispatcherTimer _previewTimer;
@@ -63,7 +64,9 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   internal ManagerWindow(ManagerViewModel viewModel, bool minimized = false, bool enableTray = true, string? previewCacheRoot = null,
     Action<string>? clipboardWriter = null)
   {
-    _viewModel = viewModel; _minimized = minimized; _enableTray = enableTray;
+    _viewModel = viewModel; _startHidden = minimized; _enableTray = enableTray;
+    _trayWindows = new(this, () => ManagerDialogs.GetOpenImport(viewModel),
+      () => _normalPlacement?.Maximized == true);
     _writeClipboardText = clipboardWriter ?? System.Windows.Clipboard.SetText;
     _theme = new ManagerTheme(viewModel.IsLightTheme);
     _previewSurface = previewCacheRoot is null ? new WallpaperPreviewSurface() : new WallpaperPreviewSurface(previewCacheRoot);
@@ -147,20 +150,26 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     await _viewModel.InitializeAsync();
     if (_disposed) return;
     if (_enableTray) _statusTimer.Start();
-    if (_minimized && _enableTray) Hide();
+    if (_startHidden && _enableTray) { _startHidden = false; HideManager(); }
     UpdatePreview();
     UpdatePreviewVisibility();
   }
 
   internal void ShowManager()
   {
-    if (_disposed) return;
-    Show();
-    if (WindowState == WindowState.Minimized)
-      WindowState = _normalPlacement?.Maximized == true ? WindowState.Maximized : WindowState.Normal;
+    if (_disposed || _exitRequested) return;
+    _startHidden = false;
+    _trayWindows.Show();
     FitVisibleWindowToWorkArea();
-    Activate();
     UpdatePreview();
+  }
+
+  private void HideManager()
+  {
+    _startHidden = false;
+    _previewSurface.Pause();
+    HideOfficialPreview();
+    _trayWindows.Hide();
   }
 
   internal async void RequestExit()
@@ -185,9 +194,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     args.Cancel = true;
     if (_exitRequested) return;
     if (!_enableTray || !_viewModel.CloseToTray) { RequestExit(); return; }
-    _previewSurface.Pause();
-    HideOfficialPreview();
-    Hide();
+    HideManager();
   }
 
   public void Dispose()
@@ -230,7 +237,12 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     {
       Icon = _trayIcon, Text = BrandResources.Name, ContextMenuStrip = menu, Visible = true,
     };
-    _tray.DoubleClick += (_, _) => Dispatcher.Invoke(ShowManager);
+    _tray.MouseClick += (_, click) =>
+    {
+      if (click.Button != Forms.MouseButtons.Left || _exitRequested || _disposed) return;
+      if (_trayWindows.ShouldHide(NativeWallpaperWindows.GetForegroundWindow())) HideManager();
+      else ShowManager();
+    };
     UpdateTrayTheme();
   }
 

@@ -17,6 +17,17 @@ public partial class ManagerWindow
   private SharedWallpaperVideo? CompatiblePreviewVideo(WallpaperCard card)
   {
     var video = _viewModel.VideoForPreview(card);
+    if (video != null && video.DecodedSize != video.Size)
+    {
+      var view = _expandedPreview ? ExpandedPreviewHost : SmallPreviewHost;
+      var dpi = VisualTreeHelper.GetDpi(view);
+      var visible = _expandedPreview ? _previewSurface.CanvasRegion : Rect.Empty;
+      var viewport = new System.Drawing.Size(
+        (int)Math.Ceiling(view.ActualWidth * dpi.DpiScaleX / (visible.IsEmpty ? 1 : visible.Width)),
+        (int)Math.Ceiling(view.ActualHeight * dpi.DpiScaleY / (visible.IsEmpty ? 1 : visible.Height)));
+      var needed = WallpaperPlaybackSizing.Required(video.Size, viewport, _viewModel.DraftPresentation);
+      if (needed.Width > video.DecodedSize.Width || needed.Height > video.DecodedSize.Height) return null;
+    }
     // A preview with an established independent timeline keeps its current frame and speed.
     return video is not null && (!ReferenceEquals(_requestedPreview?.Card, card) || _previewSurface.CanFollowClock(video)) ? video : null;
   }

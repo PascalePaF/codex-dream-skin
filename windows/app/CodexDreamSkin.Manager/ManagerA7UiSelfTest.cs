@@ -54,6 +54,15 @@ internal static class ManagerA7UiSelfTest
       "Reveal slider lost its integer tick/click contract.");
     slider.ApplyTemplate();
     var track = (Controls.Primitives.Track)slider.Template.FindName("PART_Track", slider);
+    var thumb = track.Thumb;
+    var circle = Descendants(thumb).OfType<System.Windows.Shapes.Ellipse>().Single();
+    Require(thumb.ActualWidth >= 32 && thumb.ActualHeight >= 32 && circle.ActualWidth >= 22 && circle.ActualHeight >= 22,
+      "The reveal control must keep an enlarged visible knob and a larger draggable target.");
+    foreach (var spot in new[] { new Wpf.Point(2, 16), new Wpf.Point(30, 16), new Wpf.Point(16, 2), new Wpf.Point(16, 30) })
+    {
+      var hit = slider.InputHitTest(thumb.TranslatePoint(spot, slider)) as Wpf.DependencyObject;
+      Require(hit == thumb || hit is not null && thumb.IsAncestorOf(hit), "The outer margin of the knob must route mouse input to its thumb.");
+    }
     var usable = track.ActualWidth - track.Thumb.ActualWidth;
     Require(usable > 20, "The fixture did not arrange the real slider track.");
     foreach (var node in new[] { 0, 1, 7, 23, 30, 45, 59, 60, 99, 100 })

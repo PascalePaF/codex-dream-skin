@@ -18,6 +18,7 @@ internal sealed class CodexStatusbarSource : IDisposable
   private readonly StatusbarVisibleConversation _visibleConversation;
   private readonly StatusbarChildContextReader _childContexts;
   private StatusbarRollout? _reader;
+  private StatusbarCostReader? _cost;
   private string? _thread, _path, _lastRoute;
   private long? _total;
   private StatusbarChildUsage? _children;
@@ -92,7 +93,9 @@ internal sealed class CodexStatusbarSource : IDisposable
       var path = ResolveRollout(candidate, id);
       if (id != _thread || !string.Equals(path, _path, StringComparison.OrdinalIgnoreCase))
       {
+        _cost?.Pause();
         _reader = id == null || path == null ? null : new StatusbarRollout(path, id);
+        _cost = id == null || path == null ? null : new StatusbarCostReader(path, id);
         _thread = id;
         _path = path;
         _children = null;
@@ -119,7 +122,8 @@ internal sealed class CodexStatusbarSource : IDisposable
         _children = StateDatabase.ReadDirectChildren(_database, _thread!,
           (child, index) => _childContexts.Read(_thread!, child, index));
       }
-      var reading = CodexStatusbarReading.From(_reader.State, _total) with { Children = _children };
+      var reading = CodexStatusbarReading.From(_reader.State, _total) with
+        { Children = _children, ApiCost = active != null ? _cost?.ReadForDisplay() : null };
       return new(reading, active == null ? "最近的桌面会话" : "当前会话") { ConfirmedThreadId = active };
     }
     // With no checked metadata a recency row could belong to Codex CLI or a background agent.
@@ -226,6 +230,7 @@ internal sealed class CodexStatusbarSource : IDisposable
 
   private void Clear()
   {
+    _cost?.Pause();
     // A temporarily missing title must immediately hide all readings. Keep one reader bound
     // to its verified id and file so the same title can recover measured values outside the
     // rolling byte budget. Read replaces it before polling a different id or path.
@@ -236,5 +241,9 @@ internal sealed class CodexStatusbarSource : IDisposable
     _nextLookup = default;
   }
 
-  public void Dispose() => _ipc.Dispose();
+  public void Dispose()
+  {
+    _cost?.Pause();
+    _ipc.Dispose();
+  }
 }

@@ -345,7 +345,7 @@
                                  TextCommitted="OnRevealCommitted" />
           </Grid>
           <local:WpfFocusSlider x:Name="RevealSlider" Minimum="0" Maximum="100" SmallChange="1" LargeChange="5" TickPlacement="BottomRight" TickFrequency="1"
-                                Style="{StaticResource {x:Type Slider}}"
+                                Style="{StaticResource WallpaperRevealSlider}"
                                 Value="{Binding RevealPercent, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
           <TextBlock Text="{Binding RevealWarning}" TextWrapping="Wrap" FontSize="12" Margin="0,10,0,0" Foreground="{DynamicResource ErrorBrush}">
             <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}"><Style.Triggers>
@@ -406,7 +406,7 @@
                                    IsDoubleClickRequired="False" HorizontalAlignment="Right" TextAlignment="Right" TextCommitted="OnRevealCommitted" />
             </Grid>
             <local:WpfFocusSlider x:Name="ExpandedRevealSlider" Minimum="0" Maximum="100" SmallChange="1" LargeChange="5" TickPlacement="BottomRight" TickFrequency="1"
-                                 Style="{StaticResource {x:Type Slider}}" Value="{Binding RevealPercent, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                 Style="{StaticResource WallpaperRevealSlider}" Value="{Binding RevealPercent, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
             <TextBlock Text="{Binding RevealWarning}" TextWrapping="Wrap" FontSize="12" Margin="0,8,0,0" Foreground="{DynamicResource ErrorBrush}">
               <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}"><Style.Triggers>
                 <DataTrigger Binding="{Binding RevealWarning}" Value=""><Setter Property="Visibility" Value="Collapsed" /></DataTrigger>

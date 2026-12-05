@@ -1,0 +1,246 @@
+using System.Buffers;
+using System.Text.Json;
+
+namespace CodexDreamSkin.Manager;
+
+/// <summary>Incrementally prices requests in one verified desktop rollout. Keeps only metering metadata.</summary>
+internal sealed class StatusbarCostReader(string path, string thread)
+{
+  private const int ReadBudget = 4 * 1024 * 1024, MaxLine = 512 * 1024, MaxRequests = 32768;
+  private readonly record struct Plan(string? Model, string? Tier, string? Retention, string? Provider);
+  private readonly Dictionary<string, Plan> _turns = new(StringComparer.Ordinal);
+  private readonly Queue<string> _turnOrder = new();
+  private readonly HashSet<string> _responses = new(StringComparer.Ordinal);
+  private readonly SortedSet<string> _pricedModels = new(StringComparer.Ordinal);
+  private long _offset, _length = -1, _latestTotal;
+  private DateTime _created, _written;
+  private decimal _observedTokens, _low, _high;
+  private int _priced;
+  private string? _provider;
+  private bool _verified, _skipLine, _waitingForAppend, _partial, _requestLimit, _missingUsage, _missingPrice, _assumedStandard, _recordedTier;
+  private StatusbarApiCost _snapshot = StatusbarApiCost.Empty;
+  private volatile StatusbarApiCost _display = StatusbarApiCost.Empty;
+  private CancellationTokenSource? _stop;
+  private Task? _catchUp;
+
+  // The single source worker owns scheduling. A backlog gets a small, paced read independent
+  // of the visual status timer. Only one worker can advance this file's cursor at a time.
+  internal StatusbarApiCost ReadForDisplay()
+  {
+    if (_catchUp is { IsCompleted: false }) return _display;
+    _stop?.Dispose();
+    _stop = null;
+    _display = Poll();
+    if (!_display.CaughtUp && _offset < _length && !_waitingForAppend)
+    {
+      _stop = new();
+      _catchUp = CatchUpAsync(_stop.Token);
+    }
+    return _display;
+  }
+
+  private async Task CatchUpAsync(CancellationToken cancellation)
+  {
+    try
+    {
+      do
+      {
+        await Task.Delay(100, cancellation).ConfigureAwait(false);
+        cancellation.ThrowIfCancellationRequested();
+        var before = _offset;
+        _display = Poll();
+        if (_offset == before) break;
+      } while (!_display.CaughtUp && !cancellation.IsCancellationRequested);
+    }
+    catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+  }
+
+  internal void Pause()
+  {
+    var stop = _stop;
+    if (stop == null) return;
+    _stop = null;
+    stop.Cancel();
+    if (_catchUp is { IsCompleted: false } running)
+      _ = running.ContinueWith(_ => stop.Dispose(), TaskScheduler.Default);
+    else stop.Dispose();
+  }
+
+  internal StatusbarApiCost Poll()
+  {
+    try
+    {
+      var info = new FileInfo(path);
+      if (!info.Exists) { Reset(); return _snapshot; }
+      var length = info.Length;
+      if (_length >= 0 && (length < _length || _created != info.CreationTimeUtc ||
+          (length == _length && _written != info.LastWriteTimeUtc))) Reset();
+      if (_length == length && (_offset == length || _waitingForAppend)) return _snapshot;
+      using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+      _length = length; _created = info.CreationTimeUtc; _written = info.LastWriteTimeUtc;
+      if (!_verified && !(_verified = StatusbarRollout.IsDesktopThread(stream, thread)))
+      {
+        _waitingForAppend = true;
+        return _snapshot = StatusbarApiCost.Empty;
+      }
+      int count = (int)Math.Min(ReadBudget, length - _offset);
+      if (count == 0) return _snapshot;
+      var buffer = ArrayPool<byte>.Shared.Rent(count);
+      try
+      {
+        stream.Position = _offset;
+        int read = stream.ReadAtLeast(buffer.AsSpan(0, count), count, throwOnEndOfStream: false);
+        int consumed = 0;
+        _waitingForAppend = false;
+        while (consumed < read)
+        {
+          int end = buffer.AsSpan(consumed, read - consumed).IndexOf((byte)'\n');
+          if (end < 0)
+          {
+            // Leave a bounded, unfinished line on disk. Re-read it only when another block is available.
+            if (_skipLine || read - consumed > MaxLine)
+            {
+              if (!_skipLine) ObserveOversize(buffer.AsSpan(consumed, read - consumed));
+              _skipLine = true; consumed = read;
+            }
+            else _waitingForAppend = _offset + read == length;
+            break;
+          }
+          if (!_skipLine)
+          {
+            if (end <= MaxLine) Observe(buffer.AsMemory(consumed, end));
+            else ObserveOversize(buffer.AsSpan(consumed, end));
+          }
+          _skipLine = false;
+          consumed += end + 1;
+        }
+        _offset += consumed;
+      }
+      finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
+      bool caughtUp = _offset == length || _waitingForAppend;
+      bool uncovered = _partial || (_latestTotal > 0 && _observedTokens != _latestTotal);
+      return _snapshot = new(_responses.Count, _priced, _low, _high, string.Join(" / ", _pricedModels),
+        _assumedStandard, _recordedTier, caughtUp, uncovered, _missingPrice, _missingUsage) { RequestLimitReached = _requestLimit };
+    }
+    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+    {
+      return _snapshot with { CaughtUp = false };
+    }
+  }
+
+  private void Reset()
+  {
+    _offset = 0; _length = -1; _latestTotal = 0;
+    _turns.Clear(); _turnOrder.Clear(); _responses.Clear(); _pricedModels.Clear();
+    _verified = _skipLine = _waitingForAppend = _partial = _requestLimit = _missingUsage = _missingPrice = _assumedStandard = _recordedTier = false;
+    _observedTokens = _low = _high = 0; _priced = 0;
+    _provider = null;
+    _snapshot = StatusbarApiCost.Empty;
+  }
+
+  // Inspect the top-level discriminator before decoding anything else. User messages, tool output,
+  // and event_msg.token_count (a second report of the same requests) do not enter this ledger.
+  private enum Record { Other, Header, Turn, Usage }
+  private static Record Kind(ReadOnlySpan<byte> line)
+  {
+    var reader = new Utf8JsonReader(line[..Math.Min(line.Length, 512)], isFinalBlock: false, state: default);
+    while (reader.Read())
+    {
+      if (reader.CurrentDepth != 1 || reader.TokenType != JsonTokenType.PropertyName || !reader.ValueTextEquals("type")) continue;
+      if (!reader.Read() || reader.TokenType != JsonTokenType.String) break;
+      if (reader.ValueTextEquals("token_usage_record")) return Record.Usage;
+      if (reader.ValueTextEquals("turn_context")) return Record.Turn;
+      return reader.ValueTextEquals("session_meta") ? Record.Header : Record.Other;
+    }
+    return Record.Other;
+  }
+
+  private void ObserveOversize(ReadOnlySpan<byte> prefix)
+  {
+    try
+    {
+      var kind = Kind(prefix);
+      if (kind == Record.Usage) _partial = _missingUsage = true;
+      if (kind == Record.Header) ReadProvider(prefix);
+    }
+    catch (JsonException) { }
+  }
+
+  private void Observe(ReadOnlyMemory<byte> line)
+  {
+    Record kind = Record.Other;
+    try
+    {
+      kind = Kind(line.Span);
+      if (kind == Record.Other) return;
+      if (kind == Record.Header) { ReadProvider(line.Span); return; }
+      using var doc = JsonDocument.Parse(line);
+      var root = doc.RootElement;
+      if (!Object(root, "payload", out var payload)) return;
+      if (kind == Record.Turn)
+      {
+        if (Text(payload, "turn_id") is not { } turn) return;
+        if (!_turns.ContainsKey(turn))
+        {
+          if (_turnOrder.Count == 256) _turns.Remove(_turnOrder.Dequeue());
+          _turnOrder.Enqueue(turn);
+        }
+        _turns[turn] = new(Text(payload, "model"), Text(payload, "service_tier"),
+          Text(payload, "prompt_cache_retention"), Text(payload, "model_provider"));
+        return;
+      }
+      if (Text(payload, "thread_id") is { } id && !string.Equals(id, thread, StringComparison.OrdinalIgnoreCase)) return;
+      if (Text(payload, "response_id") is not { } response) { _partial = _missingUsage = true; return; }
+      if (_responses.Contains(response)) return;
+      if (_responses.Count == MaxRequests) { _partial = _requestLimit = true; return; }
+      _responses.Add(response);
+      if (Object(payload, "thread_token_usage", out var cumulative) && Number(cumulative, "total_tokens") is { } total)
+        _latestTotal = total;
+      if (!Object(payload, "usage", out var usage)) { _missingUsage = true; return; }
+      var input = Number(usage, "input_tokens"); var output = Number(usage, "output_tokens");
+      var cached = Number(usage, "cached_input_tokens"); var writes = Number(usage, "cache_write_input_tokens");
+      var reported = Number(usage, "total_tokens");
+      if (input is not >= 0 || output is not >= 0 ||
+          (reported.HasValue && reported != (decimal)input.Value + output.Value))
+      { _missingUsage = true; return; }
+      _observedTokens += (decimal)input.Value + output.Value;
+      if (cached is not >= 0 || cached > input || writes < 0 || writes > input - cached || (writes == null && input != cached))
+      { _missingUsage = true; return; }
+      Plan plan = default;
+      if (Text(payload, "turn_id") is { } turnId) _turns.TryGetValue(turnId, out plan);
+      var model = Text(payload, "model") ?? plan.Model;
+      var tier = Text(payload, "service_tier") ?? plan.Tier;
+      var retention = Text(payload, "prompt_cache_retention") ?? plan.Retention;
+      var provider = Text(payload, "model_provider") ?? plan.Provider ?? _provider;
+      if (provider != null && !provider.Equals("openai", StringComparison.OrdinalIgnoreCase)) { _missingPrice = true; return; }
+      DateTimeOffset? when = root.TryGetProperty("timestamp", out var stamp) && stamp.ValueKind == JsonValueKind.String &&
+        stamp.TryGetDateTimeOffset(out var time) ? time : null;
+      var quote = StatusbarApiPricing.Quote(model, tier, retention, when, input, cached, writes, output);
+      if (quote == null) { _missingPrice = true; return; }
+      _priced++; _low += quote.Value.Low; _high += quote.Value.High;
+      _pricedModels.Add(model!);
+      if (tier is null or "auto") _assumedStandard = true; else _recordedTier = true;
+    }
+    catch (JsonException) { if (kind == Record.Usage) _partial = _missingUsage = true; }
+  }
+
+  private void ReadProvider(ReadOnlySpan<byte> line)
+  {
+    // Model provider appears before embedded instructions in the desktop header. Never load this whole record.
+    var reader = new Utf8JsonReader(line[..Math.Min(line.Length, 65536)], isFinalBlock: false, default);
+    while (reader.Read())
+    {
+      if (reader.CurrentDepth != 2 || reader.TokenType != JsonTokenType.PropertyName || !reader.ValueTextEquals("model_provider")) continue;
+      if (reader.Read() && reader.TokenType == JsonTokenType.String && reader.ValueSpan.Length <= 192) _provider = reader.GetString();
+      return;
+    }
+  }
+
+  private static bool Object(JsonElement parent, string name, out JsonElement value) =>
+    parent.TryGetProperty(name, out value) && value.ValueKind == JsonValueKind.Object;
+  private static string? Text(JsonElement item, string name) =>
+    item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String &&
+    value.GetString() is { Length: > 0 and <= 192 } text ? text : null;
+  private static long? Number(JsonElement item, string name) => item.TryGetProperty(name, out var value) &&
+    value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var number) ? number : null;
+}

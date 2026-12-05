@@ -659,6 +659,10 @@ internal sealed class RolloutStreamState
 
     public bool HasCacheBreakdown { get; private set; }
 
+    // The desktop can emit a delayed token_count immediately after a newer thread_token_usage.
+    // Prefer the explicit thread snapshot for the displayed whole-session fraction.
+    internal StatusbarRequestCache? ThreadCache { get; private set; }
+
     public string? CurrentTurnId { get; set; }
 
     public bool Streaming => Tps.Streaming;
@@ -899,6 +903,9 @@ internal sealed class RolloutStreamState
         if (payload.TryGetProperty("thread_token_usage", out var threadUsage)
             && threadUsage.ValueKind == JsonValueKind.Object)
         {
+            if (TryGetLong(threadUsage, "input_tokens") is long input && input > 0 &&
+                TryGetLong(threadUsage, "cached_input_tokens") is long cached && cached >= 0 && cached <= input)
+                ThreadCache = new(input, cached);
             ApplyCumulativeUsage(threadUsage, "token_usage_record");
         }
 

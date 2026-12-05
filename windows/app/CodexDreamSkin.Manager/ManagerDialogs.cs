@@ -15,6 +15,8 @@ internal static class ManagerDialogs
 {
   private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ManagerViewModel, ImportWindowHolder> ImportWindows = new();
   private sealed class ImportWindowHolder { internal WallpaperImportWindow? Window; }
+  internal static WallpaperImportWindow? GetOpenImport(ManagerViewModel model) =>
+    ImportWindows.TryGetValue(model, out var holder) && holder.Window is { IsClosed: false } open ? open : null;
   internal static System.Windows.Window CreateMessageDialog(System.Windows.Window? owner,
     string title, string message, bool isError = false)
   {

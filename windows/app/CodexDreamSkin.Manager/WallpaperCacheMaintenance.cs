@@ -17,7 +17,7 @@ internal sealed record WallpaperCacheCleanupResult(int DeletedFiles, long FreedB
 }
 
 // Intentionally flat and allow-listed. User sources, profiles, saved-scene
-// metadata and the native host's live media copies are outside these two roots.
+// metadata and the native host's original media copies are outside these roots.
 internal sealed class WallpaperCacheMaintenance
 {
   private const int MaximumFiles = 100000;
@@ -40,7 +40,7 @@ internal sealed class WallpaperCacheMaintenance
     var entries = new List<Entry>(); var sources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     var manifests = new List<string>(); long total = 0, images = 0, videos = 0, temporary = 0, reclaimable = 0;
     SettingsStore.EnsureNoReparsePoints(_root);
-    foreach (var name in new[] { "scene-renders", "source-videos" })
+    foreach (var name in new[] { "scene-renders", "source-videos", "playback-proxies" })
     {
       token.ThrowIfCancellationRequested(); var directory = Path.Combine(_root, name);
       SettingsStore.EnsureNoReparsePoints(directory);
@@ -53,6 +53,15 @@ internal sealed class WallpaperCacheMaintenance
           throw new IOException("缓存目录含有链接或重定向路径，未执行清理。");
         // No recursive traversal, even into an apparently ordinary directory.
         if ((file.Attributes & FileAttributes.Directory) != 0) continue;
+        if (name == "playback-proxies")
+        {
+          if (ReadPlaybackEntry((FileInfo)file, protectedSet.Contains(Local(file.FullName))) is not { } entry) continue;
+          entries.Add(entry);
+          total = checked(total + entry.Length);
+          if (entry.Temporary) temporary += entry.Length; else videos += entry.Length;
+          if (entry.Reclaimable) reclaimable += entry.Length;
+          continue;
+        }
         SettingsStore.EnsureNoReparsePoints(file.FullName);
         using var handle = Open(file.FullName, delete: false);
         var facts = Facts(handle, file.FullName);
@@ -177,9 +186,44 @@ internal sealed class WallpaperCacheMaintenance
     var scene = string.Equals(parent, Path.Combine(_root, "scene-renders"), StringComparison.OrdinalIgnoreCase);
     var video = string.Equals(parent, Path.Combine(_root, "source-videos"), StringComparison.OrdinalIgnoreCase);
     var name = Path.GetFileName(full);
+    if (string.Equals(parent, Path.Combine(_root, "playback-proxies"), StringComparison.OrdinalIgnoreCase) &&
+        (temporary ? WallpaperPlaybackProxy.IsTemporary(name) : WallpaperPlaybackProxy.IsComplete(name))) return;
     if ((!scene && !video) || !(temporary ? (scene ? SceneTemporary : SourceTemporary).IsMatch(name) : MediaName.IsMatch(name)) ||
         (video && !temporary && name.EndsWith(".png", StringComparison.OrdinalIgnoreCase)))
       throw new IOException("清理计划包含非受管缓存路径。");
+  }
+
+  private static Entry? ReadPlaybackEntry(FileInfo file, bool protect)
+  {
+    var temporary = WallpaperPlaybackProxy.IsTemporary(file.Name);
+    if (!temporary && !WallpaperPlaybackProxy.IsComplete(file.Name)) return null;
+    SettingsStore.EnsureNoReparsePoints(file.FullName);
+    try
+    {
+      // Requesting DELETE access without marking the file for deletion tells
+      // us if an active player or the encoder holds a non-deletable lease.
+      using var handle = Open(file.FullName, delete: true);
+      var facts = Facts(handle, file.FullName);
+      protect |= temporary && DateTime.UtcNow - file.LastWriteTimeUtc < TimeSpan.FromDays(1);
+      return new(file.FullName, facts.Length, facts.Modified, facts.Volume, facts.Identity,
+        temporary ? null : WallpaperPlaybackProxy.OutputDigest(file.Name), temporary, protect, !protect && facts.Links == 1);
+    }
+    catch (Win32Exception error) when (error.NativeErrorCode is 32 or 33 or 5)
+    {
+      return new(file.FullName, file.Length, 0, 0, 0, null, temporary, true, false);
+    }
+    catch (Win32Exception error) when (error.NativeErrorCode is 2 or 3) { return null; }
+  }
+
+  internal static bool RemovePlaybackCopy(string directory, FileInfo file, bool temporary, CancellationToken token)
+  {
+    var root = Directory.GetParent(directory);
+    if (root is null || !Path.GetFileName(directory).Equals("playback-proxies", StringComparison.Ordinal) ||
+        !string.Equals(file.DirectoryName, directory, StringComparison.OrdinalIgnoreCase)) return false;
+    var maintenance = new WallpaperCacheMaintenance(root.FullName);
+    var entry = ReadPlaybackEntry(file, false);
+    if (entry is null || !entry.Reclaimable || entry.Temporary != temporary) return false;
+    return maintenance.Delete(new(new(0, 0, 0, 0, entry.Length, 1), [entry], []), token).DeletedFiles == 1;
   }
 
   private static string Local(string path)

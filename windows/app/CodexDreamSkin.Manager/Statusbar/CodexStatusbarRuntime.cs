@@ -180,7 +180,7 @@ internal sealed class CodexStatusbarRuntime : IDisposable
       _shownRoute = frame.Route;
       var dashboard = StatusbarDashboard.From(frame.Sample, _options);
       _overlay.Present(target, slot, dashboard);
-      summary = "输出速度 " + dashboard.SpeedValue + " · 上下文缓存命中率 " + dashboard.CachedInputValue;
+      summary = "输出速度 " + dashboard.SpeedValue + " · 最近可测请求的输入缓存命中率 " + dashboard.CachedInputValue;
     }
     else if (_overlay?.Visible == true) _overlay.Hide();
     _changed(frame.Status, summary);

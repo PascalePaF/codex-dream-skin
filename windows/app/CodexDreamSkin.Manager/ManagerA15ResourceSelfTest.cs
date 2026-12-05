@@ -70,7 +70,6 @@ internal static class ManagerA15ResourceSelfTest
       var theme = new ManagerTheme(false);
       theme.Register(status.Resources);
       status.Present(new(99.9, .01, 1023L * 1024 * 1024, true));
-      double narrowHeight = 0;
       foreach (var light in new[] { false, true })
       {
         theme.Apply(light);
@@ -78,16 +77,20 @@ internal static class ManagerA15ResourceSelfTest
         {
           status.Measure(new Wpf.Size(width, double.PositiveInfinity));
           status.Arrange(new Wpf.Rect(0, 0, width, status.DesiredSize.Height)); status.UpdateLayout();
-          if (width == 104) narrowHeight = status.ActualHeight;
-          else Require(status.ActualHeight < narrowHeight, "Narrow sidebar should reflow the memory cell to a new row.");
+          var columns = (Controls.Primitives.UniformGrid)status.FindName("ResourceColumns");
+          double? baseline = null;
+          int column = 0;
           foreach (var id in new[] { "CpuValue", "GpuValue", "MemoryValue" })
           {
             var value = (Controls.TextBlock)status.FindName(id);
-            var x = value.TranslatePoint(new Wpf.Point(), status).X;
+            var center = value.TranslatePoint(new Wpf.Point(value.ActualWidth / 2, value.FontFamily.Baseline * value.FontSize), columns);
+            baseline ??= center.Y;
+            Require(Math.Abs(center.X - columns.ActualWidth * (column++ + .5) / 3) <= 1 && Math.Abs(center.Y - baseline.Value) <= 1,
+              "Resource cells must share an equal width, center alignment and text baseline at every sidebar width.");
             var formatted = new Media.FormattedText(value.Text, CultureInfo.InvariantCulture, Wpf.FlowDirection.LeftToRight,
               new Media.Typeface(value.FontFamily, value.FontStyle, value.FontWeight, value.FontStretch),
               value.FontSize, value.Foreground, Media.VisualTreeHelper.GetDpi(status).PixelsPerDip);
-            Require(x >= 0 && x + formatted.Width <= width && formatted.Width <= value.ActualWidth + 1 &&
+            Require(formatted.Width <= value.ActualWidth + 1 &&
               Equals(value.Foreground, status.FindResource("TextBrush")), "A resource reading was clipped or lost its theme foreground.");
           }
         }

@@ -117,7 +117,10 @@ internal static class Program
       var settings = new SettingsStore();
       var service = new DreamSkinService(runtime);
       var minimized = args.Contains("--minimized", StringComparer.OrdinalIgnoreCase);
-      using var model = new ManagerViewModel(service, settings, enableAutoRender: true, enableImportQueue: true);
+      using var model = new ManagerViewModel(service, settings, enableAutoRender: true, enableImportQueue: true)
+      {
+        UpgradeVideoDigest = args.FirstOrDefault(a => a.StartsWith("--resume-video=", StringComparison.Ordinal))?["--resume-video=".Length..]
+      };
       var window = new ManagerWindow(model, minimized);
       window.StartAutomaticUpdates();
       window.Closed += (_, _) => mainWindowClosed = true;

@@ -814,6 +814,8 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     finally { EndLibraryOperation(); }
   }
 
+  internal string? UpgradeVideoDigest { private get; init; }
+
   public async Task InitializeAsync()
   {
     if (_initialized || _disposed) return;
@@ -829,11 +831,28 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       }
       RefreshStatus();
       await ReloadLibraryAsync();
+      if (UpgradeVideoDigest is { Length: 64 } digest && digest.All(char.IsAsciiHexDigit))
+        await ResumeUpgradeVideoAsync(digest);
       await InitializeImportQueueAsync();
       StartAutoRender();
       if (_presentationLoadError is { } error) ReportError(error);
     }
     catch (Exception error) { ReportError(error); }
+  }
+
+  // The updater supplies the digest only after observing a live wallpaper and
+  // checking its source. Ordinary launches keep the user's explicit Apply workflow.
+  private async Task ResumeUpgradeVideoAsync(string digest)
+  {
+    var references = CloneSettings().WallpaperEngineImports.Where(item =>
+        Path.GetFileName(item.RenderedVideoPath)?.Equals(digest + ".mp4", StringComparison.OrdinalIgnoreCase) == true)
+      .Take(2).ToList();
+    if (references.Count != 1 || !_service.GetStatus().CodexRunning) return;
+    var token = _lifetime.Token;
+    var resolved = await Task.Run(() => WallpaperEngineReferenceCatalog.ResolveAndPrune(references, null, out _,
+      _service.WorkshopContentRoots, _service.NativeDataRoot, token).SingleOrDefault(), token);
+    if (resolved is null || IsApplying || _disposed || _service.GetStatus().WatcherRunning) return;
+    await ApplySnapshotAsync(resolved, _service.GetPresentation(), token, scheduled: true);
   }
 
   private Task<WallpaperItem[]> ReadLibraryReferencesAsync(AppSettings settings, string? search, CancellationToken token) =>

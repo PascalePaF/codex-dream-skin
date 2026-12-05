@@ -65,12 +65,55 @@ internal static class ManagerA9VideoSelfTest
     Require((top >> 16 & 255) > 170 && (top & 255) < 50 && (bottom & 255) > 170 && (bottom >> 16 & 255) < 50,
       "H.264 conversion flipped the frame or swapped red/blue channels.");
     var before = SHA256.HashData(File.ReadAllBytes(path));
+    TestPlaybackCopy(root, path, info);
     try { WallpaperVideoEncoder.EncodeFixture(path, width, height, frames); throw new InvalidOperationException("Encoder overwrote an existing file."); }
     catch (System.Runtime.InteropServices.COMException) { }
     Require(SHA256.HashData(File.ReadAllBytes(path)).SequenceEqual(before), "Encoder overwrote existing content.");
     File.WriteAllText(Path.Combine(root, "invalid.mp4"), "not an mp4 container");
     Reject(() => WallpaperVideoEncoder.Inspect(Path.Combine(root, "invalid.mp4")));
     Reject(() => WallpaperVideoEncoder.Validate(new WallpaperRenderedVideo(path, 3840, 2160, 10, 30, new string('0', 64))));
+  }
+
+  private static void TestPlaybackCopy(string root, string path, WallpaperVideoInfo source)
+  {
+    var original = new Size(source.PixelWidth, source.PixelHeight);
+    var smaller = new Size(640, 360);
+    var requests = Enumerable.Range(0, 2).Select(_ =>
+      WallpaperPlaybackProxy.GetOrCreateAsync(root, path, original, smaller, CancellationToken.None)).ToArray();
+    var copies = Task.WhenAll(requests).GetAwaiter().GetResult();
+    Require(copies[0] is not null && copies[0] == copies[1], "Concurrent playback requests did not reuse the same copy.");
+    var result = WallpaperVideoEncoder.Inspect(copies[0]!);
+    var frame = WallpaperVideoEncoder.ReadStillFrame(copies[0]!, CancellationToken.None);
+    Require(result.PixelWidth == smaller.Width && result.PixelHeight == smaller.Height &&
+      frame.Width == smaller.Width && frame.Height == smaller.Height &&
+      Math.Abs(source.FramesPerSecond - result.FramesPerSecond) < .01 &&
+      Math.Abs(source.DurationSeconds - result.DurationSeconds) < .04, "Playback copy changed its timing or displayed size.");
+    int lower = (frame.Height - 3) * frame.Width * 4;
+    Require(frame.BgraPixels[2] > 170 && frame.BgraPixels[0] < 50 &&
+      frame.BgraPixels[lower] > 170 && frame.BgraPixels[lower + 2] < 50,
+      "Playback copy flipped the image or changed its color channels.");
+    Require(WallpaperPlaybackProxy.GetOrCreateAsync(root, path, original, original, default).GetAwaiter().GetResult() is null,
+      "Full-resolution playback made an unnecessary copy.");
+    using var cancelled = new CancellationTokenSource();
+    cancelled.Cancel();
+    try
+    {
+      WallpaperPlaybackProxy.GetOrCreateAsync(root, path, original, smaller, cancelled.Token).GetAwaiter().GetResult();
+      throw new InvalidOperationException("A cancelled playback request completed.");
+    }
+    catch (OperationCanceledException) { }
+    Require(!Directory.EnumerateFiles(Path.Combine(root, "playback-proxies"), "pending-*").Any(),
+      "Playback requests left incomplete files behind.");
+    var maintenance = new WallpaperCacheMaintenance(root);
+    using (File.Open(copies[0]!, FileMode.Open, FileAccess.Read, FileShare.Read))
+    {
+      var playing = maintenance.Inspect([], default);
+      Require(playing.Snapshot.VideoBytes == new FileInfo(copies[0]!).Length && playing.Snapshot.ReclaimableBytes == 0 &&
+        maintenance.Delete(playing, default).DeletedFiles == 0, "Cache cleanup exposed an active playback copy to deletion.");
+    }
+    var idle = maintenance.Inspect([], default);
+    Require(maintenance.Delete(idle, default).DeletedFiles == 1 && File.Exists(path) && !File.Exists(copies[0]),
+      "Clearing the idle playback copy damaged its original or left the copy behind.");
   }
 
   private static void Cancellation(string root)

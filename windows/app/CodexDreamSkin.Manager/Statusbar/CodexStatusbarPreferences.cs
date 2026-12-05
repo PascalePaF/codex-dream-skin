@@ -20,6 +20,8 @@ internal sealed record CodexStatusbarReading(long? FirstToken = null, long? Firs
 {
   internal StatusbarSessionSnapshot? History { get; init; }
   internal StatusbarChildUsage? Children { get; init; }
+  internal StatusbarApiCost? ApiCost { get; init; }
+  internal long? SessionInput { get; init; }
   internal long? CachedInput { get; init; }
   internal long? Used { get; init; }
   internal long? Capacity { get; init; }
@@ -29,12 +31,14 @@ internal sealed record CodexStatusbarReading(long? FirstToken = null, long? Firs
   public static CodexStatusbarReading From(RolloutStreamState state, long? databaseTotal) =>
     new(state.Tps.TtftMs, state.VisibleText.Milliseconds, state.Tps.DisplayTps,
       state.HasRolloutUsage ? state.TotalTokens : databaseTotal,
-      state.HasRolloutUsage && state.HasCacheBreakdown ? MetricFormat.CacheHitPercent(state.InputTokens, state.CachedInputTokens) : null,
+      state.ThreadCache?.Percent ?? (state.HasRolloutUsage && state.HasCacheBreakdown
+        ? MetricFormat.CacheHitPercent(state.InputTokens, state.CachedInputTokens) : null),
       state.ContextWindowTokens > 0 && state.ContextUsedTokens > 0
         ? Math.Clamp(100d * state.ContextUsedTokens / state.ContextWindowTokens, 0, 100) : null)
     {
       History = state.History.Snapshot(),
-      CachedInput = state.HasRolloutUsage && state.HasCacheBreakdown ? state.CachedInputTokens : null,
+      SessionInput = state.ThreadCache?.Input ?? (state.HasRolloutUsage && state.HasCacheBreakdown ? state.InputTokens : null),
+      CachedInput = state.ThreadCache?.Cached ?? (state.HasRolloutUsage && state.HasCacheBreakdown ? state.CachedInputTokens : null),
       Used = state.ContextUsedTokens > 0 ? state.ContextUsedTokens : null,
       Capacity = state.ContextWindowTokens > 0 ? state.ContextWindowTokens : null,
       TurnElapsedMs = state.Tps.LastTurnDurationMs,

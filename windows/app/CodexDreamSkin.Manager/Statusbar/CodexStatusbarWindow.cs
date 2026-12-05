@@ -338,7 +338,7 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
     public override AccessibleObject? Parent => view.AccessibilityObject;
     public override string? Name
     {
-      get => chip == StatusbarChip.Session ? "输出速度 " + view._data?.SpeedValue : "上下文窗口，缓存命中 " + view._data?.CachedInputValue;
+      get => chip == StatusbarChip.Session ? "输出速度 " + view._data?.SpeedValue : "上下文窗口，最近可测请求的输入缓存命中率 " + view._data?.CachedInputValue;
       set { }
     }
     public override string? Description => (chip == StatusbarChip.Session ? "打开会话统计" : "打开上下文与缓存详情") +

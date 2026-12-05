@@ -4,7 +4,7 @@
   <StackPanel>
     <CheckBox x:Name="EnableStatusbar" Content="在 Codex 输入框显示会话指标" IsChecked="{Binding StatusbarEnabled}"
               FontWeight="SemiBold" Margin="0,0,0,6" />
-    <TextBlock Text="点 tok/s 看会话统计，点缓存命中率看上下文。点面板外收起。"
+    <TextBlock Text="点 tok/s 看输出速度和 API 参考费用。右侧百分比显示最近一次可测请求的输入缓存命中率。两个详情页都可对照「最近一次请求」与「整段会话累计」。"
                TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
     <TextBlock Text="{Binding StatusbarState}" Margin="0,12,0,2"
                Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" />
@@ -17,8 +17,10 @@
       <CheckBox Content="首段正文耗时" IsChecked="{Binding StatusbarFirstText}" Margin="0,4,18,4"
                 ToolTip="从本轮开始到第一段可见正文的记录间隔。" />
       <CheckBox Content="会话累计 token" IsChecked="{Binding StatusbarTotal}" Margin="0,4,18,4" />
-      <CheckBox Content="会话累计缓存命中率" IsChecked="{Binding StatusbarCache}" Margin="0,4,18,4"
-                ToolTip="会话已缓存的输入 token 占全部输入 token 的比例。" />
+      <CheckBox Content="整段会话累计缓存命中率" IsChecked="{Binding StatusbarCache}" Margin="0,4,18,4"
+                ToolTip="本会话累计复用的输入 token ÷ 本会话累计输入 token。" />
     </WrapPanel>
+    <TextBlock Text="API 参考费用按逐请求用量和 OpenAI 公开文本价估算，费率核对日期为 2026-12-04。档位未记录时按标准价。金额仅供参考，工具和地区附加费用另计。"
+               TextWrapping="Wrap" Margin="0,12,0,0" Foreground="{DynamicResource MutedBrush}" />
   </StackPanel>
 </UserControl>
