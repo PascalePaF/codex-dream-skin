@@ -1,3 +1,5 @@
+using PermissionHit = CodexDreamSkin.Manager.StatusbarComposerLocator.PermissionHit;
+
 namespace CodexDreamSkin.Manager;
 
 internal static class ManagerA17ComposerLocatorSelfTest
@@ -33,6 +35,47 @@ internal static class ManagerA17ComposerLocatorSelfTest
     Require(StatusbarComposerLocator.IsPermissionLabel("更改权限") && StatusbarComposerLocator.IsPermissionLabel("Full access") &&
             StatusbarComposerLocator.IsPermissionLabel("Change permissions") && !StatusbarComposerLocator.IsPermissionLabel("Open model picker"),
       "Recognize the official permission action across access modes.");
+    CheckForegroundHit();
+  }
+
+  private static void CheckForegroundHit()
+  {
+    int queries = 0, retries = 0;
+    var accepted = StatusbarComposerLocator.ConfirmPermissionHit(() => true,
+      () => ++queries == 1 ? PermissionHit.Container : PermissionHit.Confirmed,
+      CancellationToken.None, _ => retries++);
+    Require(accepted && queries == 2 && retries == 1,
+      "A coarse Chromium document hit must resolve to the exact permission control at the same point.");
+
+    queries = 0;
+    accepted = StatusbarComposerLocator.ConfirmPermissionHit(() => true,
+      () => { queries++; return PermissionHit.Other; }, CancellationToken.None, _ => throw new Exception("Retried a covering control."));
+    Require(!accepted && queries == 1, "A different control or an open menu must stay in front.");
+
+    queries = retries = 0;
+    accepted = StatusbarComposerLocator.ConfirmPermissionHit(() => true,
+      () => { queries++; return PermissionHit.Container; }, CancellationToken.None, _ => retries++);
+    Require(!accepted && queries == 4 && retries == 3, "A persistent root must time out without authorizing placement.");
+
+    bool sameWindow = true;
+    queries = 0;
+    accepted = StatusbarComposerLocator.ConfirmPermissionHit(() => sameWindow,
+      () => { queries++; return PermissionHit.Container; }, CancellationToken.None, _ => sameWindow = false);
+    Require(!accepted && queries == 1, "A foreground change during a retry must stop before reading another window.");
+    sameWindow = true;
+    accepted = StatusbarComposerLocator.ConfirmPermissionHit(() => sameWindow,
+      () => { sameWindow = false; return PermissionHit.Confirmed; }, CancellationToken.None, _ => { });
+    Require(!accepted, "A switch during the successful point query must also invalidate the result.");
+
+    using var stop = new CancellationTokenSource();
+    queries = 0;
+    try
+    {
+      StatusbarComposerLocator.ConfirmPermissionHit(() => true,
+        () => { queries++; return PermissionHit.Container; }, stop.Token, _ => stop.Cancel());
+      throw new InvalidOperationException("A cancelled observation continued.");
+    }
+    catch (OperationCanceledException) when (stop.IsCancellationRequested && queries == 1) { }
   }
 
   private static void Require(bool valid, string error)

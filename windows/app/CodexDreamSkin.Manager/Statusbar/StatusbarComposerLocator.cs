@@ -253,8 +253,7 @@ internal sealed class StatusbarComposerLocator : IDisposable
       if (!observed.Any(o => (o.Type == ControlType.Button || o.Type == ControlType.ComboBox) &&
           o.Bounds.Left >= item.Bounds.Right && o.Bounds.Bottom > item.Bounds.Top && o.Bounds.Top < item.Bounds.Bottom))
         return null;
-      if (NativeWallpaperWindows.GetForegroundWindow() == target.Handle &&
-          !PermissionIsExposed(item.Element, item.Bounds, target.Handle)) return null;
+      if (!PermissionIsExposed(item.Element, item.Bounds, target.Handle, token)) return null;
       return AvailableSpace(target.Bounds, editor, body, item.Bounds, observed.Select(o => o.Bounds), target.Dpi);
     }
     return null;
@@ -286,14 +285,51 @@ internal sealed class StatusbarComposerLocator : IDisposable
     }
   }
 
-  private static bool PermissionIsExposed(AutomationElement permission, Rectangle rect, IntPtr hwnd)
+  internal enum PermissionHit { Confirmed, Container, Other }
+
+  private static bool PermissionIsExposed(AutomationElement permission, Rectangle rect, IntPtr hwnd, CancellationToken token)
   {
     var point = new Point(rect.Left + rect.Width / 2, rect.Top + rect.Height / 2);
-    if (GetAncestor(WindowFromPoint(point), 2) != hwnd) return false;
+    return ConfirmPermissionHit(
+      () => NativeWallpaperWindows.GetForegroundWindow() == hwnd && GetAncestor(WindowFromPoint(point), 2) == hwnd,
+      () => HitAtPermission(point, rect, permission), token,
+      static cancellation => cancellation.WaitHandle.WaitOne(40));
+  }
+
+  private static PermissionHit HitAtPermission(Point point, Rectangle button, AutomationElement permission)
+  {
     var hit = AutomationElement.FromPoint(new UiPoint(point.X, point.Y));
+    if (hit == null) return PermissionHit.Other;
+    var current = hit.Current;
+    var type = current.ControlType;
+    if (type == ControlType.Group || type == ControlType.Document || type == ControlType.Pane)
+    {
+      var bounds = ToRect(current.BoundingRectangle);
+      if (bounds.Contains(button) && bounds.Width >= button.Width * 2 && bounds.Height >= button.Height * 1.5)
+        return PermissionHit.Container;
+    }
     var walker = TreeWalker.RawViewWalker;
-    for (int i = 0; hit != null && i < 5; i++, hit = walker.GetParent(hit))
-      if (Automation.Compare(hit, permission)) return true;
+    for (int i = 0; hit != null && i < 6; i++, hit = walker.GetParent(hit))
+      if (Automation.Compare(hit, permission)) return PermissionHit.Confirmed;
+    return PermissionHit.Other;
+  }
+
+  internal static bool ConfirmPermissionHit(Func<bool> ownsForegroundPoint, Func<PermissionHit> hitTest,
+      CancellationToken token, Action<CancellationToken> waitForRenderer)
+  {
+    // Chromium can answer a new point synchronously with its document root while its
+    // renderer resolves the actual child. Retry the *same* point only for that coarse
+    // answer. An unrelated control, a window switch, or a persistent root cannot qualify.
+    for (int attempt = 0; attempt < 4; attempt++)
+    {
+      token.ThrowIfCancellationRequested();
+      if (!ownsForegroundPoint()) return false;
+      var hit = hitTest();
+      token.ThrowIfCancellationRequested();
+      if (hit == PermissionHit.Confirmed) return ownsForegroundPoint();
+      if (hit != PermissionHit.Container || attempt == 3) return false;
+      waitForRenderer(token);
+    }
     return false;
   }
 
