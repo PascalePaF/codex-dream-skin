@@ -45,6 +45,7 @@ internal sealed class StatusbarRollout
       State = new();
       _offset = Math.Max(0, length - TailBudget);
       _skipLine = _offset > 0;
+      if (_skipLine) State.History.MarkPartial();
     }
     if (_accepted) ReadNewLines(stream, length);
     _seenLength = length;
@@ -68,11 +69,13 @@ internal sealed class StatusbarRollout
         int relative = buffer.AsSpan(consumed, read - consumed).IndexOf((byte)'\n');
         if (relative < 0)
         {
-          if (_skipLine || read - consumed > MaxLine) { _skipLine = true; consumed = read; }
+          if (_skipLine || read - consumed > MaxLine)
+          { State.History.MarkPartial(); _skipLine = true; consumed = read; }
           break;
         }
         if (!_skipLine && relative is > 0 and <= MaxLine)
           State.ObserveRecord(buffer.AsMemory(consumed, relative));
+        else if (relative > MaxLine && (_offset != 0 || consumed != 0)) State.History.MarkPartial();
         _skipLine = false;
         consumed += relative + 1;
       }

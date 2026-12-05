@@ -3,7 +3,7 @@ using System.Windows.Threading;
 
 namespace CodexDreamSkin.Manager;
 
-/// <summary>One background reader for the manager lifetime, started only when explicitly enabled.</summary>
+/// <summary>Runs only while explicitly enabled and reads the visible conversation on a worker.</summary>
 internal sealed class CodexStatusbarRuntime : IDisposable
 {
   private readonly Dispatcher _dispatcher;
@@ -11,7 +11,8 @@ internal sealed class CodexStatusbarRuntime : IDisposable
   private CancellationTokenSource? _session;
   private CodexStatusbarWindow? _overlay;
   private CodexStatusbarPreferences _options = new();
-  private StatusbarFrame _last = new(null, new(new(), ""), "已关闭");
+  private StatusbarFrame _last = Idle("已关闭");
+  private int _shownRoute;
   private bool _disposed;
 
   internal CodexStatusbarRuntime(Dispatcher dispatcher, Action<string, string> changed)
@@ -21,16 +22,14 @@ internal sealed class CodexStatusbarRuntime : IDisposable
   {
     if (_disposed) return;
     _options = options;
-    if (!options.Enabled || !options.AnyMetric)
+    if (!options.Enabled)
     {
       Stop();
-      _last = new(null, new(new(), ""), options.Enabled ? "请选择显示指标" : "已关闭");
-      Present(_last);
-      return;
+      _last = Idle("已关闭");
     }
-    if (_session == null)
+    else if (_session == null)
     {
-      _last = new(null, new(new(), ""), "等待 Codex 窗口");
+      _last = Idle("等待 Codex 窗口");
       _session = new CancellationTokenSource();
       _ = RunSessionAsync(_session);
     }
@@ -48,6 +47,7 @@ internal sealed class CodexStatusbarRuntime : IDisposable
   private async Task FollowAsync(CancellationToken token)
   {
     var foreground = new StatusbarForeground();
+    using var locator = new StatusbarComposerLocator(StatusbarVisibleConversation.ReadHeader);
     CodexStatusbarSource? source = null;
     StatusbarFrame? previous = null;
     var sample = new StatusbarSample(new(), "");
@@ -55,35 +55,55 @@ internal sealed class CodexStatusbarRuntime : IDisposable
     var nextRead = TimeSpan.Zero;
     var nextVisibilityCheck = TimeSpan.Zero;
     TimeSpan? hiddenSince = null;
+    string? previousTitle = null;
+    var previousWindow = IntPtr.Zero;
+    int route = 0;
     try
     {
       while (!token.IsCancellationRequested)
       {
         var target = foreground.Current();
         bool external = StandaloneRunning();
+        if (external || target == null) locator.Reset();
+        var slot = !external && target is { } active ? locator.Find(active) : null;
         string status;
-        if (external || target == null)
+        if (slot == null || target == null)
         {
-          status = external ? "独立版 CodexStatusbar 正在运行" : "切回 Codex 时显示";
-          hiddenSince ??= clock.Elapsed;
+          status = external ? "独立版 CodexStatusbar 正在运行" :
+            target == null ? "切回 Codex 时显示" : "正在等待输入框权限按钮右侧的空位";
+          if (hiddenSince == null)
+          {
+            hiddenSince = clock.Elapsed;
+            previousWindow = IntPtr.Zero;
+            previousTitle = null;
+            nextRead = TimeSpan.Zero;
+            sample = new(new(), "");
+            route++;
+          }
           if (external || clock.Elapsed - hiddenSince >= TimeSpan.FromSeconds(6))
           {
             source?.Dispose();
             source = null;
-            nextRead = TimeSpan.Zero;
           }
-          target = null;
         }
         else
         {
           hiddenSince = null;
+          var title = locator.VisibleConversationTitle;
+          if (previousTitle != title || previousWindow != target.Value.Handle)
+          {
+            previousTitle = title;
+            previousWindow = target.Value.Handle;
+            nextRead = TimeSpan.Zero;
+            route++;
+          }
           if (clock.Elapsed >= nextRead)
           {
             nextRead = clock.Elapsed + TimeSpan.FromSeconds(1);
             try
             {
               source ??= new CodexStatusbarSource();
-              sample = source.Read();
+              sample = source.ReadForHeader(title);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or
                 ArgumentException or NotSupportedException or System.Security.SecurityException)
@@ -94,8 +114,8 @@ internal sealed class CodexStatusbarRuntime : IDisposable
           }
           status = sample.Source;
         }
-        var frame = new StatusbarFrame(target, sample, status);
-        if (frame != previous || (target.HasValue && clock.Elapsed >= nextVisibilityCheck))
+        var frame = new StatusbarFrame(target, slot, sample, status, route);
+        if (frame != previous || (slot != null && clock.Elapsed >= nextVisibilityCheck))
         {
           await _dispatcher.InvokeAsync(() =>
           {
@@ -124,15 +144,18 @@ internal sealed class CodexStatusbarRuntime : IDisposable
 
   private void Present(StatusbarFrame frame)
   {
-    var text = frame.Sample.Reading.Format(_options);
-    if (_options.Enabled && frame.Target is { } target && _options.AnyMetric)
+    string summary = "";
+    if (_options.Enabled && frame.Target is { } target && frame.Slot is { } slot)
     {
       if (_overlay == null || _overlay.IsDisposed) _overlay = new CodexStatusbarWindow();
-      var label = frame.Sample.Source == "最近的桌面会话" ? "最近 · " + text : text;
-      _overlay.Present(target, label, _options.AtTop);
+      if (_shownRoute != frame.Route && _overlay.Visible) _overlay.Hide();
+      _shownRoute = frame.Route;
+      var dashboard = StatusbarDashboard.From(frame.Sample, _options);
+      _overlay.Present(target, slot, dashboard);
+      summary = "上下文窗口  " + dashboard.ContextValue + "      会话统计  " + dashboard.SpeedValue;
     }
     else if (_overlay?.Visible == true) _overlay.Hide();
-    _changed(frame.Status, frame.Status.Contains("独立版", StringComparison.Ordinal) || !_options.Enabled ? "" : text);
+    _changed(frame.Status, summary);
   }
 
   private void Stop()
@@ -144,6 +167,9 @@ internal sealed class CodexStatusbarRuntime : IDisposable
     _overlay = null;
   }
 
+  private static StatusbarFrame Idle(string status) => new(null, null, new(new(), ""), status, 0);
   public void Dispose() { _disposed = true; Stop(); }
-  private sealed record StatusbarFrame(StatusbarWindowTarget? Target, StatusbarSample Sample, string Status);
+
+  private sealed record StatusbarFrame(StatusbarWindowTarget? Target, Rectangle? Slot, StatusbarSample Sample,
+    string Status, int Route);
 }

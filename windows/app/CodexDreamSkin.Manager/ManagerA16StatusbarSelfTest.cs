@@ -118,9 +118,11 @@ internal static class ManagerA16StatusbarSelfTest
     saved.CodexStatusbar = new() { Enabled = true, FirstToken = false, FirstText = true, AtTop = true, Cache = false };
     store.Save(saved);
     var loaded = new SettingsStore(path).Load().CodexStatusbar;
-    var text = new CodexStatusbarReading(FirstToken: 200, FirstText: 500, Total: 100).Format(loaded);
-    Require(loaded == saved.CodexStatusbar && text.Contains("首段正文 0.5 s") && !text.Contains("首 token") && !text.Contains("缓存"),
-      "Persist metric and placement switches and apply them to the displayed reading.");
+    var sample = new StatusbarSample(new(FirstToken: 200, FirstText: 500, Total: 100, Cache: 70), "当前会话");
+    var rows = StatusbarDashboard.From(sample, loaded).SessionRows;
+    Require(loaded == saved.CodexStatusbar && rows.Any(row => row.Label == "首段正文延迟" && row.Value == "0.5 s") &&
+      !rows.Any(row => row.Label.Contains("首 token") || row.Label.Contains("缓存")),
+      "Round-trip A16 preferences and apply optional metrics to the new session dashboard.");
   }
 
   private static void CheckOverlayLifecycle()
@@ -128,9 +130,9 @@ internal static class ManagerA16StatusbarSelfTest
     using (var strip = new CodexStatusbarWindow())
     {
       var styles = NativeWallpaperWindows.GetWindowLongPtr(strip.Handle, -20).ToInt64();
-      const long passive = 0x08000000L | 0x80 | 0x20 | 0x80000;
-      Require((styles & passive) == passive && !strip.Visible && !strip.ShowInTaskbar,
-        "The hidden strip must be click-through, non-activating and absent from the taskbar.");
+      const long nonActivatingTool = 0x08000000L | 0x80;
+      Require((styles & nonActivatingTool) == nonActivatingTool && !strip.Visible && !strip.ShowInTaskbar,
+        "The hidden toolbar must be non-activating and absent from the taskbar.");
     }
     string other = @"Local\DreamSkin.Statusbar.SelfTest." + Guid.NewGuid().ToString("N");
     Require(!CodexStatusbarRuntime.StandaloneRunning(other), "No phantom standalone instance.");
@@ -143,7 +145,9 @@ internal static class ManagerA16StatusbarSelfTest
     runtime.Update(new());
     Require(status == "已关闭" && summary == "", "Disabled integration must stay idle.");
     runtime.Update(new() { Enabled = true, FirstToken = false, Speed = false, Total = false, Cache = false });
-    Require(status == "请选择显示指标" && summary == "", "Deselecting all metrics must also release the overlay.");
+    Require(status == "等待 Codex 窗口" && summary == "", "The two composer indicators remain available with every optional detail off.");
+    runtime.Update(new());
+    Require(status == "已关闭" && summary == "", "Turning the feature off must release both indicators.");
   }
 
   private static string Record(string type, object payload, int seconds = 0) =>

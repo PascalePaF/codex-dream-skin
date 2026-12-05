@@ -6,7 +6,7 @@ Image and video wallpapers for a normally launched official Codex desktop window
 
 [简体中文](README.md) · [Downloads](https://github.com/PascalePaF/codex-dream-skin/releases) · [Changes](CUSTOM_CHANGELOG.md) · [Issues](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.0.A16**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
+This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.0.A17**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
 
 ## Features
 
@@ -22,7 +22,7 @@ This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-D
 - Removing a library item preserves the other cards, decoded thumbnails, scroll position and unaffected preview.
 - Visible thumbnails load first, with bounded parallel decoding and memory reuse across scrolling, filtering and group changes; original aspect ratios are retained.
 - Settings includes a fixed section outline with click-to-jump navigation and scroll-synchronized highlighting.
-- The optional Codex Statusbar shows local usage and time to first token. It is off by default.
+- Enable Codex Statusbar to see context usage and output tokens per second beside the permission control in the composer. Click either indicator for its details. This feature is off by default.
 - Steam manifest changes wait for a stable snapshot; successful source/output verification clears resolved historical errors while retaining genuine unresolved failures.
 - Imports run in an appendable background queue. Minimize or close the import window while working; unfinished tasks survive normal exit.
 - Wallpaper Engine imports have uncropped previews, multiple selection and search. Scene projects are rendered at their original canvas size and saved as local PNGs, with progress, cancellation and individual failure reports.

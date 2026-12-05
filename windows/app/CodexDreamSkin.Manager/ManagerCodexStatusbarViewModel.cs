@@ -26,11 +26,6 @@ internal sealed partial class ManagerViewModel
     get => StatusbarOptions.FirstText;
     set => SetStatusbar(StatusbarOptions with { FirstText = value });
   }
-  public bool StatusbarSpeed
-  {
-    get => StatusbarOptions.Speed;
-    set => SetStatusbar(StatusbarOptions with { Speed = value });
-  }
   public bool StatusbarTotal
   {
     get => StatusbarOptions.Total;
@@ -40,16 +35,6 @@ internal sealed partial class ManagerViewModel
   {
     get => StatusbarOptions.Cache;
     set => SetStatusbar(StatusbarOptions with { Cache = value });
-  }
-  public bool StatusbarContext
-  {
-    get => StatusbarOptions.Context;
-    set => SetStatusbar(StatusbarOptions with { Context = value });
-  }
-  public bool StatusbarAtTop
-  {
-    get => StatusbarOptions.AtTop;
-    set => SetStatusbar(StatusbarOptions with { AtTop = value });
   }
 
   internal void InitializeCodexStatusbar()

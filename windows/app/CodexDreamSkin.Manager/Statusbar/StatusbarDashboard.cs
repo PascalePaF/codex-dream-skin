@@ -1,0 +1,100 @@
+using System.Globalization;
+using CodexStatusbar;
+
+namespace CodexDreamSkin.Manager;
+
+internal sealed record StatusbarDetailRow(string Label, string Value, double? Percent = null);
+
+internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue, double? ContextPercent,
+  IReadOnlyList<StatusbarDetailRow> ContextRows, IReadOnlyList<StatusbarDetailRow> SessionRows,
+  IReadOnlyList<double> SpeedHistory, string SourceLabel)
+{
+  internal static StatusbarDashboard From(StatusbarSample sample, CodexStatusbarPreferences options)
+  {
+    var reading = sample.Reading;
+    var history = reading.History;
+    var current = sample.Source == "当前会话";
+    var knownContext = reading.Context is >= 0 and <= 100 ? reading.Context : null;
+    var textRate = history?.CurrentText?.PerSecond;
+    var textBasis = textRate.HasValue || (!reading.Speed.HasValue && history?.Samples.Count > 0);
+    var speeds = (textBasis ? history?.Samples : history?.ModelTurns) ?? [];
+    var speed = textRate ?? reading.Speed;
+    var rows = new List<StatusbarDetailRow>();
+    var range = history?.Partial == true ? "已读记录" : "会话";
+    if (history is { } observed && (observed.Turns > 0 || observed.Steps > 0))
+      rows.Add(new(range + "轮次 / 完成步骤", $"{observed.Turns:N0} / {observed.Steps:N0}"));
+    if (options.Total && reading.Total is long total && total >= 0)
+      rows.Add(new("会话累计 token", Count(total)));
+    rows.Add(new(textBasis ? "最近正文输出速度" : "模型输出速度（含推理）", Rate(speed)));
+    if (speeds.Count > 0)
+    {
+      var rangeLabel = $"近 {speeds.Count}" + (textBasis ? " 段正文" : " 个已完成轮次");
+      var average = speeds.Sum(s => (double)s.Tokens) * 1000 / speeds.Sum(s => (double)s.DurationMs);
+      rows.Add(new(rangeLabel + "平均", Rate(average)));
+      rows.Add(new(rangeLabel + "峰值", Rate(speeds.Max(s => s.PerSecond))));
+    }
+    if (history?.CurrentText is { } latest)
+      rows.Add(new("最近正文输出", $"{Count(latest.Tokens)} token · {Seconds(latest.DurationMs)}"));
+    if (options.Cache && reading.Cache is >= 0 and <= 100)
+      rows.Add(reading.CachedInput is { } cached
+        ? new("会话输入缓存命中", Count(cached), reading.Cache) : new("会话输入缓存命中", Percent(reading.Cache)));
+    if (options.FirstToken && reading.FirstToken is >= 0) rows.Add(new("首 token 延迟", Seconds(reading.FirstToken.Value)));
+    if (options.FirstText && reading.FirstText is >= 0) rows.Add(new("首段正文延迟", Seconds(reading.FirstText.Value)));
+    if (reading.ModelElapsedMs.HasValue) rows.Add(new("本轮模型用时", Seconds(reading.ModelElapsedMs.Value)));
+    if (history?.ToolMs is { } toolMs) rows.Add(new("本轮工具用时", Seconds(toolMs)));
+    if (reading.TurnElapsedMs.HasValue) rows.Add(new("本轮总用时", Seconds(reading.TurnElapsedMs.Value)));
+    if (history is { Tools: > 0 }) rows.Add(new(range + "工具步骤", Count(history.Tools)));
+    if (reading.Children is { } children)
+    {
+      rows.Add(new("直属子智能体", (children.More ? "≥ " : "") + Count(children.Count)));
+      if (children.Tokens is { } childTokens)
+      {
+        string coverage = children.Measured < children.Count ? $"（已登记 {children.Measured}/{children.Count}）" : "";
+        rows.Add(new("子智能体累计 token" + coverage, Count(childTokens)));
+      }
+    }
+
+    string source = sample.Source switch
+    {
+      "最近的桌面会话" => "最近的桌面会话 · 尚未确认当前选择",
+      "" => "等待会话记录",
+      _ => sample.Source
+    };
+    return new(current ? Percent(knownContext) : "—", current ? Rate(speed) : "— tok/s",
+      current ? knownContext : null, ContextDetails(reading), rows, speeds.Select(s => s.PerSecond).ToArray(), source);
+  }
+
+  private static IReadOnlyList<StatusbarDetailRow> ContextDetails(CodexStatusbarReading reading)
+  {
+    var rows = new List<StatusbarDetailRow>(5)
+    {
+      new("最近请求 / 窗口容量", $"{MaybeCount(reading.Used)} / {MaybeCount(reading.Capacity)}", reading.Context)
+    };
+    if (reading.Capacity is { } capacity && reading.Used is { } used)
+    {
+      var remaining = Math.Max(0, capacity - used);
+      rows.Add(new("剩余空间", Count(remaining), 100d * remaining / capacity));
+    }
+    if (reading.History?.RequestInput is long input && input > 0)
+    {
+      rows.Add(new("最近请求输入", Count(input)));
+      if (reading.History.RequestCached is { } cached)
+      {
+        var fresh = input - cached;
+        var cachePercent = 100d * cached / input;
+        var freshPercent = 100d * fresh / input;
+        rows.Add(new("复用输入", Count(cached), cachePercent));
+        rows.Add(new("新输入", Count(fresh), freshPercent));
+      }
+    }
+    return rows;
+  }
+
+  private static string Count(long n) => n.ToString("N0", CultureInfo.InvariantCulture);
+  private static string MaybeCount(long? n) => n.HasValue ? Count(n.Value) : "—";
+  private static string Percent(double? value) => value.HasValue
+    ? value.Value.ToString("0.#", CultureInfo.InvariantCulture) + "%" : "—";
+  private static string Rate(double? speed) => MetricFormat.IsUsableTps(speed)
+    ? speed!.Value.ToString("0.#", CultureInfo.InvariantCulture) + " tok/s" : "— tok/s";
+  private static string Seconds(long ms) => (ms / 1000d).ToString("0.##", CultureInfo.InvariantCulture) + " s";
+}

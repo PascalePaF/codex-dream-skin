@@ -11,9 +11,12 @@ internal sealed class CodexStatusbarSource : IDisposable
   private readonly string _sessions, _database;
   private readonly string[] _aliases;
   private readonly CodexIpcActiveThreadMonitor _ipc;
+  private readonly StatusbarVisibleConversation _visibleConversation;
   private StatusbarRollout? _reader;
   private string? _thread, _path, _lastRoute;
   private long? _total;
+  private StatusbarChildUsage? _children;
+  private DateTime _nextChildLookup;
   private bool _hadIpcSelection;
   private readonly Dictionary<string, DateTime> _otherThreads = new(StringComparer.OrdinalIgnoreCase);
   private DateTime _nextLookup;
@@ -36,18 +39,34 @@ internal sealed class CodexStatusbarSource : IDisposable
     if (root.StartsWith(@"\\", StringComparison.Ordinal)) throw new IOException("需要本机 Codex 数据目录。");
     _sessions = Path.Combine(root, "sessions");
     _database = Path.Combine(root, "state_5.sqlite");
+    _visibleConversation = new StatusbarVisibleConversation(_database);
     _ipc = ipc;
     _aliases = SessionAliases(_sessions);
     if (_aliases.Length == 0) throw new IOException("需要本机 Codex 数据目录。");
   }
 
-  public StatusbarSample Read()
+  internal StatusbarSample ReadForHeader(string? title)
+  {
+    var visibleId = _visibleConversation.Resolve(title);
+    if (visibleId != null || string.IsNullOrWhiteSpace(title)) return Read(visibleId);
+    // A thread-follow broadcast can lag a navigation. An ambiguous title is usable only when
+    // the single-window route identifies a thread carrying that exact visible title.
+    var route = _ipc.GetStatus();
+    if (route.ActiveWindowCount == 1 && _visibleConversation.Matches(route.ThreadId, title))
+      return Read(route.ThreadId);
+    Clear();
+    return new(new(), "等待当前会话记录");
+  }
+
+  public StatusbarSample Read(string? visibleThreadId = null)
   {
     var route = _ipc.GetStatus();
-    var active = route.ThreadId;
-    if (active != null) _hadIpcSelection = true;
+    // The confirmed selection from this exact visible window also works before the first IPC broadcast.
+    var visible = Guid.TryParseExact(visibleThreadId, "D", out var verified) ? verified.ToString("D") : null;
+    var active = visible ?? route.ThreadId;
+    if (route.ThreadId != null) _hadIpcSelection = true;
     if (!route.IsConnected) _hadIpcSelection = false;
-    if (route.ActiveWindowCount > 1 || (route.IsConnected && active == null && _hadIpcSelection))
+    if (visible == null && (route.ActiveWindowCount > 1 || (route.IsConnected && active == null && _hadIpcSelection)))
     {
       Clear();
       return new(new(), route.ActiveWindowCount > 1 ? "多个窗口正在显示会话" : "等待当前会话");
@@ -66,13 +85,23 @@ internal sealed class CodexStatusbarSource : IDisposable
         _reader = id == null || path == null ? null : new StatusbarRollout(path, id);
         _thread = id;
         _path = path;
+        _children = null;
+        _nextChildLookup = default;
       }
       _total = row?.TokensUsed is > 0 ? row.TokensUsed : null;
     }
     if (_reader != null && _reader.Poll())
-      return new(CodexStatusbarReading.From(_reader.State, _total), active == null ? "最近的桌面会话" : "当前会话");
+    {
+      if (DateTime.UtcNow >= _nextChildLookup)
+      {
+        _nextChildLookup = DateTime.UtcNow.AddSeconds(20);
+        _children = StateDatabase.ReadDirectChildren(_database, _thread!);
+      }
+      var reading = CodexStatusbarReading.From(_reader.State, _total) with { Children = _children };
+      return new(reading, active == null ? "最近的桌面会话" : "当前会话");
+    }
     // With no checked metadata a recency row could belong to Codex CLI or a background agent.
-    return new(active != null ? new(Total: _total) : new(), "等待桌面会话记录");
+    return new(new(), "等待桌面会话记录");
   }
 
   private string? ResolveRollout(string? path, string? id)
@@ -178,6 +207,8 @@ internal sealed class CodexStatusbarSource : IDisposable
     _thread = _path = _lastRoute = null;
     _reader = null;
     _total = null;
+    _children = null;
+    _nextChildLookup = default;
     _nextLookup = default;
   }
 

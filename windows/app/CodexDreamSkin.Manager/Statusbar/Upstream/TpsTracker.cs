@@ -315,6 +315,8 @@ internal sealed class TpsTracker
         _turnId = turnId;
         TtftMs = null;
         LastTurnTps = null;
+        LastTurnDurationMs = null;
+        RawLastSample = null;
         _turnItemsComplete = itemsComplete;
         ClearIntervals();
         _firstItemStartMs = null;
@@ -655,6 +657,8 @@ internal sealed class RolloutStreamState
     /// <summary>True when at least one cumulative reading came from the rollout itself.</summary>
     public bool HasRolloutUsage { get; set; }
 
+    public bool HasCacheBreakdown { get; private set; }
+
     public string? CurrentTurnId { get; set; }
 
     public bool Streaming => Tps.Streaming;
@@ -665,6 +669,8 @@ internal sealed class RolloutStreamState
     public long LineCount { get; set; }
 
     public VisibleTextTiming VisibleText { get; } = new();
+
+    public StatusbarSessionHistory History { get; } = new();
 
     public bool SessionMetaSeen { get; set; }
 
@@ -807,6 +813,9 @@ internal sealed class RolloutStreamState
     {
         var turnId = GetString(payload, "turn_id");
         CurrentTurnId = turnId;
+        History.FollowTurn(turnId, started: true);
+        if (TryGetLong(payload, "model_context_window") is long window && window > 0)
+            ContextWindowTokens = window;
         Tps.BeginTurn(turnId, itemsComplete: true, OutputTokens, HasCumulativeUsage);
     }
 
@@ -817,10 +826,12 @@ internal sealed class RolloutStreamState
         {
             if (CurrentTurnId != turnId) Tps.BeginTurn(turnId, itemsComplete: false, OutputTokens, HasCumulativeUsage);
             CurrentTurnId = turnId;
+            History.FollowTurn(turnId);
         }
 
         Tps.MarkStreaming(false);
         Tps.CompleteTurn(TryGetLong(payload, "duration_ms"), TryGetLong(payload, "time_to_first_token_ms"));
+        History.CompleteTurn(Tps);
     }
 
     private void ObserveTokenCount(JsonElement payload)
@@ -845,6 +856,7 @@ internal sealed class RolloutStreamState
         if (info.TryGetProperty("last_token_usage", out var last) && last.ValueKind == JsonValueKind.Object)
         {
             ContextUsedTokens = ReadRequestSize(last);
+            History.ObserveRequest(last);
 
             var lastOutput = GetLong(last, "output_tokens");
             if (lastOutput > 0)
@@ -870,6 +882,7 @@ internal sealed class RolloutStreamState
         var turnId = GetString(payload, "turn_id");
         if (!string.IsNullOrWhiteSpace(turnId))
         {
+            History.FollowTurn(turnId);
             if (!string.Equals(CurrentTurnId, turnId, StringComparison.Ordinal))
             {
                 // A turn whose task_started we never saw: mark it incomplete so its TPS stays unknown.
@@ -907,6 +920,7 @@ internal sealed class RolloutStreamState
         {
             // "Context used" is the size of the current request, never the conversation total.
             ContextUsedTokens = ReadRequestSize(usage);
+            History.ObserveRequest(usage);
             Tps.ObserveResponseOutput(ResponseSampleKey(usage), GetLong(usage, "output_tokens"));
         }
 
@@ -916,6 +930,7 @@ internal sealed class RolloutStreamState
     private void ObserveItemCompleted(JsonElement payload)
     {
         var turnId = GetString(payload, "turn_id");
+        History.FollowTurn(turnId);
         if (!string.IsNullOrWhiteSpace(turnId) && !string.Equals(CurrentTurnId, turnId, StringComparison.Ordinal))
         {
             CurrentTurnId = turnId;
@@ -935,6 +950,8 @@ internal sealed class RolloutStreamState
         {
             Warnings.Add("item:" + itemType);
         }
+
+        History.ObserveItem(payload, item, itemType);
 
         if (!TpsRules.IsModelOutputItem(itemType))
         {
@@ -960,14 +977,16 @@ internal sealed class RolloutStreamState
             return;
         }
 
-        var cached = GetLong(usage, "cached_input_tokens");
+        var cachedField = TryGetLong(usage, "cached_input_tokens");
+        var cached = cachedField ?? 0;
+        var hasCacheSplit = cachedField.HasValue && cached >= 0 && cached <= input;
 
         // Every carrier here is CUMULATIVE, so the newest reading simply replaces the previous one.
         // Nothing is ever added, which is what makes a duplicate reading harmless — but it is
         // counted and reported so a future Codex change that starts emitting deltas is visible
         // instead of silently corrupting the totals.
         if (HasCumulativeUsage && total == TotalTokens && input == InputTokens
-            && cached == CachedInputTokens && output == OutputTokens)
+            && cached == CachedInputTokens && output == OutputTokens && hasCacheSplit == HasCacheBreakdown)
         {
             DuplicateUsageReadingsIgnored++;
             return;
@@ -985,6 +1004,7 @@ internal sealed class RolloutStreamState
         TotalTokens = total;
         InputTokens = input;
         CachedInputTokens = cached;
+        HasCacheBreakdown = hasCacheSplit;
         OutputTokens = output;
         ReasoningOutputTokens = GetLong(usage, "reasoning_output_tokens");
         HasCumulativeUsage = true;

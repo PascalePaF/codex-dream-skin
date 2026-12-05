@@ -6,7 +6,7 @@
 
 [English](README.en.md) · [下载安装包](https://github.com/PascalePaF/codex-dream-skin/releases) · [版本记录](CUSTOM_CHANGELOG.md) · [问题反馈](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.0.A16**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
+这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.0.A17**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
 
 ## 功能
 
@@ -22,7 +22,7 @@
 - 库内移除只更新对应卡片，其余缩略图、滚动位置和未受影响的预览保持。
 - 缩略图优先加载当前可见区域，有界并行解码与内存复用减少滚动、筛选及分组切换时的重复处理，保持完整比例。
 - 设置页提供固定分类大纲，点击跳转，滚动时同步高亮当前分类。
-- 在「Codex 状态栏」中可开启本机用量与首个 token 耗时浮层。默认关闭。
+- 在「Codex 状态栏」中开启会话指标后，可在输入框权限按钮右侧查看上下文占比与输出速度，点击可查看窗口用量和速度趋势。默认关闭。
 - Steam 更新下载清单时自动等待稳定快照；成功重新核验来源与成品后清除已恢复的旧错误，保留未解决的真实错误。
 - 导入在独立后台队列执行，可继续追加，导入窗可最小化或关闭；正常退出保留未完成任务。
 - Wallpaper Engine 导入提供完整比例预览、多选与搜索；场景项目自动渲染原画布并保存本地 PNG，支持进度、取消及逐项失败说明。
