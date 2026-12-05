@@ -167,7 +167,7 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
     }
     else
     {
-      DrawText(g, ContextPage ? "已使用" : "最近输出速度", t.Normal,
+      DrawText(g, ContextPage ? "上下文窗口已用" : "最近输出速度", t.Normal,
         new Rectangle(margin, t.Px(44), t.Px(92), t.Px(18)), _colors.Muted);
       DrawText(g, data.SourceLabel, t.Small,
         Rectangle.FromLTRB(margin + t.Px(95), t.Px(44), right, t.Px(62)), _colors.Muted, true);
@@ -184,9 +184,13 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
         if (HasCachedShare)
         {
           double cached = data.CachedInputPercent!.Value;
-          DrawText(g, "最近输入 · 复用 / 新增", t.Small, new(margin, t.Px(113), t.Px(115), t.Px(17)), _colors.Muted);
-          DrawText(g, data.CachedInputValue + " / " + StatusbarDashboard.FormatPercent(100 - cached), t.Strong,
-            Rectangle.FromLTRB(margin + t.Px(115), t.Px(113), right, t.Px(130)), _colors.Key, true);
+          string shares = data.CachedInputValue + " / " + StatusbarDashboard.FormatPercent(100 - cached);
+          int split = right - StatusbarDraw.TextWidth(shares, t.Strong) - t.Px(3);
+          int labelWidth = Math.Max(0, split - margin - t.Px(6));
+          const string caption = "最近可测请求 · 复用 / 新增输入";
+          DrawText(g, StatusbarDraw.TextWidth(caption, t.Small) <= labelWidth ? caption : "复用 / 新增输入", t.Small,
+            new(margin, t.Px(113), labelWidth, t.Px(17)), _colors.Muted);
+          DrawText(g, shares, t.Strong, Rectangle.FromLTRB(split, t.Px(113), right, t.Px(130)), _colors.Key, true);
           StatusbarDraw.Band(g, new(margin, t.Px(135), right - margin, t.Px(5)), cached, _colors.Fresh, _colors.Green);
         }
       }
