@@ -26,8 +26,12 @@ internal static class ManagerA17StatusbarViewSelfTest
       Require(screenshotPair.Speed.Size == new Size(type.Px(75), type.Px(28)) && screenshotPair.Cache.Size == screenshotPair.Speed.Size,
         "A short speed and a decimal percentage each use the original compact cache width.");
       var fractional = StatusbarPills.Arrange(slot, type, data with { SpeedValue = "44.9 tok/s", CachedInputPercent = 99.9 });
-      Require(fractional.Speed == screenshotPair.Speed && fractional.Cache == screenshotPair.Cache && fractional.Icons,
-        "A two-digit fractional speed retains both compact 75-DIP cells with complete icons.");
+      var live = StatusbarPills.Arrange(slot, type, data with { SpeedValue = "48.4 tok/s", CachedInputPercent = 99.8 });
+      var confirmed = StatusbarPills.Arrange(slot, type, data with { SpeedValue = "50 tok/s", CachedInputPercent = 99.9 });
+      Require(fractional.Speed == screenshotPair.Speed && fractional.Cache == screenshotPair.Cache &&
+        live.Speed == confirmed.Speed && live.Cache == confirmed.Cache && screenshotPair.IconSize == type.Px(16) &&
+        fractional.IconSize == screenshotPair.IconSize && live.IconSize == confirmed.IconSize && live.IconSize == screenshotPair.IconSize,
+        "An ordinary decimal rate keeps the accepted integer layout and the same full-size 16-DIP icon canvases.");
       if (!SystemInformation.HighContrast)
       {
         RequireAlignedReadout(fractional, StatusbarChip.Session, type);
@@ -41,7 +45,7 @@ internal static class ManagerA17StatusbarViewSelfTest
       Require(compact.Available && slot.Contains(compact.Bounds) && compact.SpeedText == "109.5 tok/s" &&
         compact.CacheText == "97.9%" && compact.Speed.Right < compact.Cache.Left && compact.Speed.Size == compact.Cache.Size &&
         compact.Speed.Width >= StatusbarDraw.ReadoutWidth(compact.SpeedText, type) +
-          (compact.Icons ? compact.IconSize + type.IconGap : 0) + 2 * type.Px(1),
+          (compact.Icons ? compact.IconSize + type.IconGap - type.LeadingCellInset(compact.SpeedText) : 0),
         "Compact chips preserve both complete readings.");
       Require(StatusbarPills.Arrange(new(1, 1, type.Px(55), type.Px(28)), type, data).Available == false &&
         StatusbarPills.Arrange(new(1, 1, type.Px(300), type.Px(12)), type, data).Available == false,

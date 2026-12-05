@@ -34,6 +34,7 @@ internal sealed class StatusbarType : IDisposable
   internal readonly int DigitWidth;
   internal readonly int CompactRateWidth;
   private readonly int[] _digitAdvances;
+  private readonly int _unitSpace;
   private int _measuredHeight;
   private float _digitMidline;
 
@@ -48,12 +49,23 @@ internal sealed class StatusbarType : IDisposable
     _digitAdvances = Enumerable.Range('0', 10).Select(i => StatusbarDraw.TextWidth(((char)i).ToString(), Readout)).ToArray();
     DigitWidth = _digitAdvances.Max();
     CompactRateWidth = StatusbarDraw.ReadoutWidth("99.9 tok/s", this);
+    _unitSpace = StatusbarDraw.TextWidth(" tok/s", Readout) - StatusbarDraw.TextWidth("tok/s", Readout);
   }
 
   internal int Px(double logical) => (int)Math.Round(logical * Scale, MidpointRounding.AwayFromZero);
   internal int IconGap => (int)Math.Floor(5 * Scale); // The anti-aliased ring and numeral supply the remaining optical space.
   internal int LeadingCellInset(string text) => text.Length > 0 && char.IsAsciiDigit(text[0])
     ? (DigitWidth - _digitAdvances[text[0] - '0']) / 2 : 0;
+  internal int UnitSpaceTrim(string text, int advance)
+  {
+    if (!text.EndsWith(" tok/s", StringComparison.Ordinal)) return 0;
+    // GDI rounds advances at each scale. Borrow only spare space before the unit when needed
+    // to keep the complete dial and the final glyph clear of the rounded ends of the chip.
+    int padding = 2 * Px(1);
+    int cell = advance <= CompactRateWidth ? Px(75) : Math.Max(Px(75), advance + Px(14) + IconGap + padding);
+    int overflow = advance + Px(16) + IconGap - LeadingCellInset(text) + padding - cell;
+    return Math.Clamp(overflow, 0, Math.Max(0, _unitSpace - 1));
+  }
 
   internal float DigitMidline(int height)
   {
@@ -91,15 +103,19 @@ internal readonly record struct StatusbarPills(Rectangle Bounds, Rectangle Speed
     var cache = data.CachedInputValue;
     int gap = type.Px(2);
     int halfSlot = (slot.Width - gap) / 2;
-    int content = Math.Max(StatusbarDraw.ReadoutWidth(speed, type), StatusbarDraw.ReadoutWidth(cache, type));
+    int rateWidth = StatusbarDraw.ReadoutWidth(speed, type);
+    int cacheWidth = StatusbarDraw.ReadoutWidth(cache, type);
+    int content = Math.Max(rateWidth, cacheWidth);
+    int visibleRate = rateWidth - type.UnitSpaceTrim(speed, rateWidth);
     int inset = type.Px(1);
     int iconGap = type.IconGap;
-    // Both hit targets use the compact cache pill's width. Only a reading too long for that cell expands the pair.
-    int desired = content <= type.CompactRateWidth ? type.Px(75) : Math.Max(type.Px(75), content + type.Px(14) + iconGap + 2 * inset);
+    int textAndGap = Math.Max(visibleRate - type.LeadingCellInset(speed), cacheWidth - type.LeadingCellInset(cache)) + iconGap;
+    int desired = content <= type.CompactRateWidth ? type.Px(75) :
+      Math.Max(Math.Max(type.Px(75), content + type.Px(14) + iconGap + 2 * inset), textAndGap + type.Px(16));
     int width = Math.Min(halfSlot, desired);
-    int inside = width - 2 * inset;
-    if (inside < content) return default;
-    int iconSize = Math.Min(type.Px(16), inside - content - iconGap);
+    if (width - 2 * inset < Math.Max(visibleRate, cacheWidth)) return default;
+    // A normal row always has two full-sized icons; only an actually constrained slot reduces the shared icon canvas.
+    int iconSize = width == desired ? type.Px(16) : Math.Min(type.Px(16), width - 2 * inset - textAndGap);
     if (iconSize < type.Px(12)) iconSize = 0;
     return new(new Rectangle(slot.X, slot.Y + (slot.Height - h) / 2, 2 * width + gap, h),
       new Rectangle(0, 0, width, h), new Rectangle(width + gap, 0, width, h), speed, cache, iconSize);
@@ -158,7 +174,9 @@ internal static class StatusbarDraw
     }
     // A narrow leading digit (notably 1) already has space on its tabular advance. Count it in the optical gap.
     int iconAdvance = iconSize == 0 ? 0 : iconSize + type.IconGap - type.LeadingCellInset(text);
-    int x = bounds.Left + (bounds.Width - ReadoutWidth(text, type) - iconAdvance) / 2;
+    int advance = ReadoutWidth(text, type);
+    int unitTrim = type.UnitSpaceTrim(text, advance);
+    int x = bounds.Left + (bounds.Width - (advance - unitTrim) - iconAdvance) / 2;
     if (iconSize > 0)
     {
       float u = iconSize / 24f;
@@ -193,6 +211,7 @@ internal static class StatusbarDraw
       if (!digit) while (i < text.Length && !char.IsAsciiDigit(text[i])) i++;
       string run = text[start..i];
       int width = digit ? type.DigitWidth : TextWidth(run, type.Readout);
+      if (unitTrim > 0 && run == " tok/s") x -= unitTrim;
       TextRenderer.DrawText(g, run, type.Readout, new Rectangle(x, bounds.Top, width, bounds.Height), ink,
         (TextFlags & ~TextFormatFlags.EndEllipsis) | (digit ? TextFormatFlags.HorizontalCenter : 0));
       x += width;
