@@ -2,71 +2,37 @@
 
 # codex dream skin
 
-Image and video wallpapers for a normally launched official Codex desktop window on Windows. Select a wallpaper, preview your changes, then press Apply. Switching wallpapers does not require restarting the official client.
+**codex dream skin** builds on CCDawn’s Codex Dynamic Skin. It is a lightweight skin manager for the Codex desktop app on Windows 11, with an optional add-on for session statistics and context window usage. Put your favorite still image or animated wallpaper behind Codex and make everyday AI coding a little more fun. [Upstream project](https://github.com/CCDawn/Codex-Dynamic-Skin)
 
-[简体中文](README.md) · [Downloads](https://github.com/PascalePaF/codex-dream-skin/releases) · [Changes](CUSTOM_CHANGELOG.md) · [Issues](https://github.com/PascalePaF/codex-dream-skin/issues)
+**V1.0.1 stable** · [Download the Windows x64 installer](https://github.com/PascalePaF/codex-dream-skin/releases/latest) · [简体中文](README.md) · [Changelog](CUSTOM_CHANGELOG.md) · [Report an issue](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.0.A24**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
+## Wallpapers, previews and color
 
-## Features
+- **Wallpaper Engine Workshop import.** Steam downloads the items you subscribe to. The manager detects finished downloads, adds them to your library, and creates original-size still images and 4K videos for compatible scenes. Switch between still and animated versions on the same card, import Workshop items manually, or drag in local images and videos.
+- **Favorites, groups and looping.** Right-click a wallpaper and choose **Favorite wallpaper** to find it in **Favorites** later. Loop a single wallpaper or play an entire group in order, on repeat, or shuffled. Set the interval from 30 seconds to seven days.
+- **Click to see a full-size preview.** Open the preview on the right to see the wallpaper composited with your current Codex window. Adjust framing, scale and visibility before clicking **Apply**.
+- **Color adjustments inspired by Camera Raw.** Fine-tune exposure, temperature, contrast, highlights, shadows and saturation in the advanced panel. **Auto Color** suggests settings based on the wallpaper’s brightness and color. Preview adjustments live on still images and video.
+- **Lightweight playback and resource monitoring.** See CPU, GPU and memory usage for the manager and the processes it starts. Video playback uses display-sized copies and reuses cached results. The low-GPU mode reduces decoding work for compatible videos.
 
-- The suit logo follows the light or dark palette. Click the current wallpaper name in the sidebar to copy it.
-- A permanent Favorites group collects existing favorites. Completed Workshop downloads are added automatically by default, with an option in Settings.
-- Edit a group in Advanced → Playback, then press Apply to start or update its schedule. Group loop, sequence, shuffle and single repeat support intervals from 30 seconds to seven days. The enlarged preview scales the full client window to fit. The sidebar shows the manager’s CPU, GPU and memory usage.
-- A Workshop card can use a still or moving image. Auto color analyzes the thumbnail, with additional Soft and Vivid looks. Successful manual Apply saves the wallpaper’s parameters by default, with an opt-out in Settings.
-- Zoom the preview with the wheel or the plus and minus buttons. Pan with the Hand tool or the middle mouse button. Fit brings the whole window back into view. The manager remembers your chosen window size.
+## Session statistics and context window
 
-- Minimal custom title bar, light/dark themes, consistent dialogs, installer and uninstaller, and a suit-inspired taskbar/tray icon.
-- Local images, videos and downloaded Wallpaper Engine projects, with groups, reordering, rename and search.
-- Filter by type, source and favorites; sort, mark ranges with Ctrl/Shift, assign groups and remove library references in batches.
-- Removing a library item preserves the other cards, decoded thumbnails, scroll position and unaffected preview.
-- Enable session metrics under **Codex 状态栏** to show two green readings in the composer. Each adjusts to its own text. Click the output speed in tok/s to inspect the measurement, or click the latest request’s input cache hit percentage to see context usage. Click outside to dismiss the panel. This feature is off by default.
-- Choose a transparent or opaque background on the same page and see the result in the live preview. Transparent mode shows just the icons, numbers and units. Both indicators and any open details hide while answering a choice prompt or when the chat composer is unavailable.
-- Both panels compare the latest request’s input cache hit rate with the rate across the chat. Session statistics show minimum, average and peak output speeds, the estimated total in US dollars, and each model’s priced request count and subtotal.
-- Click the tray icon to show or hide the manager. The opacity control has a larger drag target in both previews. CPU, GPU and memory each have an equal-width column.
-- Compatible H.264 videos without an audio track use playback copies sized for the wallpaper window, thumbnail preview or expanded canvas. In **Settings → Performance**, the low-GPU playback option limits the copy’s long edge to 1280 pixels. Original-size and tiled layouts use the source video.
-- Visible thumbnails load first, with bounded parallel decoding and memory reuse across scrolling, filtering and group changes; original aspect ratios are retained.
-- Settings includes a fixed section outline with click-to-jump navigation and scroll-synchronized highlighting.
-- Steam manifest changes wait for a stable snapshot; successful source/output verification clears resolved historical errors while retaining genuine unresolved failures.
-- Imports run in an appendable background queue. Minimize or close the import window while working; unfinished tasks survive normal exit.
-- Wallpaper Engine imports have uncropped previews, multiple selection and search. Scene projects are rendered at their original canvas size and saved as local PNGs, with progress, cancellation and individual failure reports.
-- Background monitoring prepares original-size images and 4K MP4s after downloaded files stabilize. Persistent output records prevent duplicate work; pause, image-only processing and 5/10/15/30-second clips are available.
-- Drop media files into the library; Ctrl+F searches, Esc leaves editing or expanded preview.
-- Resizable three-pane layout, uncropped thumbnails and five fitting modes.
-- 0–100% wallpaper reveal, integer snapping, inline numbers, keyboard and focused mouse-wheel adjustments.
-- Per-wallpaper display modes compensate dark/light official backgrounds or reduce visual interference for reading.
-- Cache inspection and unused-output cleanup, configurable generation budgets and AC/idle/fullscreen scheduling controls.
-- GitHub stable updates with verified downloads, idle installation and manager restart; manual checks and one-hour deferral.
-- Collapsible advanced groups for exposure, temperature, tint, highlights, shadows, whites, blacks, vibrance, brightness, contrast, saturation, hue and gamma, shared by image and video previews.
-- Minus/plus fine adjustment alongside sliders, direct input, keyboard and focused wheel control; scaling, position, playback speed, mute, and battery/fullscreen automatic pause remain available.
-- Independent settings for each wallpaper, with defaults for unconfigured items; fixed advanced undo/redo controls and Ctrl+Z / Ctrl+Y. One continuous drag counts as one step. Settings offers 1–100 history steps, with 20 by default.
-- The manager uses one visual design with light and dark palettes. Click Settings or Codex Statusbar again to return to your previous view.
-- Expanded preview containing the real official window interface. Changes remain a draft until Apply; one progress bar stays green after completion.
-- Pause, remove and restore, with an independent guard restoring original transparency on unexpected manager exit.
-- Installation, updates and removal preserve media, groups and settings. Library removal only removes references; recycling a Wallpaper Engine source project is separate.
+Open **Codex Statusbar** in the manager sidebar and enable session metrics. Two clickable readings appear beside the chat input.
 
-## Install
+- **Output speed `tok/s`**. See speed samples, averages, peaks and estimated API costs where available.
+- **Input cache hit rate**. Click the percentage for the latest request’s cache statistics and a breakdown of how much of the context window is used and how much remains.
 
-Download the versioned Windows x64 Setup from [Releases](https://github.com/PascalePaF/codex-dream-skin/releases) and check SHA256SUMS.txt. Choose an installation directory, open Codex normally, then choose a wallpaper and press Apply. Verified existing installations retain their location.
+Preview the transparent or opaque appearance in settings. Session records are processed locally. API costs are estimates. The status bar adapts work from codex-statusbar. [Source and credits](third_party/codex-statusbar/README.md)
 
-Windows 10/11 x64 is required. The installer includes the runtime. Releases are not commercially code-signed, so Windows may display an unverified publisher notice; use this repository's distribution and checksums.
+## Install and use
 
-## Limits and data
+1. Download the Windows x64 Setup and check it against `SHA256SUMS.txt` on the same page. The installer includes the runtime, and Windows may show an unverified publisher notice. [Stable release](https://github.com/PascalePaF/codex-dream-skin/releases/latest)
+2. Open the official Codex desktop app as usual, then start codex dream skin. Import an image, a video, or a completed Wallpaper Engine Workshop download.
+3. Click the preview to inspect the result, then select **Apply**. Use **Restore** to return to the original appearance.
 
-This mode adjusts opacity for the **whole official window, including text and buttons**, rather than only the chat background. At 100% the official interface disappears and clicks pass through; Restore in the manager recovers it. Display modes mitigate darkening, washout and visual interference, but cannot retain all wallpaper colors and fully opaque text simultaneously. It binds one visible main window; disable always-on-top before applying. Expanded preview is read-only and requires a visible, non-minimized official window.
+Generating compatible scene wallpapers for the first time requires Wallpaper Engine to be installed and running. Scene clips default to 10 seconds at 30 fps in 4K. You can adjust the duration in settings. How smoothly a clip loops depends on the recording.
 
-Scene imports produce a **static PNG of the composed scene**, retaining its original canvas dimensions. While running, the manager monitors downloaded projects, including existing downloads on its first scan, and processes stable files one at a time into PNGs and **10-second, 30 fps 4K MP4s**. Settings can disable monitoring or videos, change clip duration and pause the queue. Completed work survives restarts; changes to sources or video parameters trigger regeneration. Original video files are preserved byte for byte.
+Wallpaper visibility applies to the entire Codex window, including its text and controls. At 100%, the window is hidden and mouse clicks pass through it. You can still restore it from the manager. Upgrades preserve wallpapers, groups and settings.
 
-Initial generation requires a locally installed official Wallpaper Engine and complete downloaded project assets. When Wallpaper Engine is running, background generation uses a dedicated temporary render window and closes it on completion or cancellation; it does not switch desktop wallpapers or capture the desktop/chat window. Video capture retains aspect ratio and real-time speed without recording system audio. Output is 30 fps, while actual animation smoothness depends on Wallpaper Engine's source playback rate. 4K output cannot create detail absent from the source, and fixed-duration clips are not guaranteed to loop seamlessly. Saved media works without keeping Wallpaper Engine running. Each scene card offers Auto, Still and Motion below playback speed. Select the format and press Apply. A Workshop cover is labeled if it is the only preview available. Wait for Steam to finish downloading each project before importing it.
+## Open source and development
 
-Web wallpapers keep their Workshop cover. While Wallpaper Engine is running, the manager records the Web wallpaper in a dedicated window using the configured video settings. The card can then show the original cover or play the saved MP4. The clip records the window at its capture size and preserves the visual changes seen during recording. Large native Workshop movies play directly from their Steam project directory. Application projects offer their Workshop cover only.
-
-Scene capture requires Windows 10 1903 or newer. PNGs are limited to 64 MiB, 16384 pixels per side and 50 million pixels overall. Unsupported sizes fail explicitly instead of being silently downscaled. Portable theme ZIPs retain their existing 10 MiB background-image limit.
-
-The manager does not modify official installation files, inject CSS or read/upload conversations. Settings and compatibility runtime live under %LOCALAPPDATA%\CodexDreamSkin. Source media stays in place; generated images/videos, queue records, saved scene themes and playback cache live in native-wallpaper-cache beside the program, on D with the default installation location. Automatic generation pauses at its configurable cache budget (10 GiB by default). Explicit unused-cache cleanup protects imported and active files; cleaned projects can remain deferred or be regenerated. Update downloads live under Updates in the installation directory. 4K recording uses GPU and disk resources. Uninstall and ordinary library removal preserve these files. Windows-owned file pickers keep their native appearance.
-
-## Development
-
-[Windows build instructions](docs/build-windows.md) · [Contributing](.github/CONTRIBUTING.en.md) · [Security reporting](SECURITY.md)
-
-The application uses .NET 8 / WPF and Windows composition APIs. Upstream engine and macOS sources remain for provenance and compatibility; this customization releases Windows only. Product versions follow V1.0.0.A1, A2, …; larger iterations use B1, B2, …; a completed version becomes V1.0.1. The upstream 1.8.8 engine version is independent from product VERSION.
+This is an independent open-source project released under the MIT license. [License](LICENSE) · [Attribution and branding](NOTICE.md) · [Windows build instructions](docs/build-windows.md) · [Contributing](.github/CONTRIBUTING.en.md)
