@@ -112,6 +112,10 @@ internal sealed class ManagerTheme
     ("ScrollThumbBrush", "#626873", "#92959A"),
     ("ThumbOutlineBrush", "#141517", "#FFFFFF"),
     ("PreviewCanvasBrush", "#101113", "#101113"),
+    ("ResourceNormalBrush", "#6EE7A0", "#157347"),
+    ("ResourceElevatedBrush", "#7BB3FF", "#1D56B8"),
+    ("ResourceHighBrush", "#F7B267", "#A84B08"),
+    ("ResourceCriticalBrush", "#FF8A93", "#C42432"),
   };
 
   // Main windows, dialogs and controls share immutable brushes in each mode.

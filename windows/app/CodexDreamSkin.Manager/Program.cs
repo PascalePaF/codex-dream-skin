@@ -397,6 +397,7 @@ internal static class SelfTest
       session.Run(ManagerA15PreviewSelfTest.Run);
       session.Run(ManagerA15ResourceSelfTest.Run);
       session.Run(ManagerA16StatusbarSelfTest.Run);
+      session.Run(ManagerV101A1AppearanceSelfTest.Run);
       session.Run(ManagerA17ComposerLocatorSelfTest.Run);
       session.Run(ManagerA17MetricsSelfTest.Run);
       session.Run(ManagerA17ConversationRouteSelfTest.Run);

@@ -32,6 +32,20 @@ internal abstract class NonActivatingStatusbarForm : Form
   }
 }
 
+internal readonly record struct StatusbarDetailColors(Color Text, Color MutedText, Color Accent)
+{
+  internal static StatusbarDetailColors Resolve(StatusbarChip page, StatusbarPalette palette)
+  {
+    if (SystemInformation.HighContrast)
+      return new(palette.Key, palette.Muted, palette.Green);
+    var style = palette.Appearance.For(page);
+    return new(
+      StatusbarMetricStyle.ResolveColor(style.DetailTextColor, palette.Key),
+      StatusbarMetricStyle.ResolveColor(style.DetailTextColor, palette.Muted),
+      StatusbarMetricStyle.ResolveColor(style.DetailAccentColor, palette.Green));
+  }
+}
+
 internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
 {
   private const int RowHeight = 25;
@@ -40,6 +54,7 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
   private StatusbarDashboard? _data;
   private StatusbarType? _type;
   private StatusbarPalette _colors = StatusbarPalette.Dark;
+  private StatusbarDetailColors _detailColors = new(StatusbarPalette.Dark.Key, StatusbarPalette.Dark.Muted, StatusbarPalette.Dark.Green);
   private StatusbarChip _page;
   private readonly record struct Cell(string Text, Font Font, Color Ink, int Left, int Right, bool AlignRight = false);
   private readonly List<Cell[]> _lines = [];
@@ -64,14 +79,15 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
   internal bool Display(IWin32Window owner, StatusbarWindowTarget target, Rectangle entry, Rectangle area,
     StatusbarChip page, StatusbarDashboard data, StatusbarType type, StatusbarPalette colors)
   {
+    var detailColors = StatusbarDetailColors.Resolve(page, colors);
     bool reset = _data == null || _page != page || _data.SourceLabel != data.SourceLabel;
-    bool changed = reset || _colors != colors || _type != type ||
+    bool changed = reset || _colors != colors || _detailColors != detailColors || _type != type ||
       !ReferenceEquals(_data, data) && (_data!.ContextValue != data.ContextValue || _data.SpeedValue != data.SpeedValue ||
       _data.ContextPercent != data.ContextPercent || _data.CachedInputPercent != data.CachedInputPercent ||
       _data.AverageSpeedValue != data.AverageSpeedValue ||
       !(page == StatusbarChip.Context ? _data.ContextRows.SequenceEqual(data.ContextRows) :
           _data.SessionRows.SequenceEqual(data.SessionRows) && _data.SpeedHistory.SequenceEqual(data.SpeedHistory)));
-    _data = data; _page = page; _colors = colors; _type = type;
+    _data = data; _page = page; _colors = colors; _detailColors = detailColors; _type = type;
     if (reset) { _first = 0; _wheel = 0; _activePoint = -1; }
     int width = PanelWidth(area, type);
     if (changed || _layoutWidth != width)
@@ -118,6 +134,17 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
     return true;
   }
 
+  internal void UpdatePalette(StatusbarPalette colors)
+  {
+    var detailColors = StatusbarDetailColors.Resolve(_page, colors);
+    if (_colors == colors && _detailColors == detailColors) return;
+    _colors = colors;
+    _detailColors = detailColors;
+    if (_data != null && _type != null)
+      LoadLines(_type, Math.Max(_layoutWidth, _type.Px(188)));
+    if (Visible) Invalidate();
+  }
+
   private static int PanelWidth(Rectangle area, StatusbarType type) =>
     Math.Clamp(area.Width - 2 * type.Px(5), 0, type.Px(350));
 
@@ -147,39 +174,39 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
       if (row.Section is { Length: > 0 } group && group != section && !total)
       {
         if (columns && row.RequestCountText != null)
-          _lines.Add([new(group, t.Strong, _colors.Green, left, countLeft - gap),
-            new("请求数", t.Small, _colors.Muted, countLeft, countRight, true),
-            new("小计", t.Small, _colors.Muted, moneyLeft, right, true)]);
-        else _lines.Add([new(group, t.Strong, _colors.Green, left, right)]);
+          _lines.Add([new(group, t.Strong, _detailColors.Accent, left, countLeft - gap),
+            new("请求数", t.Small, _detailColors.MutedText, countLeft, countRight, true),
+            new("小计", t.Small, _detailColors.MutedText, moneyLeft, right, true)]);
+        else _lines.Add([new(group, t.Strong, _detailColors.Accent, left, right)]);
       }
       section = row.Section;
       if (row.RequestCountText is { } requests)
       {
         if (columns)
-          _lines.Add([new(row.Label, t.Normal, _colors.Key, left, countLeft - gap),
-            new(requests, t.Small, _colors.Muted, countLeft, countRight, true),
-            new(row.Value, t.Strong, _colors.Key, moneyLeft, right, true)]);
+          _lines.Add([new(row.Label, t.Normal, _detailColors.Text, left, countLeft - gap),
+            new(requests, t.Small, _detailColors.MutedText, countLeft, countRight, true),
+            new(row.Value, t.Strong, _detailColors.Text, moneyLeft, right, true)]);
         else
         {
-          AddPair(new(row.Label, t.Normal, _colors.Key, left, right),
-            new(requests, t.Small, _colors.Muted, left, right, true), t);
-          AddWrapped(new(row.Value, t.Strong, _colors.Key, left, right, true));
+          AddPair(new(row.Label, t.Normal, _detailColors.Text, left, right),
+            new(requests, t.Small, _detailColors.MutedText, left, right, true), t);
+          AddWrapped(new(row.Value, t.Strong, _detailColors.Text, left, right, true));
         }
       }
       else if (total || section == "费用估算")
       {
-        AddPair(new(row.Label, total ? t.Strong : t.Normal, total ? _colors.Key : _colors.Muted, left, right),
-          new(row.Value, total ? t.Strong : t.Normal, total ? _colors.Green : _colors.Key, left, right, true), t);
+        AddPair(new(row.Label, total ? t.Strong : t.Normal, total ? _detailColors.Text : _detailColors.MutedText, left, right),
+          new(row.Value, total ? t.Strong : t.Normal, total ? _detailColors.Accent : _detailColors.Text, left, right, true), t);
       }
       else
       {
         bool percent = row.Percent is { } pct && double.IsFinite(pct) && !row.Value.Contains('%');
         int valueRight = percent ? right - t.Px(45) - t.Px(7) : right;
         int valueWidth = Math.Min(StatusbarDraw.TextWidth(row.Value, t.Normal) + t.Px(3), (valueRight - left) * 60 / 100);
-        var label = new Cell(row.Label, t.Normal, _colors.Muted, left, valueRight - valueWidth - t.Px(6));
-        var value = new Cell(row.Value, t.Normal, _colors.Key, valueRight - valueWidth, valueRight, true);
+        var label = new Cell(row.Label, t.Normal, _detailColors.MutedText, left, valueRight - valueWidth - t.Px(6));
+        var value = new Cell(row.Value, t.Normal, _detailColors.Text, valueRight - valueWidth, valueRight, true);
         _lines.Add(percent ? [label, value, new(StatusbarDashboard.FormatPercent(row.Percent),
-          t.Strong, _colors.Key, right - t.Px(45), right, true)] : [label, value]);
+          t.Strong, _detailColors.Text, right - t.Px(45), right, true)] : [label, value]);
       }
     }
   }
@@ -243,7 +270,7 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
     using var panel = StatusbarDraw.Capsule(ClientRectangle, t.Px(12));
     g.DrawPath(edge, panel);
     DrawText(g, ContextPage ? "上下文窗口" : "会话统计", t.Strong,
-      Rectangle.FromLTRB(t.Px(15), t.Px(7), _closeBounds.Left - t.Px(7), t.Px(35)), _colors.Key);
+      Rectangle.FromLTRB(t.Px(15), t.Px(7), _closeBounds.Left - t.Px(7), t.Px(35)), _detailColors.Text);
     using (var mark = new Pen(_colors.Muted, Math.Max(1.3f, t.Scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
     {
       var center = new Point(_closeBounds.X + _closeBounds.Width / 2, _closeBounds.Y + _closeBounds.Height / 2);
@@ -256,24 +283,24 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
     if (_compact)
     {
       DrawText(g, ContextPage ? (data.ContextValue + "   " + _capacity) : data.SpeedValue,
-        t.Strong, Rectangle.FromLTRB(margin, t.Px(37), right, t.Px(55)), _colors.Green);
+        t.Strong, Rectangle.FromLTRB(margin, t.Px(37), right, t.Px(55)), _detailColors.Accent);
     }
     else
     {
       DrawText(g, ContextPage ? "上下文窗口已用" : "最近输出速度", t.Normal,
-        new Rectangle(margin, t.Px(44), t.Px(92), t.Px(18)), _colors.Muted);
+        new Rectangle(margin, t.Px(44), t.Px(92), t.Px(18)), _detailColors.MutedText);
       DrawText(g, data.SourceLabel, t.Small,
-        Rectangle.FromLTRB(margin + t.Px(95), t.Px(44), right, t.Px(62)), _colors.Muted, true);
+        Rectangle.FromLTRB(margin + t.Px(95), t.Px(44), right, t.Px(62)), _detailColors.MutedText, true);
       var hero = ContextPage ? data.ContextValue : data.SpeedValue;
       int badgeWidth = Math.Min(right - margin, StatusbarDraw.TextWidth(hero, t.Heading) + t.Px(4));
-      DrawText(g, hero, t.Heading, new Rectangle(margin, t.Px(62), badgeWidth, t.Px(29)), _colors.Green);
+      DrawText(g, hero, t.Heading, new Rectangle(margin, t.Px(62), badgeWidth, t.Px(29)), _detailColors.Accent);
       if (ContextPage)
       {
         if (!string.IsNullOrWhiteSpace(_capacity))
           DrawText(g, _capacity, t.Normal, Rectangle.FromLTRB(margin + badgeWidth + t.Px(6), t.Px(63),
-            right, t.Px(89)), _colors.Key, true);
+            right, t.Px(89)), _detailColors.Text, true);
         if (data.ContextPercent is { } used)
-          StatusbarDraw.Band(g, new(margin, t.Px(95), right - margin, t.Px(6)), used, _colors.Border, _colors.Green);
+          StatusbarDraw.Band(g, new(margin, t.Px(95), right - margin, t.Px(6)), used, _colors.Border, _detailColors.Accent);
         if (HasCachedShare)
         {
           double cached = data.CachedInputPercent!.Value;
@@ -282,9 +309,9 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
           int labelWidth = Math.Max(0, split - margin - t.Px(6));
           const string caption = "最近可测请求 · 复用 / 新增输入";
           DrawText(g, StatusbarDraw.TextWidth(caption, t.Small) <= labelWidth ? caption : "复用 / 新增输入", t.Small,
-            new(margin, t.Px(113), labelWidth, t.Px(17)), _colors.Muted);
-          DrawText(g, shares, t.Strong, Rectangle.FromLTRB(split, t.Px(113), right, t.Px(130)), _colors.Key, true);
-          StatusbarDraw.Band(g, new(margin, t.Px(135), right - margin, t.Px(5)), cached, _colors.Fresh, _colors.Green);
+            new(margin, t.Px(113), labelWidth, t.Px(17)), _detailColors.MutedText);
+          DrawText(g, shares, t.Strong, Rectangle.FromLTRB(split, t.Px(113), right, t.Px(130)), _detailColors.Text, true);
+          StatusbarDraw.Band(g, new(margin, t.Px(135), right - margin, t.Px(5)), cached, _colors.Fresh, _detailColors.Accent);
         }
       }
       else if (!_plot.IsEmpty) DrawTrend(g, t);
@@ -293,14 +320,14 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
     int y = t.Px(HeadHeight), h = t.Px(RowHeight);
     g.DrawLine(edge, margin, y - t.Px(3), right, y - t.Px(3));
     if (_lines.Count == 0)
-      DrawText(g, "等待会话数据", t.Normal, new(margin, y, right - margin, h), _colors.Muted);
+      DrawText(g, "等待会话数据", t.Normal, new(margin, y, right - margin, h), _detailColors.MutedText);
     for (int i = _first; i < Math.Min(_lines.Count, _first + _visibleRows); i++, y += h)
       foreach (var cell in _lines[i])
         DrawText(g, cell.Text, cell.Font, Rectangle.FromLTRB(cell.Left, y, cell.Right, y + h), cell.Ink, cell.AlignRight);
     if (!_nextPage.IsEmpty)
     {
       DrawText(g, $"{_first + 1}–{Math.Min(_lines.Count, _first + _visibleRows)} / {_lines.Count}", t.Small,
-        new(margin, _nextPage.Y, _previousPage.Left - margin, _nextPage.Height), _colors.Muted);
+        new(margin, _nextPage.Y, _previousPage.Left - margin, _nextPage.Height), _detailColors.MutedText);
       DrawPageArrow(g, _previousPage, false, _first > 0, t);
       DrawPageArrow(g, _nextPage, true, _first + _visibleRows < _lines.Count, t);
     }
@@ -333,11 +360,11 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
     using var fill = new SolidBrush(_colors.ChartFill);
     g.FillPath(fill, card);
     DrawText(g, "近 " + _speeds.Length + " 次", t.Small,
-      new(_plot.Left, chart.Top + t.Px(5), t.Px(75), t.Px(19)), _colors.Muted);
+      new(_plot.Left, chart.Top + t.Px(5), t.Px(75), t.Px(19)), _detailColors.MutedText);
     string reading = _activePoint >= 0 ? $"第 {_activePoint + 1} 次 · {_speeds[_activePoint].ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)} tok/s" :
       _data?.AverageSpeedValue is { } average ? "均速 " + average : "";
     DrawText(g, reading, t.Small, Rectangle.FromLTRB(_plot.Left + t.Px(76), chart.Top + t.Px(5),
-      _plot.Right, chart.Top + t.Px(24)), _activePoint >= 0 ? _colors.Green : _colors.Muted, true);
+      _plot.Right, chart.Top + t.Px(24)), _activePoint >= 0 ? _detailColors.Accent : _detailColors.MutedText, true);
     double min = _speeds.Min(), max = _speeds.Max();
     float dx = _plot.Width - 1, dy = _plot.Height - 1;
     var points = _speeds.Select((speed, i) => new PointF(
@@ -350,10 +377,10 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
       path.AddLine(points[^1], new PointF(points[^1].X, _plot.Bottom));
       path.AddLine(new PointF(points[^1].X, _plot.Bottom), new PointF(points[0].X, _plot.Bottom));
       path.CloseFigure();
-      using var shade = new LinearGradientBrush(_plot, Color.FromArgb(60, _colors.Green),
-        Color.FromArgb(2, _colors.Green), LinearGradientMode.Vertical);
+      using var shade = new LinearGradientBrush(_plot, Color.FromArgb(60, _detailColors.Accent),
+        Color.FromArgb(2, _detailColors.Accent), LinearGradientMode.Vertical);
       if (!SystemInformation.HighContrast) g.FillPath(shade, path);
-      using var line = new Pen(_colors.Green, Math.Max(1.7f, 1.6f * t.Scale)) { LineJoin = LineJoin.Round };
+      using var line = new Pen(_detailColors.Accent, Math.Max(1.7f, 1.6f * t.Scale)) { LineJoin = LineJoin.Round };
       g.DrawLines(line, points);
     }
     int focus = _activePoint >= 0 ? _activePoint : points.Length - 1;
@@ -362,7 +389,7 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
       using var guide = new Pen(_colors.Muted, Math.Max(1, t.Scale)) { DashStyle = DashStyle.Dot };
       g.DrawLine(guide, points[focus].X, _plot.Top, points[focus].X, _plot.Bottom);
     }
-    using var mark = new SolidBrush(_colors.Green);
+    using var mark = new SolidBrush(_detailColors.Accent);
     float radius = t.Px(_activePoint >= 0 ? 3 : 2);
     g.FillEllipse(mark, points[focus].X - radius, points[focus].Y - radius, 2 * radius, 2 * radius);
   }

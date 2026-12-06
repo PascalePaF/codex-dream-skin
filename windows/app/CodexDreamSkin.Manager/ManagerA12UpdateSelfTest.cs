@@ -41,7 +41,8 @@ internal static class ManagerA12UpdateSelfTest
   }
   private static void Versions()
   {
-    var values = new[] { "V1.0.0", "V1.0.0.A1", "V1.0.0.A9", "V1.0.0.A10", "V1.0.0.A12", "V1.0.0.A100", "V1.0.0.B1", "V1.0.0.B10", "V1.0.1", "V2.0.0" };
+    var values = new[] { "V1.0.0", "V1.0.0.A1", "V1.0.0.A9", "V1.0.0.A10", "V1.0.0.A12", "V1.0.0.A100", "V1.0.0.B1", "V1.0.0.B10",
+      "V1.0.1", "V1.0.1.A1", "V1.0.1.A2", "V1.0.1.B1", "V1.0.2", "V2.0.0" };
     for (var i = 1; i < values.Length; i++) Require(GitHubUpdateVersion.Parse(values[i]).CompareTo(GitHubUpdateVersion.Parse(values[i - 1])) > 0, "Product ordering failed.");
     foreach (var value in new[] { "1.8.8", "v1.0.0.A12", "V1.0.0.A0", "V1.0.0.A01", "V1.0.0.A2147483648", "V01.0.0", "V1.0.0.A12/evil", "V1.0.0.A12+build", "V1.0.0.A12\n" })
       Require(!GitHubUpdateVersion.TryParse(value, out _), "Unsafe or non-product version accepted.");
@@ -53,6 +54,9 @@ internal static class ManagerA12UpdateSelfTest
     using var client = new GitHubUpdateClient(fixture);
     Require((await client.CheckAsync("V1.0.0.A12", default))?.Version == "V1.0.0.A13", "Draft/prerelease or lexical version won.");
     Require(await client.CheckAsync("V2.0.0", default) is null, "Older release offered as upgrade.");
+    fixture.Releases = new[] { fixture.Release("V1.0.1.A1"), fixture.Release("V1.0.1"), fixture.Release("V1.0.0.B10") };
+    Require((await client.CheckAsync("V1.0.1", default))?.Version == "V1.0.1.A1", "First update after a complete release was missed.");
+    Require(await client.CheckAsync("V1.0.1.A1", default) is null, "The current version offered itself as an upgrade.");
     foreach (var field in new[] { "missing-digest", "wrong-url", "oversize", "duplicate", "wrong-name" })
     {
       var release = fixture.Release("V1.0.0.A13");

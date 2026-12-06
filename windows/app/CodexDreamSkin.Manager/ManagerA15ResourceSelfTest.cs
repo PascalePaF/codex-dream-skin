@@ -91,7 +91,8 @@ internal static class ManagerA15ResourceSelfTest
               new Media.Typeface(value.FontFamily, value.FontStyle, value.FontWeight, value.FontStretch),
               value.FontSize, value.Foreground, Media.VisualTreeHelper.GetDpi(status).PixelsPerDip);
             Require(formatted.Width <= value.ActualWidth + 1 &&
-              Equals(value.Foreground, status.FindResource("TextBrush")), "A resource reading was clipped or lost its theme foreground.");
+              value.Foreground is Media.SolidColorBrush ink && ((Controls.Border)status.Content).Background is Media.SolidColorBrush surface &&
+              Contrast(ink.Color, surface.Color) >= 4.5, "A resource reading was clipped or its foreground lost text contrast.");
           }
         }
       }
@@ -102,6 +103,13 @@ internal static class ManagerA15ResourceSelfTest
       report.Add("PASS: visible/hidden/minimized/restored/offscreen manager lifetime, rapid toggles and final sample disposal.");
     }
     finally { File.WriteAllLines(Path.Combine(Path.GetTempPath(), "codex-a15-resources-self-test.log"), report); }
+  }
+
+  private static double Contrast(Media.Color ink, Media.Color surface)
+  {
+    static double Luminance(Media.Color color) => .2126 * color.ScR + .7152 * color.ScG + .0722 * color.ScB;
+    double a = Luminance(ink), b = Luminance(surface);
+    return (Math.Max(a, b) + .05) / (Math.Min(a, b) + .05);
   }
 
   private static void VerifyVisibility()
