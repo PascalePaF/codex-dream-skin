@@ -6,83 +6,83 @@
 
 [English](README.en.md) · [下载安装包](https://github.com/PascalePaF/codex-dream-skin/releases) · [版本记录](CUSTOM_CHANGELOG.md) · [问题反馈](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.0.A24**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
+这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.1**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
 
 ## 效果图
 
-[![秋日湖畔壁纸效果](docs/reference-images/PixPin_2026-12-05_21-37-14.png)](docs/reference-images/PixPin_2026-12-05_21-37-14.png?raw=1)
+[![Fall](docs/reference-images/PixPin_2026-12-05_21-37-14.png)](docs/reference-images/PixPin_2026-12-05_21-37-14.png?raw=1)
 
-[秋日湖畔 · 查看原图](docs/reference-images/PixPin_2026-12-05_21-37-14.png?raw=1)
+[Fall](docs/reference-images/PixPin_2026-12-05_21-37-14.png?raw=1)
 
 <table>
   <tr>
     <td align="center" width="50%">
-      <a href="docs/reference-images/PixPin_2026-12-05_22-17-22.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-17-22.png" alt="晴空山谷壁纸效果" width="400"></a><br>
-      <a href="docs/reference-images/PixPin_2026-12-05_22-17-22.png?raw=1">晴空山谷 · 查看原图</a>
+      <a href="docs/reference-images/PixPin_2026-12-05_22-17-22.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-17-22.png" alt="阳光浸润" width="400"></a><br>
+      <a href="docs/reference-images/PixPin_2026-12-05_22-17-22.png?raw=1">阳光浸润</a>
     </td>
     <td align="center" width="50%">
-      <a href="docs/reference-images/PixPin_2026-12-05_22-18-04.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-18-04.png" alt="蓝发与羽翼壁纸效果" width="400"></a><br>
-      <a href="docs/reference-images/PixPin_2026-12-05_22-18-04.png?raw=1">蓝发与羽翼 · 查看原图</a>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <a href="docs/reference-images/PixPin_2026-12-05_22-18-30.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-18-30.png" alt="绿荫与花束壁纸效果" width="400"></a><br>
-      <a href="docs/reference-images/PixPin_2026-12-05_22-18-30.png?raw=1">绿荫与花束 · 查看原图</a>
-    </td>
-    <td align="center" width="50%">
-      <a href="docs/reference-images/PixPin_2026-12-05_22-18-54.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-18-54.png" alt="雨中人物壁纸效果" width="400"></a><br>
-      <a href="docs/reference-images/PixPin_2026-12-05_22-18-54.png?raw=1">雨中人物 · 查看原图</a>
+      <a href="docs/reference-images/PixPin_2026-12-05_22-18-04.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-18-04.png" alt="blue angel @cuttlari" width="400"></a><br>
+      <a href="docs/reference-images/PixPin_2026-12-05_22-18-04.png?raw=1">blue angel @cuttlari</a>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <a href="docs/reference-images/PixPin_2026-12-05_22-19-19.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-19-19.png" alt="雪中街道壁纸效果" width="400"></a><br>
-      <a href="docs/reference-images/PixPin_2026-12-05_22-19-19.png?raw=1">雪中街道 · 查看原图</a>
+      <a href="docs/reference-images/PixPin_2026-12-05_22-18-30.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-18-30.png" alt="[战双帕弥什] 赛琳娜·希声 夏光 可自定义[4K]" width="400"></a><br>
+      <a href="docs/reference-images/PixPin_2026-12-05_22-18-30.png?raw=1">[战双帕弥什] 赛琳娜·希声 夏光 可自定义[4K]</a>
     </td>
     <td align="center" width="50%">
-      <a href="docs/reference-images/PixPin_2026-12-05_22-20-00.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-20-00.png" alt="蓝色素描壁纸效果" width="400"></a><br>
-      <a href="docs/reference-images/PixPin_2026-12-05_22-20-00.png?raw=1">蓝色素描 · 查看原图</a>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <a href="docs/reference-images/PixPin_2026-12-05_22-20-45.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-20-45.png" alt="花影与和服壁纸效果" width="400"></a><br>
-      <a href="docs/reference-images/PixPin_2026-12-05_22-20-45.png?raw=1">花影与和服 · 查看原图</a>
-    </td>
-    <td align="center" width="50%">
-      <a href="docs/reference-images/PixPin_2026-12-05_22-21-22.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-21-22.png" alt="蓝色星环壁纸效果" width="400"></a><br>
-      <a href="docs/reference-images/PixPin_2026-12-05_22-21-22.png?raw=1">蓝色星环 · 查看原图</a>
+      <a href="docs/reference-images/PixPin_2026-12-05_22-18-54.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-18-54.png" alt="灰原哀" width="400"></a><br>
+      <a href="docs/reference-images/PixPin_2026-12-05_22-18-54.png?raw=1">灰原哀</a>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <a href="docs/reference-images/PixPin_2026-12-05_22-22-28.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-22-28.png" alt="暗色人物特写壁纸效果" width="400"></a><br>
-      <a href="docs/reference-images/PixPin_2026-12-05_22-22-28.png?raw=1">暗色人物特写 · 查看原图</a>
+      <a href="docs/reference-images/PixPin_2026-12-05_22-19-19.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-19-19.png" alt="雪_Light-千命门" width="400"></a><br>
+      <a href="docs/reference-images/PixPin_2026-12-05_22-19-19.png?raw=1">雪_Light-千命门</a>
     </td>
     <td align="center" width="50%">
-      <a href="docs/reference-images/PixPin_2026-12-05_22-22-49.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-22-49.png" alt="黑白红漫画壁纸效果" width="400"></a><br>
-      <a href="docs/reference-images/PixPin_2026-12-05_22-22-49.png?raw=1">黑白红漫画 · 查看原图</a>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <a href="docs/reference-images/PixPin_2026-12-05_22-23-54.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-23-54.png" alt="猫咪与黑白线稿壁纸效果" width="400"></a><br>
-      <a href="docs/reference-images/PixPin_2026-12-05_22-23-54.png?raw=1">猫咪与黑白线稿 · 查看原图</a>
-    </td>
-    <td align="center" width="50%">
-      <a href="docs/reference-images/PixPin_2026-12-05_22-24-31.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-24-31.png" alt="枝头白花壁纸效果" width="400"></a><br>
-      <a href="docs/reference-images/PixPin_2026-12-05_22-24-31.png?raw=1">枝头白花 · 查看原图</a>
+      <a href="docs/reference-images/PixPin_2026-12-05_22-20-00.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-20-00.png" alt="Fiona：log-千命门" width="400"></a><br>
+      <a href="docs/reference-images/PixPin_2026-12-05_22-20-00.png?raw=1">Fiona：log-千命门</a>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <a href="docs/reference-images/PixPin_2026-12-05_22-25-18.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-25-18.png" alt="樱花下的人物特写壁纸效果" width="400"></a><br>
-      <a href="docs/reference-images/PixPin_2026-12-05_22-25-18.png?raw=1">樱花下的人物特写 · 查看原图</a>
+      <a href="docs/reference-images/PixPin_2026-12-05_22-20-45.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-20-45.png" alt="冬桦映花阑" width="400"></a><br>
+      <a href="docs/reference-images/PixPin_2026-12-05_22-20-45.png?raw=1">冬桦映花阑</a>
     </td>
     <td align="center" width="50%">
-      <a href="docs/reference-images/PixPin_2026-12-05_22-25-50.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-25-50.png" alt="樱花树下的人物壁纸效果" width="400"></a><br>
-      <a href="docs/reference-images/PixPin_2026-12-05_22-25-50.png?raw=1">樱花树下的人物 · 查看原图</a>
+      <a href="docs/reference-images/PixPin_2026-12-05_22-21-22.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-21-22.png" alt="黑洞（蓝）" width="400"></a><br>
+      <a href="docs/reference-images/PixPin_2026-12-05_22-21-22.png?raw=1">黑洞（蓝）</a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/reference-images/PixPin_2026-12-05_22-22-28.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-22-28.png" alt="嘘~小兰" width="400"></a><br>
+      <a href="docs/reference-images/PixPin_2026-12-05_22-22-28.png?raw=1">嘘~小兰</a>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/reference-images/PixPin_2026-12-05_22-22-49.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-22-49.png" alt="Vagabond by Morpheus" width="400"></a><br>
+      <a href="docs/reference-images/PixPin_2026-12-05_22-22-49.png?raw=1">Vagabond by Morpheus</a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/reference-images/PixPin_2026-12-05_22-23-54.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-23-54.png" alt="满穗线稿" width="400"></a><br>
+      <a href="docs/reference-images/PixPin_2026-12-05_22-23-54.png?raw=1">满穗线稿</a>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/reference-images/PixPin_2026-12-05_22-24-31.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-24-31.png" alt="樱花" width="400"></a><br>
+      <a href="docs/reference-images/PixPin_2026-12-05_22-24-31.png?raw=1">樱花</a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/reference-images/PixPin_2026-12-05_22-25-18.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-25-18.png" alt="蕾塞reze-樱花-vale茶花" width="400"></a><br>
+      <a href="docs/reference-images/PixPin_2026-12-05_22-25-18.png?raw=1">蕾塞reze-樱花-vale茶花</a>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/reference-images/PixPin_2026-12-05_22-25-50.png?raw=1"><img src="docs/reference-images/PixPin_2026-12-05_22-25-50.png" alt="蕾塞reze-花间影-vale茶花" width="400"></a><br>
+      <a href="docs/reference-images/PixPin_2026-12-05_22-25-50.png?raw=1">蕾塞reze-花间影-vale茶花</a>
     </td>
   </tr>
 </table>
