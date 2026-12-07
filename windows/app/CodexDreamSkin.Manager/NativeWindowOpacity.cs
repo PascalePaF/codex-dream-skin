@@ -71,12 +71,20 @@ internal sealed record NativeWallpaperTarget(int ProcessId, long StartedUtcTicks
   {
     if (!IsAlive() || (requireVisible && !HasVisibleWindow()))
       throw new InvalidOperationException("ChatGPT 窗口已关闭、最小化或隐藏，壁纸没有应用。");
+    return TryGetClientBounds(out var bounds) ? bounds :
+      throw new InvalidOperationException("无法读取客户端窗口的显示范围。");
+  }
+
+  internal bool TryGetClientBounds(out Rectangle bounds)
+  {
+    bounds = Rectangle.Empty;
     var origin = Point.Empty;
     if (!NativeWallpaperWindows.GetClientRect(Handle, out var client) ||
         !NativeWallpaperWindows.ClientToScreen(Handle, ref origin) ||
         client.Right < 100 || client.Bottom < 100 || client.Right > 32768 || client.Bottom > 32768)
-      throw new InvalidOperationException("无法读取客户端窗口的显示范围。");
-    return new Rectangle(origin.X, origin.Y, client.Right, client.Bottom);
+      return false;
+    bounds = new Rectangle(origin.X, origin.Y, client.Right, client.Bottom);
+    return true;
   }
 
   internal static bool IsOfficialPath(string path)

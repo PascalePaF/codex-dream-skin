@@ -238,7 +238,7 @@ internal static class ManagerA7PresentationSelfTest
     return source;
   }
 
-  private static Color RenderPixel(Wpf.FrameworkElement element, int width, int height, int x, int y)
+  internal static Color RenderPixel(Wpf.FrameworkElement element, int width, int height, int x, int y)
   {
     element.Measure(new Wpf.Size(width, height));
     element.Arrange(new Wpf.Rect(0, 0, width, height));

@@ -23,6 +23,8 @@ internal static class ManagerA7UiSelfTest
     try
     {
       using var fixture = new Fixture(runtime, directory);
+      RestorePreview(fixture);
+      report.Add("PASS selected artwork stays paintable during restore, releases the decoder, and clears on lock or deselection");
       Sliders(fixture, report);
       AdvancedDraft(fixture, report);
       ProgressAnimation(fixture, report);
@@ -45,6 +47,47 @@ internal static class ManagerA7UiSelfTest
         (File.GetAttributes(directory) & FileAttributes.ReparsePoint) == 0, "Unexpected fixture cleanup path.");
       Directory.Delete(directory, recursive: true);
     }
+  }
+
+  private static void RestorePreview(Fixture fixture)
+  {
+    var window = fixture.Window;
+    var surface = (WallpaperPreviewSurface)window.SmallPreviewHost.Content;
+    var selected = fixture.Model.SelectedWallpaper!;
+    var realSize = surface.SourcePixelSize;
+    int Pixel() => ManagerA7PresentationSelfTest.RenderPixel(surface, 120, 68, 60, 34).ToArgb();
+    var expected = Pixel();
+    Require(expected != Drawing.Color.Black.ToArgb(), "The fixture must begin with visible artwork.");
+    for (var index = 0; index < 3; index++)
+    {
+      window.SetPreviewVisible(false);
+      Require(!surface.IsReady && !surface.HasVideo && surface.SourcePath is null && surface.SourcePixelSize == realSize &&
+        surface.DecodedImageSize.Width <= WallpaperThumbnailCache.PixelLimit && Pixel() == expected,
+        "Hiding the manager cleared the selected artwork or retained its full media.");
+      window.SetPreviewVisible(true);
+      Require(Pixel() == expected, "The first paint on restore was blank before the medium reopened.");
+    }
+    Pump(window.PreviewReady);
+    Require(surface.IsReady && Pixel() == expected, "Restoring the full preview replaced the wrong artwork.");
+    window.SetPreviewVisible(false);
+    fixture.Model.DisplaySession.Update(locked: true);
+    window.SetPreviewVisible(false);
+    Require(surface.SourcePixelSize.IsEmpty, "Locking an already hidden manager retained its wallpaper snapshot.");
+    fixture.Model.DisplaySession.Update(locked: false);
+    window.SetPreviewVisible(true);
+    Pump(window.PreviewReady);
+    window.SetPreviewVisible(false);
+    fixture.Model.SelectedWallpaper = new WallpaperCard(selected.Item with { Path = Path.ChangeExtension(selected.Item.Path, ".other.png") });
+    Require(surface.SourcePixelSize.IsEmpty, "Selecting another wallpaper left the previous restore preview visible.");
+    fixture.Model.SelectedWallpaper = selected;
+    window.SetPreviewVisible(true);
+    Pump(window.PreviewReady);
+    window.SetPreviewVisible(false);
+    fixture.Model.IsSettingsPage = true;
+    Require(surface.SourcePixelSize.IsEmpty, "Opening settings retained the previous restore preview.");
+    fixture.Model.IsSettingsPage = false;
+    window.SetPreviewVisible(true);
+    Pump(window.PreviewReady);
   }
 
   private static void Sliders(Fixture fixture, List<string> report)

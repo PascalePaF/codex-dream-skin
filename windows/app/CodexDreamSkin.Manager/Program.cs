@@ -32,6 +32,8 @@ internal static class Program
     Application.EnableVisualStyles();
     Application.SetCompatibleTextRenderingDefault(false);
 
+    if (args.Length == 2 && args[0] == "--wallpaper-restore-self-test")
+      return ManagerWallpaperRestoreSelfTest.Run(args[1]);
     if (args.Contains("--self-test", StringComparer.OrdinalIgnoreCase)) return SelfTest.Run();
     var nativeSmoke = args.Length is 2 or 3 &&
       args[0] is "--native-wallpaper-smoke" or "--native-wallpaper-guard-smoke";

@@ -6,7 +6,7 @@
 
 [English](README.en.md) · [下载安装包](https://github.com/PascalePaF/codex-dream-skin/releases) · [版本记录](CUSTOM_CHANGELOG.md) · [问题反馈](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.1.A1**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
+这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.1.A2**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
 
 ## 效果图
 
@@ -122,6 +122,7 @@
 - 管理器采用统一的浅色和深色外观。点击「设置」或「Codex 状态栏」后，再点一次即可回到之前的界面。
 - 大预览按比例显示官方窗口全貌，随面板宽度缩放。点击「应用」提交参数，进度完成后保持绿色成功状态。左侧状态栏显示管理器的 CPU、GPU 和内存占用。
 - 暂停、移除、恢复原样；管理器异常退出后由独立守护恢复窗口原有透明状态。
+- Codex 最小化时保留已应用的壁纸和透明度，视频暂停播放。恢复窗口时自动显示原来的壁纸。
 - 安装、升级和卸载保留媒体、分组与设置；普通库移除只删除引用，删除 Wallpaper Engine 源项目是单独的回收站操作。
 
 ## 安装与使用
