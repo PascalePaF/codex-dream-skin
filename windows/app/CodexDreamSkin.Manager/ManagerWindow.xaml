@@ -304,7 +304,7 @@
         </Grid>
       </Grid>
       <ListBox x:Name="WallpaperItems" Grid.Row="1" ItemsSource="{Binding Wallpapers}" SelectedItem="{Binding SelectedWallpaper, Mode=TwoWay}"
-               ScrollViewer.CanContentScroll="False" VirtualizingPanel.IsVirtualizing="False" ContextMenuOpening="OnWallpaperContextMenuOpening" PreviewMouseLeftButtonDown="OnWallpaperBatchPointer">
+               ScrollViewer.CanContentScroll="False" VirtualizingPanel.IsVirtualizing="False" ContextMenuOpening="OnWallpaperContextMenuOpening" PreviewMouseLeftButtonDown="OnWallpaperBatchPointer" PreviewKeyDown="OnWallpaperKeyDown">
         <ListBox.ContextMenu><ContextMenu><MenuItem Header="选择并预览" /></ContextMenu></ListBox.ContextMenu>
         <ListBox.ItemsPanel><ItemsPanelTemplate>
           <local:ResponsiveWallpaperPanel DesiredItemWidth="{Binding DataContext.CardWidth, RelativeSource={RelativeSource AncestorType=ListBox}}" Gap="12" />
@@ -317,14 +317,48 @@
           <Grid>
             <StackPanel>
               <local:WallpaperAspectFrame><Border Background="{DynamicResource PreviewCanvasBrush}"><Image Source="{Binding Thumbnail}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" /></Border></local:WallpaperAspectFrame>
-              <DockPanel Margin="12,10,12,0">
-                <Path DockPanel.Dock="Right" Data="M1,5 L4,8 L10,1" Width="11" Height="9" Margin="8,0,0,0"
-                      Stroke="{DynamicResource BrandTextBrush}" StrokeThickness="1.7" StrokeStartLineCap="Round"
-                      StrokeEndLineCap="Round" StrokeLineJoin="Round" VerticalAlignment="Center"
-                      Visibility="{Binding IsSelected, Converter={StaticResource BoolVisibility}}" />
-                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}" />
-              </DockPanel>
-              <TextBlock Text="{Binding Item, Converter={StaticResource CardCaption}}" ToolTip="{Binding Detail}" Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="12,4,12,11" TextTrimming="CharacterEllipsis" />
+              <Button x:Name="CopyCardNameButton" Focusable="False" Click="OnCopyCardName" Cursor="Hand"
+                      Padding="12,9,10,10" HorizontalContentAlignment="Stretch" Background="Transparent"
+                      ToolTipService.InitialShowDelay="450" ToolTipService.ShowDuration="8000"
+                      AutomationProperties.Name="{Binding Name, StringFormat='复制壁纸名称 · {0}'}">
+                <Button.ToolTip><ToolTip><StackPanel>
+                  <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                  <TextBlock Text="{Binding Detail}" FontSize="12" Margin="0,3,0,0" />
+                  <TextBlock Text="点击复制壁纸名称" FontSize="12" Margin="0,6,0,0" />
+                </StackPanel></ToolTip></Button.ToolTip>
+                <Button.Template>
+                  <ControlTemplate TargetType="Button">
+                    <Border x:Name="Caption" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                      <ContentPresenter HorizontalAlignment="Stretch" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                      <Trigger Property="IsMouseOver" Value="True">
+                        <Setter TargetName="Caption" Property="Background" Value="{DynamicResource SelectionBrush}" />
+                        <Setter Property="Foreground" Value="{DynamicResource BrandTextBrush}" />
+                      </Trigger>
+                      <Trigger Property="IsPressed" Value="True">
+                        <Setter TargetName="Caption" Property="Opacity" Value="0.68" />
+                      </Trigger>
+                    </ControlTemplate.Triggers>
+                  </ControlTemplate>
+                </Button.Template>
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="24" /></Grid.ColumnDefinitions>
+                  <StackPanel>
+                    <DockPanel>
+                      <Path Data="M1,5 L4,8 L10,1" Width="11" Height="9" Margin="0,0,6,0"
+                            Stroke="{DynamicResource BrandTextBrush}" StrokeThickness="1.7" StrokeStartLineCap="Round"
+                            StrokeEndLineCap="Round" StrokeLineJoin="Round" VerticalAlignment="Center"
+                            Visibility="{Binding IsSelected, Converter={StaticResource BoolVisibility}}" />
+                      <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                    </DockPanel>
+                    <TextBlock Text="{Binding Item, Converter={StaticResource CardCaption}}"
+                               Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,4,0,0" TextTrimming="CharacterEllipsis" />
+                  </StackPanel>
+                  <TextBlock Grid.Column="1" Text="&#xE8C8;" HorizontalAlignment="Right" VerticalAlignment="Center"
+                             FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Opacity="0.8" />
+                </Grid>
+              </Button>
             </StackPanel>
             <CheckBox x:Name="WallpaperBatchCheckBox" IsChecked="{Binding IsMarked, Mode=OneWay}" Click="OnWallpaperMarked"
                       Visibility="{Binding DataContext.IsBatchMode, RelativeSource={RelativeSource AncestorType=ListBox}, Converter={StaticResource BoolVisibility}}"
