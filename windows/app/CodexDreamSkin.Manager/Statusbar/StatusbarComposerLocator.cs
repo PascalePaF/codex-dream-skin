@@ -43,12 +43,14 @@ internal sealed partial class StatusbarComposerLocator : IDisposable
   // Geometry belongs to a verified owner and composer. A short provider interruption may
   // bridge a typing update. A verified departure always revokes the attachment immediately.
   internal enum RowState { Unavailable, Verified, Menu, Departed }
-  internal readonly record struct Observation(RowState State, Layout? Row = null, string? Title = null);
+  internal readonly record struct Observation(RowState State, Layout? Row = null, string? Title = null,
+    bool ReplacedEditor = false);
   internal sealed class Attachment
   {
     internal Layout? Row { get; private set; }
     internal string? Title { get; private set; }
     internal bool Menu { get; private set; }
+    internal bool HeaderConfirmed { get; private set; }
     internal long Revision { get; private set; }
     private long _verifiedAt;
     // Keep a short grace period for a busy UIA provider while a user composes a character.
@@ -66,6 +68,8 @@ internal sealed partial class StatusbarComposerLocator : IDisposable
 
     internal void Observe(Observation result, long now)
     {
+      HeaderConfirmed = result.State is RowState.Verified or RowState.Menu && result.Row != null &&
+        IsNamedConversation(result.Title);
       if (result.State == RowState.Unavailable) return;
       if (result.State == RowState.Departed)
       {
@@ -77,7 +81,7 @@ internal sealed partial class StatusbarComposerLocator : IDisposable
       }
       if (result.Row == null || (result.Row.RequiresConversation && !IsNamedConversation(result.Title))) return;
       _verifiedAt = now;
-      if (Row == null || Title != result.Title) Revision++;
+      if (Row == null || Title != result.Title || result.ReplacedEditor) Revision++;
       Row = result.Row;
       Title = result.Title;
       Menu = result.State == RowState.Menu;
@@ -97,6 +101,7 @@ internal sealed partial class StatusbarComposerLocator : IDisposable
   private AutomationElement? _composer;
 
   public string? VisibleConversationTitle { get; private set; }
+  internal bool HeaderConfirmed { get; private set; }
   public Rectangle? Find(StatusbarWindowTarget target) => Find(target, out _, out _);
   public Rectangle? Find(StatusbarWindowTarget target, out string? title) => Find(target, out title, out _);
 
@@ -104,6 +109,7 @@ internal sealed partial class StatusbarComposerLocator : IDisposable
   {
     lock (_sync)
     {
+      HeaderConfirmed = false;
       title = null;
       VisibleConversationTitle = null;
       revision = _attachment.Revision;
@@ -140,6 +146,7 @@ internal sealed partial class StatusbarComposerLocator : IDisposable
       }
       revision = _attachment.Revision;
       title = VisibleConversationTitle = _attachment.Title;
+      HeaderConfirmed = _attachment.HeaderConfirmed;
       if (_attachment.Slot.HasValue && StatusbarForeground.OwnerMenuOpen(target)) return null;
       return _attachment.Slot;
     }
@@ -249,9 +256,10 @@ internal sealed partial class StatusbarComposerLocator : IDisposable
     try { header = StatusbarVisibleConversation.InspectHeader(controls.Composer); }
     catch (Exception ex) when (AutomationUnavailable(ex)) { }
     if (header.NoConversation) return new(RowState.Departed);
-    // A briefly unavailable title is meaningful only in the very same official editor.
-    // A replaced composer on an unidentifiable page must not inherit a previous chat.
-    var title = header.Untitled ? null : header.Title ?? (sameEditor ? previousTitle : null);
+    // A transient miss may keep the layout for its normal grace period. Never
+    // refresh its lifetime or bind a different thread using an inherited title.
+    if (!header.Untitled && header.Title == null && sameEditor && previousTitle != null) return default;
+    var title = header.Untitled ? null : header.Title;
     if (row.RequiresConversation && !IsNamedConversation(title)) return new(RowState.Departed);
 
     bool menu;
@@ -261,13 +269,13 @@ internal sealed partial class StatusbarComposerLocator : IDisposable
       // A late popup-provider error cannot preserve the previous chat's readings after navigation.
       return title != previousTitle ? new(RowState.Departed) : default;
     }
-    if (continuing) return new(menu ? RowState.Menu : RowState.Verified, row, title);
+    if (continuing) return new(menu ? RowState.Menu : RowState.Verified, row, title, !sameEditor);
     if (menu || !StatusbarForeground.CanPresent(target, row.ProbeArea) ||
         !VerifiedAtPoint(controls.Left, row.Anchor) ||
         (row.RequiresConversation && (!VerifiedAtPoint(controls.Right, row.Model) ||
           controls.Trailing == null || !VerifiedAtPoint(controls.Trailing, row.Trailing))))
       return new(RowState.Departed);
-    return new(RowState.Verified, row, title);
+    return new(RowState.Verified, row, title, previous != null && !sameEditor);
 
     bool VerifiedAtPoint(AutomationElement button, Rectangle rect) =>
       PointVerdict(button, rect, target.Handle, token, controls.Composer) == PermissionHit.Confirmed;

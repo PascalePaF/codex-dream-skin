@@ -5,7 +5,7 @@ using ControlType = System.Windows.Automation.ControlType;
 
 namespace CodexDreamSkin.Manager;
 
-internal static class ManagerA17ConversationRouteSelfTest
+internal static partial class ManagerA17ConversationRouteSelfTest
 {
   internal static void Run()
   {

@@ -7,6 +7,7 @@ internal sealed record StatusbarSample(CodexStatusbarReading Reading, string Sou
 {
   internal string? ConfirmedThreadId { get; init; }
   internal bool TemporarilyUnavailable { get; init; }
+  internal long? IndexedTokens { get; init; }
 }
 
 /// <summary>Runs on a single worker while an official desktop window is in use.</summary>
@@ -16,11 +17,12 @@ internal sealed class CodexStatusbarSource : IDisposable
   private readonly string[] _aliases;
   private readonly CodexIpcActiveThreadMonitor _ipc;
   private readonly CancellationToken _stop;
-  private readonly StatusbarVisibleConversation _visibleConversation;
+  private readonly StatusbarConversationResolver _resolver;
+  private readonly StatusbarReaderCache _recent = new();
   private readonly StatusbarChildContextReader _childContexts;
   private StatusbarRollout? _reader;
   private StatusbarCostReader? _cost;
-  private string? _thread, _path, _lastRoute;
+  private string? _thread, _path, _lastRoute, _indexedPath;
   private long? _total;
   private StatusbarChildUsage? _children;
   private DateTime _nextChildLookup;
@@ -28,7 +30,8 @@ internal sealed class CodexStatusbarSource : IDisposable
   private readonly Dictionary<string, DateTime> _otherThreads = new(StringComparer.OrdinalIgnoreCase);
   private DateTime _nextLookup;
 
-  public CodexStatusbarSource(CancellationToken stop = default) : this(ProfileRoot(), new CodexIpcActiveThreadMonitor())
+  public CodexStatusbarSource(CancellationToken stop = default, StatusbarWindowEvidence? windows = null)
+    : this(ProfileRoot(), new CodexIpcActiveThreadMonitor(), windows)
   {
     _stop = stop;
     _ipc.Start();
@@ -41,38 +44,39 @@ internal sealed class CodexStatusbarSource : IDisposable
       ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex") : home;
   }
 
-  internal CodexStatusbarSource(string home, CodexIpcActiveThreadMonitor ipc)
+  internal CodexStatusbarSource(string home, CodexIpcActiveThreadMonitor ipc, StatusbarWindowEvidence? windows = null)
   {
     var root = Path.GetFullPath(Environment.ExpandEnvironmentVariables(home));
     if (root.StartsWith(@"\\", StringComparison.Ordinal)) throw new IOException("需要本机 Codex 数据目录。");
     _sessions = Path.Combine(root, "sessions");
     _database = Path.Combine(root, "state_5.sqlite");
-    _visibleConversation = new StatusbarVisibleConversation(_database);
+    _resolver = new(root, _database, windows ?? new());
     _ipc = ipc;
     _aliases = SessionAliases(_sessions);
     if (_aliases.Length == 0) throw new IOException("需要本机 Codex 数据目录。");
     _childContexts = new(_aliases);
   }
 
-  internal StatusbarSample ReadForHeader(string? title)
+  internal StatusbarSample ReadForHeader(string? title, StatusbarWindowTarget? window = null)
   {
     var route = _ipc.GetStatus();
-    // Verify the indexed thread first. A lagging or multi-window route can only be
-    // superseded by a unique current title, never a previous resolution or a recent chat.
-    var visibleId = route.ActiveWindowCount == 1 && _visibleConversation.Matches(route.ThreadId, title)
-      ? route.ThreadId : _visibleConversation.Resolve(title);
-    if (visibleId != null)
+    var selection = _resolver.Resolve(title, route, window);
+    if (selection.Thread is { } row)
     {
-      var result = Read(visibleId);
+      var result = ReadCore(row.Id, row);
+      bool stillSelected = _resolver.StillSelected(selection, title!, route, window);
       var after = _ipc.GetStatus();
-      // Navigating between namesakes may leave the UI header unchanged throughout the read.
-      if (after.Version == route.Version && after.ActiveWindowCount == route.ActiveWindowCount) return result;
+      if (stillSelected && after.Version == route.Version && after.ActiveWindowCount == route.ActiveWindowCount)
+        return result;
     }
     Clear();
+    if (selection.Ambiguous && window.HasValue) return new(new(), "同名对话待确认");
     return new(new(), string.IsNullOrWhiteSpace(title) && route.ActiveWindowCount > 1 ? "多个窗口正在显示会话" : "等待当前会话记录");
   }
 
-  public StatusbarSample Read(string? visibleThreadId = null)
+  public StatusbarSample Read(string? visibleThreadId = null) => ReadCore(visibleThreadId, null);
+
+  private StatusbarSample ReadCore(string? visibleThreadId, StateThreadRecord? indexed)
   {
     var route = _ipc.GetStatus();
     // The confirmed selection from this exact visible window also works before the first IPC broadcast.
@@ -86,12 +90,11 @@ internal sealed class CodexStatusbarSource : IDisposable
       return new(new(), route.ActiveWindowCount > 1 ? "多个窗口正在显示会话" : "等待当前会话");
     }
     // Prefer the active desktop thread. SQLite is strictly a labelled recency fallback.
-    if (active != _lastRoute || DateTime.UtcNow >= _nextLookup)
+    bool reselecting = active != _lastRoute;
+    if (reselecting || (indexed != null && (_indexedPath != indexed.RolloutPath || _path == null)) ||
+        DateTime.UtcNow >= _nextLookup)
     {
-      _lastRoute = active;
-      _nextLookup = DateTime.UtcNow.AddSeconds(5);
-      StateThreadRecord? row = active == null ? FindRecentDesktop()
-        : StateDatabase.TryReadThread(_database, active);
+      var row = indexed ?? (active == null ? FindRecentDesktop() : StateDatabase.TryReadThread(_database, active));
       var id = active ?? row?.Id;
       // A SQLite read can momentarily return no row. When the visible thread id is still
       // confirmed, its previously checked local path can be revalidated directly on disk.
@@ -100,16 +103,21 @@ internal sealed class CodexStatusbarSource : IDisposable
       var path = ResolveRollout(candidate, id);
       if (id != _thread || !string.Equals(path, _path, StringComparison.OrdinalIgnoreCase))
       {
-        _cost?.Pause();
-        _reader = id == null || path == null ? null : new StatusbarRollout(path, id);
-        _cost = id == null || path == null ? null : new StatusbarCostReader(path, id);
+        var next = _recent.Open(id, path);
+        _recent.Suspend(_thread, _path, _reader, _cost);
+        (_reader, _cost) = next;
         _thread = id;
         _path = path;
         _children = null;
         _nextChildLookup = default;
       }
+      // A failed path lookup must not commit a new ID over the old reader.
+      _lastRoute = active;
+      _indexedPath = row?.RolloutPath;
+      _nextLookup = DateTime.UtcNow.AddSeconds(5);
       _total = row?.TokensUsed is > 0 ? row.TokensUsed : null;
     }
+    if (indexed != null) _total = indexed.TokensUsed > 0 ? indexed.TokensUsed : null;
     bool ready;
     try { ready = _reader?.Poll(_stop) == true; }
     catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33 or 170 or 1237)
@@ -117,7 +125,7 @@ internal sealed class CodexStatusbarSource : IDisposable
       // Only an actual share/byte-range lock, busy or retry response on the same verified
       // file can hold the display. Missing, replaced or malformed files follow the normal
       // empty path, as does a freshly selected thread that has never produced a reading.
-      if (visible != null && visible == _thread && _reader?.Accepted == true)
+      if (!reselecting && visible != null && visible == _thread && _reader?.Accepted == true)
         return new(new(), "会话记录暂不可用") { ConfirmedThreadId = visible, TemporarilyUnavailable = true };
       return new(new(), "会话记录暂不可用");
     }
@@ -132,6 +140,12 @@ internal sealed class CodexStatusbarSource : IDisposable
       var reading = CodexStatusbarReading.From(_reader.State, _total) with
         { Children = _children, ApiCost = active != null ? _cost?.ReadForDisplay() : null };
       return new(reading, active == null ? "最近的桌面会话" : "当前会话") { ConfirmedThreadId = active };
+    }
+    _cost?.Pause();
+    if (indexed != null && (_path == null || !File.Exists(_path)))
+    {
+      _nextLookup = default;
+      return new(new(), "本地日志待同步") { IndexedTokens = _total };
     }
     // With no checked metadata a recency row could belong to Codex CLI or a background agent.
     return new(new(), "等待桌面会话记录");
@@ -251,6 +265,7 @@ internal sealed class CodexStatusbarSource : IDisposable
   public void Dispose()
   {
     _cost?.Pause();
+    _resolver.Dispose();
     _ipc.Dispose();
   }
 }

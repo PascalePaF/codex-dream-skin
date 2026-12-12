@@ -34,6 +34,8 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
       (speeds.Count > 0 ? speeds[^1].PerSecond : history == null ? reading.Speed : null);
     string? averageValue = null;
     var rows = new List<StatusbarDetailRow>();
+    if (!current && options.Total && sample.IndexedTokens is > 0)
+      rows.Add(new("索引累计 token", Count(sample.IndexedTokens.Value)));
     var range = history?.Partial == true ? "已读记录" : "会话";
     if (history is { } observed && (observed.Turns > 0 || observed.Steps > 0))
       rows.Add(new(range + "轮次 / 完成步骤", $"{observed.Turns:N0} / {observed.Steps:N0}"));

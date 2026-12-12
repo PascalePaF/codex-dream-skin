@@ -156,10 +156,10 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   private async void OnLoaded(object sender, RoutedEventArgs args)
   {
     RestoreWindowPlacement();
+    if (_startHidden && _enableTray) HideManager();
     await _viewModel.InitializeAsync();
     if (_disposed) return;
     if (_enableTray) _statusTimer.Start();
-    if (_startHidden && _enableTray) { _startHidden = false; HideManager(); }
     UpdatePreview();
     UpdatePreviewVisibility();
   }
@@ -631,6 +631,8 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     if (_disposed) return;
     var sessionHidden = _viewModel.DisplaySession.PauseReason != null;
     var hidden = !managerVisible || sessionHidden;
+    if (_enableTray && _viewModel.SetLibraryThumbnailVisibility(!hidden && !_startHidden))
+      ScheduleThumbnailViewport();
     if (hidden)
     {
       if (!_previewHidden || (sessionHidden && _requestedPreview != null))

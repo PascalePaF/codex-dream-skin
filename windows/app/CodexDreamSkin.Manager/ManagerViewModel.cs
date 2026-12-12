@@ -134,6 +134,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   private readonly object _thumbnailLoadGate = new();
   private readonly WallpaperThumbnailCache _thumbnailCache;
   private readonly HashSet<WallpaperCard> _thumbnailViewport = new();
+  private bool _deferThumbnails;
   // Small collections stay warm across groups. A large catalog only binds pixels near the viewport.
   private const int WarmLibraryLimit = 80;
   internal bool UsesViewportThumbnailBudget => Wallpapers.Count > WarmLibraryLimit;
@@ -886,18 +887,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       if (_disposed || revision != _libraryRevision) return false;
       ReconcileWallpapers(items);
       RefreshPlaylistPanelIfNeeded();
-      if (UsesViewportThumbnailBudget)
-      {
-        _thumbnailViewport.IntersectWith(Wallpapers);
-        if (_thumbnailViewport.Count == 0) _thumbnailViewport.UnionWith(Wallpapers.Take(12));
-        ClearDistantThumbnails();
-        ThumbnailsReady = LoadThumbnailsAsync(_thumbnailViewport.ToArray(), token);
-      }
-      else
-      {
-        _thumbnailViewport.Clear();
-        ThumbnailsReady = LoadThumbnailsAsync(Wallpapers.ToArray(), token);
-      }
+      WarmLibraryThumbnails(token);
       return true;
     }
     catch (OperationCanceledException) { }
@@ -986,6 +976,30 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     if (card.Thumbnail is null) _ = LoadThumbnailsAsync(new[] { card }, _lifetime.Token);
   }
 
+  // Keep the catalog, imports and active wallpaper live in the tray. Only
+  // decode images for the library once it has a visible surface again.
+  internal bool SetLibraryThumbnailVisibility(bool visible)
+  {
+    if (_disposed || _deferThumbnails == !visible) return false;
+    _deferThumbnails = !visible;
+    if (!visible) return false;
+    WarmLibraryThumbnails(_lifetime.Token);
+    return true;
+  }
+
+  private void WarmLibraryThumbnails(CancellationToken token)
+  {
+    if (UsesViewportThumbnailBudget)
+    {
+      _thumbnailViewport.IntersectWith(Wallpapers);
+      if (_thumbnailViewport.Count == 0) _thumbnailViewport.UnionWith(Wallpapers.Take(12));
+      ClearDistantThumbnails();
+    }
+    else _thumbnailViewport.Clear();
+    ThumbnailsReady = _deferThumbnails ? Task.CompletedTask :
+      LoadThumbnailsAsync(UsesViewportThumbnailBudget ? _thumbnailViewport.ToArray() : Wallpapers.ToArray(), token);
+  }
+
   private async Task LoadThumbnailsAsync(IReadOnlyList<WallpaperCard> cards, CancellationToken token)
   {
     try
@@ -994,7 +1008,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       await Task.WhenAll(Worker(), Worker());
       async Task Worker()
       {
-        while (true)
+        while (!_deferThumbnails)
         {
           token.ThrowIfCancellationRequested();
           var index = Interlocked.Increment(ref next);
@@ -1011,7 +1025,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
 
   internal void PrioritizeWallpaperThumbnails(IReadOnlyList<WallpaperCard> cards)
   {
-    if (_disposed) return;
+    if (_disposed || _deferThumbnails) return;
     if (UsesViewportThumbnailBudget && cards.Count > 0)
     {
       _thumbnailViewport.Clear();

@@ -1,0 +1,183 @@
+using System.Text.Json;
+using CodexStatusbar;
+
+namespace CodexDreamSkin.Manager;
+
+internal static partial class ManagerA17ConversationRouteSelfTest
+{
+  private const string First = "10000000-1111-4000-8000-000000000001";
+  private const string Second = "10000000-1111-4000-8000-000000000002";
+  private const string Third = "10000000-1111-4000-8000-000000000003";
+
+  internal static void DesktopRoutes()
+  {
+    static string Document(string id) =>
+      JsonSerializer.Serialize(new { route = "/local/" + id, row = new { sidebarThreadLocationId = "opaque" } });
+    Check(DesktopRoute.Parse(Document(First)) == First);
+    foreach (var invalid in new[] { null, "", "{", "[]", "{}", "{\"route\":0}", Document(Guid.Empty.ToString()),
+      Document(First + "/next"), Document(First + "?id"), Document(First + " "), Document(First.Replace("-", "")),
+      Document(First).Replace("/local/", "/cloud/"), "{\"row\":" + Document(Second) + "}",
+      "{\"route\":\"/local/" + First + "\",\"route\":\"/local/" + Second + "\"}", Document(First) + new string(' ', 4096) })
+      Check(DesktopRoute.Parse(invalid) == null);
+
+    var root = Directory.CreateTempSubdirectory("dreamskin-route-");
+    var dir = root.CreateSubdirectory("sessions");
+    var state = Path.Combine(root.FullName, "state_5.sqlite");
+    var settings = Path.Combine(root.FullName, ".codex-global-state.sqlite");
+    IntPtr index = 0, global = 0;
+    string Log(string id) => Path.Combine(dir.FullName, $"rollout-demo-{id}.jsonl");
+    static string Line(string type, object payload) => JsonSerializer.Serialize(new { type, payload }) + "\n";
+    void Write(string path, string id, int speed, int hits, string originator = "Codex Desktop")
+    {
+      File.WriteAllText(path, Line("session_meta", new { id, source = "vscode", originator, padding = new string(' ', 17000) }) +
+        Line("event_msg", new { type = "item_completed", turn_id = "begin", started_at_ms = 1000, completed_at_ms = 2000,
+          content_token_count = speed, item = new { type = "AgentMessage", id = "text" } }) +
+        Line("event_msg", new { type = "token_count", info = new { last_token_usage = new { input_tokens = 100, cached_input_tokens = hits } } }));
+    }
+    void Select(string id) => Execute(global, $"UPDATE settings SET value='{Document(id)}' WHERE key='desktop-last-route-v1';");
+    try
+    {
+      Check(sqlite3_open_v2(state, out index, 6, 0) == 0 && sqlite3_open_v2(settings, out global, 6, 0) == 0);
+      Execute(index, "PRAGMA journal_mode=WAL; CREATE TABLE threads(id TEXT PRIMARY KEY, archived INT, name TEXT, title TEXT, rollout_path TEXT, tokens_used INT);");
+      Execute(global, """
+        PRAGMA journal_mode=WAL;
+        CREATE TABLE settings(scope TEXT,key TEXT,value TEXT,PRIMARY KEY(scope,key));
+        INSERT INTO settings VALUES('electron-owner-atoms:one','desktop-last-route-v1','');
+        INSERT INTO settings VALUES('global','desktop-last-route-v1','{}');
+        """);
+      foreach (var id in new[] { First, Second, Third })
+        Execute(index, $"INSERT INTO threads VALUES('{id}',0,'同名','old','{Log(id).Replace("'", "''")}',120);");
+      Write(Log(First), First, 11, 90);
+      Write(Log(Second), Second, 22, 0, "codex_work_desktop");
+      Write(Log(Third), Third, 33, 70);
+      var target = new StatusbarWindowTarget(1, new Rectangle(0, 0, 1000, 900), 96, 12);
+      bool only = true;
+      int checks = 0;
+      Action? onVerification = null;
+      var evidence = new StatusbarWindowEvidence(window =>
+      {
+        if (++checks == 2) onVerification?.Invoke();
+        return only && window == target;
+      });
+      var ipc = new CodexIpcActiveThreadMonitor();
+      using var src = new CodexStatusbarSource(root.FullName, ipc, evidence);
+      StatusbarSample Current()
+      {
+        checks = 0;
+        return src.ReadForHeader("同名", target);
+      }
+      StatusbarSample Expect(string id, int speed, int hits)
+      {
+        var reading = Current();
+        var d = StatusbarDashboard.From(reading, new());
+        Check(reading.ConfirmedThreadId == id && d.SpeedValue == $"{speed} tok/s" && d.CachedInputPercent == hits);
+        return reading;
+      }
+      void Unknown()
+      {
+        var s = Current();
+        Check(s.ConfirmedThreadId == null && s.Reading.History == null && !s.TemporarilyUnavailable);
+      }
+      Unknown();
+      Select(First);
+      var first = Expect(First, 11, 90);
+      Select(Second);
+      var second = Expect(Second, 22, 0);
+      Check(CodexStatusbarRuntime.ChangedConversation(first, second));
+      Check(!CodexStatusbarRuntime.ChangedConversation(first, first with { }));
+      Select(Third);
+      Expect(Third, 33, 70);
+      Select(First);
+      Expect(First, 11, 90);
+      // Navigation landing during a read must discard the old observation.
+      onVerification = () => Select(Second);
+      Unknown();
+      onVerification = null;
+      Expect(Second, 22, 0);
+      only = false;
+      Unknown();
+      only = true;
+      Unknown(); // Last closed window still owns the saved route.
+      Select(Third);
+      Expect(Third, 33, 70);
+      target = target with { Handle = 3, ProcessId = 16 };
+      Execute(global, "UPDATE settings SET value='{}';");
+      Unknown();
+      Select(Third);
+      Unknown();
+      Select(First);
+      Expect(First, 11, 90);
+      Execute(global, $"INSERT INTO settings VALUES('electron-owner-atoms:two','desktop-last-route-v1','{Document(Second)}')");
+      Unknown();
+      Execute(global, "DELETE FROM settings WHERE scope='electron-owner-atoms:two';");
+      Execute(global, "UPDATE settings SET value=zeroblob(6000);");
+      Unknown();
+      Select(First);
+      Execute(index, $"UPDATE threads SET archived=1 WHERE id='{First}';");
+      Unknown();
+      Execute(index, $"UPDATE threads SET archived=0,name='其他' WHERE id='{First}';");
+      Unknown();
+      Check(src.ReadForHeader("其他", target).ConfirmedThreadId == First);
+      Execute(index, $"UPDATE threads SET name='同名' WHERE id='{First}';");
+      Select(Third);
+      File.Delete(Log(Third));
+      var absent = Current();
+      Check(absent.ConfirmedThreadId == null && absent.IndexedTokens == 120 && absent.Source == "本地日志待同步" &&
+        StatusbarDashboard.From(absent, new()).SessionRows.Any(x => x.Label == "索引累计 token" && x.Value == "120"));
+      Write(Log(Third), First, 11, 90);
+      Unknown(); // Mismatched log header must not inherit the prior cached sample.
+      File.WriteAllText(Log(Third), Line("session_meta", new { id = Third, source = "vscode",
+        originator = "codex_work_desktop", thread_source = "subagent", padding = new string(' ', 1100000) }));
+      Unknown();
+      Write(Log(Third), Third, 77, 48);
+      Expect(Third, 77, 48);
+      Select(Second);
+      using (File.Open(Log(Second), FileMode.Open, FileAccess.ReadWrite, FileShare.None)) Unknown();
+      Expect(Second, 22, 0);
+      ipc.ProcessFrame(JsonSerializer.SerializeToUtf8Bytes(new {
+        type = "broadcast", method = "thread-stream-following-changed", sourceClientId = "one",
+        @params = new { conversationId = First, hostId = "local", following = true } }));
+      Unknown(); // Two conflicting sources for a pair of namesakes.
+      Select(First);
+      Expect(First, 11, 90);
+    }
+    finally
+    {
+      if (global != 0) sqlite3_close_v2(global);
+      if (index != 0) sqlite3_close_v2(index);
+      foreach (var id in new[] { First, Second, Third }) File.Delete(Log(id));
+      foreach (var db in new[] { state, settings })
+      foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" }) File.Delete(db + suffix);
+      dir.Delete(false);
+      root.Delete(false);
+    }
+  }
+
+  internal static void CachedReadings()
+  {
+    var cache = new StatusbarDashboardCache();
+    var options = new CodexStatusbarPreferences();
+    var sample = new StatusbarSample(new(Total: 120), "当前会话") { ConfirmedThreadId = First };
+    var first = cache.Get(sample, options, 1);
+    Check(ReferenceEquals(first, cache.Get(sample with { Reading = sample.Reading with { } }, options, 1)));
+    options.Total = false;
+    var hidden = cache.Get(sample, options, 1);
+    Check(!ReferenceEquals(first, hidden) && !hidden.SessionRows.Any(r => r.Label == "会话累计 token"));
+    var switched = cache.Get(sample with { ConfirmedThreadId = Second }, options, 1);
+    Check(!ReferenceEquals(hidden, switched));
+    var moved = cache.Get(sample with { ConfirmedThreadId = Second }, options, 2);
+    Check(!ReferenceEquals(switched, moved));
+    cache.Clear();
+    Check(!ReferenceEquals(moved, cache.Get(sample with { ConfirmedThreadId = Second }, options, 2)));
+
+    var binding = new StatusbarComposerLocator.Attachment();
+    var row = new StatusbarComposerLocator.Layout(new(100, 0, 200, 30), new(10, 0, 80, 30));
+    binding.Observe(new(StatusbarComposerLocator.RowState.Verified, row, "同名"));
+    long revision = binding.Revision;
+    Check(binding.HeaderConfirmed);
+    binding.Observe(new(StatusbarComposerLocator.RowState.Unavailable));
+    Check(!binding.HeaderConfirmed && binding.Revision == revision && binding.Slot == row.Slot);
+    binding.Observe(new(StatusbarComposerLocator.RowState.Verified, row, "同名", ReplacedEditor: true));
+    Check(binding.HeaderConfirmed && binding.Revision != revision);
+  }
+}

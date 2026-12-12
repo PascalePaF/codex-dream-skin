@@ -128,15 +128,15 @@ internal static class Program
       window.Closed += (_, _) => mainWindowClosed = true;
       using var control = ManagerShutdownIpc.Start(
         () => window.Dispatcher.BeginInvoke(new Action(window.RequestExit)), error => AppendErrorLog(error));
-      var showTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
-      showTimer.Tick += (_, _) =>
+      // Another invocation signals the existing manager. Idle sessions should
+      // not wake the UI thread four times a second just to check that signal.
+      var showWait = ThreadPool.RegisterWaitForSingleObject(showEvent, (_, _) =>
       {
-        if (showEvent.WaitOne(0)) window.ShowManager();
-      };
+        if (!window.Dispatcher.HasShutdownStarted) window.Dispatcher.BeginInvoke(new Action(window.ShowManager));
+      }, null, Timeout.Infinite, executeOnlyOnce: false);
       app.SessionEnding += (_, _) => window.RequestExit();
-      showTimer.Start();
       try { enteredRun = true; app.Run(window); }
-      finally { showTimer.Stop(); }
+      finally { showWait.Unregister(null); }
       return 0;
     }
     catch (Exception exception)
@@ -403,6 +403,8 @@ internal static class SelfTest
       session.Run(ManagerA17ComposerLocatorSelfTest.Run);
       session.Run(ManagerA17MetricsSelfTest.Run);
       session.Run(ManagerA17ConversationRouteSelfTest.Run);
+      session.Run(ManagerA17ConversationRouteSelfTest.DesktopRoutes);
+      session.Run(ManagerA17ConversationRouteSelfTest.CachedReadings);
       session.Run(ManagerA17StatusbarViewSelfTest.Run);
       session.Run(ManagerA16PerformanceSelfTest.Run);
       session.Run(ManagerA8ChromeSelfTest.Run);

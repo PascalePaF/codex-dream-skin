@@ -184,14 +184,21 @@ internal sealed class StatusbarRollout
     // Session metadata can include a large instruction block. Read the first physical line only.
     var maximum = (int)Math.Min(MaxLine, stream.Length);
     if (maximum == 0) return false;
-    var buffer = ArrayPool<byte>.Shared.Rent(maximum);
+    var buffer = ArrayPool<byte>.Shared.Rent(Math.Min(8192, maximum));
     try
     {
       stream.Position = 0;
       int read = 0, end = -1;
       while (read < maximum && end < 0)
       {
-        int chunk = stream.Read(buffer, read, Math.Min(8192, maximum - read));
+        if (read == buffer.Length)
+        {
+          var larger = ArrayPool<byte>.Shared.Rent(Math.Min(maximum, read * 2));
+          buffer.AsSpan(0, read).CopyTo(larger);
+          ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+          buffer = larger;
+        }
+        int chunk = stream.Read(buffer, read, Math.Min(buffer.Length, maximum) - read);
         if (chunk == 0) break;
         end = Array.IndexOf(buffer, (byte)'\n', read, chunk);
         read += chunk;
@@ -205,7 +212,9 @@ internal sealed class StatusbarRollout
         payload.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String &&
         string.Equals(id.GetString(), thread, StringComparison.OrdinalIgnoreCase) &&
         payload.TryGetProperty("originator", out var origin) && origin.ValueKind == JsonValueKind.String &&
-        string.Equals(origin.GetString(), "Codex Desktop", StringComparison.OrdinalIgnoreCase) &&
+        (string.Equals(origin.GetString(), "Codex Desktop", StringComparison.OrdinalIgnoreCase) ||
+         (origin.ValueEquals("codex_work_desktop") && payload.TryGetProperty("source", out var kind) &&
+          kind.ValueKind == JsonValueKind.String && (kind.ValueEquals("vscode") || kind.ValueEquals("desktop")))) &&
         !(payload.TryGetProperty("thread_source", out var originKind) && originKind.ValueKind == JsonValueKind.String &&
           originKind.ValueEquals("subagent")) &&
         !(payload.TryGetProperty("source", out var source) && source.ValueKind == JsonValueKind.Object &&
@@ -231,16 +240,20 @@ internal sealed class StatusbarRollout
       }
       else if (payload && reader.CurrentDepth == 2 && reader.TokenType == JsonTokenType.PropertyName)
       {
+        if (reader.ValueTextEquals("thread_source") && reader.Read())
+        {
+          if (reader.TokenType == JsonTokenType.String && reader.ValueTextEquals("subagent")) return false;
+          continue;
+        }
         bool isId = reader.ValueTextEquals("id"), isOrigin = reader.ValueTextEquals("originator");
         bool isSource = reader.ValueTextEquals("source");
         if (!(isId || isOrigin || isSource)) continue;
         if (!reader.Read() || reader.TokenType != JsonTokenType.String) return false;
         if (isId) id = string.Equals(reader.GetString(), thread, StringComparison.OrdinalIgnoreCase);
-        if (isOrigin) origin = reader.ValueTextEquals("Codex Desktop");
+        if (isOrigin) origin = reader.ValueTextEquals("Codex Desktop") || reader.ValueTextEquals("codex_work_desktop");
         if (isSource) desktop = reader.ValueTextEquals("vscode") || reader.ValueTextEquals("desktop");
       }
-      if (meta && id && desktop && origin) return true;
     }
-    return false;
+    return meta && id && desktop && origin;
   }
 }
