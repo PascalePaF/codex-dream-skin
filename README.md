@@ -6,7 +6,7 @@
 
 [English](README.en.md) · [下载安装包](https://github.com/PascalePaF/codex-dream-skin/releases) · [版本记录](CUSTOM_CHANGELOG.md) · [问题反馈](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.1.A2**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
+这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.1.A3**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
 
 ## 效果图
 
@@ -153,4 +153,4 @@ Wallpaper Engine Scene 导入生成完整场景的**静态 PNG**，保留场景�
 
 主界面为 .NET 8 / WPF，窗口合成与恢复由 Windows API 完成。仓库保留上游运行引擎和 macOS 源文件用于追溯与兼容；本定制版只发布 Windows 管理器。
 
-V1.0.1 之后的小步更新依次使用 V1.0.1.A1、A2，大版本开发使用 B1、B2，下一个完整版本使用 V1.0.2。上游 1.8.8 是兼容引擎版本，根目录 VERSION 记录产品版本。
+V1.0.1 之后的小步更新依次使用 V1.0.1.A1、A2、A3，大版本开发使用 B1、B2，下一个完整版本使用 V1.0.2。上游 1.8.8 是兼容引擎版本，根目录 VERSION 记录产品版本。

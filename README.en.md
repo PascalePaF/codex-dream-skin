@@ -6,7 +6,7 @@ Image and video wallpapers for a normally launched official Codex desktop window
 
 [简体中文](README.md) · [Downloads](https://github.com/PascalePaF/codex-dream-skin/releases) · [Changes](CUSTOM_CHANGELOG.md) · [Issues](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.1.A2**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
+This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.1.A3**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
 
 ## Features
 
@@ -70,4 +70,4 @@ The manager does not modify official installation files, inject CSS or read/uplo
 
 [Windows build instructions](docs/build-windows.md) · [Contributing](.github/CONTRIBUTING.en.md) · [Security reporting](SECURITY.md)
 
-The application uses .NET 8 / WPF and Windows composition APIs. Upstream engine and macOS sources remain for provenance and compatibility. This customization releases Windows builds. Minor updates after V1.0.1 use V1.0.1.A1, A2 and so on. Larger iterations use B1, B2 and so on, followed by V1.0.2 for the next complete release. The upstream engine uses version 1.8.8. The root VERSION file tracks the product version.
+The application uses .NET 8 / WPF and Windows composition APIs. Upstream engine and macOS sources remain for provenance and compatibility. This customization releases Windows builds. Minor updates after V1.0.1 use V1.0.1.A1, A2, A3 and so on. Larger iterations use B1, B2 and so on, followed by V1.0.2 for the next complete release. The upstream engine uses version 1.8.8. The root VERSION file tracks the product version.
