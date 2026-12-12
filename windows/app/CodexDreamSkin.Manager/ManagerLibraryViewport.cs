@@ -37,7 +37,7 @@ public partial class ManagerWindow
   {
     if (!_thumbnailViewportAttached || _disposed || _thumbnailViewportScheduled) return;
     _thumbnailViewportScheduled = true;
-    Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+    Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(() =>
     {
       _thumbnailViewportScheduled = false;
       if (_thumbnailViewportAttached && !_disposed) RefreshThumbnailViewport();
@@ -48,7 +48,7 @@ public partial class ManagerWindow
     var height = WallpaperItems.ActualHeight;
     if (_disposed || WallpaperItems.Visibility != Visibility.Visible || height <= 0) return;
     var visible = new Rect(0, 0, WallpaperItems.ActualWidth, height);
-    var nearby = new Rect(0, -height * .6, visible.Width, height * 2.2);
+    var nearby = new Rect(0, -height, visible.Width, height * 3);
     var candidates = new List<(WallpaperCard Card, bool Visible, double Distance)>();
     for (var index = 0; index < WallpaperItems.Items.Count; index++)
     {

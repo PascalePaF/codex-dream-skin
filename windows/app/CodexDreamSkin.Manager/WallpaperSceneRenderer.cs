@@ -321,11 +321,12 @@ internal sealed partial class WallpaperSceneRenderer
       WallpaperCaptureFrame? frame = null;
       for (var attempt = 0; attempt < 4; attempt++)
       {
-        frame = await WallpaperWindowCapture.CaptureAsync(target, source.Width, source.Height, token).ConfigureAwait(false);
+        var sample = await WallpaperWindowCapture.CaptureAsync(target, source.Width, source.Height, token).ConfigureAwait(false);
         VerifyOwnedWindow(target, process, engine.Executable, ownedName);
-        if (frame.IsFullyTransparent) throw new InvalidDataException("场景渲染返回了全透明空帧，未保存为成品。");
-        if (attempt >= 1 && !frame.IsOpaqueBlack) break;
-        if (attempt < 3) await Task.Delay(frame.IsOpaqueBlack ? 1100 : 450, token).ConfigureAwait(false);
+        var blank = WallpaperStill.Blank(sample);
+        if (!blank || (frame is null && !sample.IsFullyTransparent)) frame = sample;
+        if (attempt >= 1 && !blank) break;
+        if (attempt < 3) await Task.Delay(blank ? 1100 : 450, token).ConfigureAwait(false);
       }
       if (frame is null) throw new InvalidDataException("未获得场景原始画布。");
       progress?.Report("正在保存完整分辨率的场景成品…");

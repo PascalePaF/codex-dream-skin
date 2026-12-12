@@ -25,6 +25,7 @@ internal static class ManagerA7UiSelfTest
       using var fixture = new Fixture(runtime, directory);
       RestorePreview(fixture);
       report.Add("PASS selected artwork stays paintable during restore, releases the decoder, and clears on lock or deselection");
+      MediaModeControls(fixture, report);
       Sliders(fixture, report);
       AdvancedDraft(fixture, report);
       ProgressAnimation(fixture, report);
@@ -88,6 +89,64 @@ internal static class ManagerA7UiSelfTest
     fixture.Model.IsSettingsPage = false;
     window.SetPreviewVisible(true);
     Pump(window.PreviewReady);
+  }
+
+  private static void MediaModeControls(Fixture fixture, List<string> report)
+  {
+    var window = fixture.Window;
+    var model = fixture.Model;
+    var selected = model.SelectedWallpaper!;
+    var compact = window.MediaModeSelector;
+    var expanded = window.ExpandedMediaModeSelector;
+    var commits = fixture.Host.Commits;
+    var size = new Wpf.Size(1040, 680);
+    Layout(fixture.View, size);
+    Require(window.AdvancedPanel.FindName("MediaModeSelector") is null && !window.AdvancedPage.IsVisible &&
+      compact.IsVisible && !compact.IsEnabled && window.MediaModeReason.IsVisible && window.MediaModeReason.Text.Contains("静态图片"),
+      "Image-only media must explain the unavailable switch in the preview pane, outside Advanced.");
+    // Exercise a pending scene without opening a player, an engine or a desktop window.
+    window.SetPreviewVisible(false);
+    model.SelectedWallpaper = new WallpaperCard(selected.Item with {
+      Path = Path.Combine(Path.GetDirectoryName(selected.Item.Path)!, "scene.pkg"), Kind = WallpaperKind.Scene,
+      Source = WallpaperSource.WallpaperEngine, WallpaperEngineReference = new()
+    }) { Thumbnail = selected.Thumbnail };
+    Layout(fixture.View, size);
+    CheckChoices(compact);
+    var pane = Bounds(fixture.View, window.SmallPreviewPage);
+    var control = Bounds(fixture.View, compact);
+    var apply = Bounds(fixture.View, window.ApplyButton);
+    Require(control.Top >= Bounds(fixture.View, window.SmallPreviewFrame).Bottom && control.Left >= pane.Left &&
+      control.Right <= pane.Right && control.Bottom <= apply.Top && apply.Bottom <= pane.Bottom &&
+      window.MediaModeReason.IsVisible && window.MediaModeReason.Text == model.MediaModeHint,
+      "The media options and Apply must be reachable below the preview without scrolling or opening Advanced.");
+    compact.SelectedIndex = 1; Drain();
+    model.ResetAdvancedSettings();
+    Require(model.MediaMode == WallpaperMediaMode.Still && compact.SelectedIndex == 1,
+      "Resetting the advanced panel changed the separate media mode selection.");
+    window.SetExpandedPreview(true); Layout(fixture.View, size);
+    CheckChoices(expanded);
+    Require(model.MediaMode == WallpaperMediaMode.Still && expanded.SelectedIndex == 1 && !window.AdvancedPage.IsVisible,
+      "Expanding lost the static-image draft or required opening Advanced.");
+    expanded.SelectedIndex = 2; Layout(fixture.View, size);
+    Require(model.MediaMode == WallpaperMediaMode.Motion && compact.SelectedIndex == 2 &&
+      window.ExpandedMediaModeReason.IsVisible && window.ExpandedMediaModeReason.Text == model.MediaModeHint &&
+      model.MediaModeHint.Contains("待生成"), "The video draft or pending-video explanation was lost.");
+    expanded.SelectedIndex = 0; Drain();
+    window.SetExpandedPreview(false); Layout(fixture.View, size);
+    Require(model.MediaMode == WallpaperMediaMode.Auto && compact.SelectedIndex == 0 && fixture.Host.Commits == commits,
+      "A media mode selection applied wallpaper or lost its automatic mode.");
+    model.SelectedWallpaper = selected;
+    window.SetPreviewVisible(true); Pump(window.PreviewReady);
+    Layout(fixture.View, new Wpf.Size(1360, 840));
+    report.Add("PASS compact and expanded media options, short viewport, pending reason, shared draft and no implicit Apply");
+
+    static void CheckChoices(Controls.ListBox selector)
+    {
+      var captions = Descendants(selector).OfType<Controls.TextBlock>().ToArray();
+      Require(selector.IsEnabled && selector.IsVisible && captions.Select(text => text.Text).SequenceEqual(new[] { "自动", "静态图片", "动态视频" }) &&
+        captions.All(text => text.ActualWidth > 0 && text.DesiredSize.Width <= text.ActualWidth + 1),
+        $"Media choices are missing or clipped in {selector.Name}.");
+    }
   }
 
   private static void Sliders(Fixture fixture, List<string> report)
@@ -315,7 +374,7 @@ internal static class ManagerA7UiSelfTest
       var toolbar = Named<Controls.Grid>(fixture.View, "ExpandedControls");
       var boundary = Bounds(fixture.View, toolbar);
       var regions = new List<(string Name, Wpf.Rect Rect)>();
-      foreach (var name in new[] { "ExpandedRevealEditor", "ExpandedRevealSlider", "ExpandedFitSelector", "ExpandedDisplayModeSelector", "ExpandedPauseButton", "ExpandedApplyButton" })
+      foreach (var name in new[] { "ExpandedRevealEditor", "ExpandedRevealSlider", "ExpandedMediaModeSelector", "ExpandedFitSelector", "ExpandedDisplayModeSelector", "ExpandedPauseButton", "ExpandedApplyButton" })
       {
         var element = Named<Wpf.FrameworkElement>(fixture.View, name); var rect = Bounds(fixture.View, element);
         var readableWidth = rect.Width > 30;

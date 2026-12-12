@@ -486,6 +486,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     var card = _previewCard;
     try
     {
+      _previewSurface.ShowLoadingCover(card?.Thumbnail);
       var item = card?.Item;
       if (item is not null && (item.Kind is WallpaperKind.Scene or WallpaperKind.Video || WorkshopProjectedCover.IsProject(item)))
         item = await _viewModel.ResolvePreviewSourceAsync(item, cancellation.Token);
@@ -500,7 +501,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     {
       if (!_disposed && request == _previewRequest)
       {
-        if (!_previewSurface.HasRestoreStill) _previewSurface.CloseMedia();
+        if (!_previewSurface.HasRestoreStill && !_previewSurface.TrySetStaticPreview(card?.Thumbnail)) _previewSurface.CloseMedia();
         _viewModel.ReportError(error);
       }
     }
@@ -508,7 +509,10 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   }
   private void PreviewCardChanged(object? sender, PropertyChangedEventArgs args)
   {
-    if (args.PropertyName == nameof(WallpaperCard.Thumbnail) && _previewCard?.Item.Kind == WallpaperKind.Scene) UpdatePreview();
+    if (args.PropertyName != nameof(WallpaperCard.Thumbnail) || _previewHidden || _releasedWhileCovered ||
+        _viewModel.IsSettingsPage || _previewCard?.Thumbnail is not { } thumbnail) return;
+    if (_previewCancellation != null) _previewSurface.ShowLoadingCover(thumbnail);
+    else if (!_previewSurface.IsReady) UpdatePreview();
   }
   private void OnPreviewFailed(object? sender, string error) { if (!_disposed) _viewModel.ReportError(new InvalidOperationException(error)); }
 
