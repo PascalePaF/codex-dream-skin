@@ -6,6 +6,7 @@ namespace CodexDreamSkin.Manager;
 internal sealed record StatusbarDetailRow(string Label, string Value, double? Percent = null, string? Section = null)
 {
   internal string? RequestCountText { get; init; }
+  internal bool IsModelTotal { get; init; }
 }
 
 internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue, double? ContextPercent,

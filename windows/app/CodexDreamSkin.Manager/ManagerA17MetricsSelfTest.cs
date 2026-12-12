@@ -333,23 +333,58 @@ internal static class ManagerA17MetricsSelfTest
       Require(partial is { Requests: 3, Priced:2, MissingModel: true } && partial.Low == mixed.Low &&
         dashboard.SessionRows.Any(r => r is { Label: "API 参考费用", Value:"0.01085–0.0121 美元", Section:"费用估算" }) &&
         dashboard.SessionRows.Any(r => r.Label == "已核算 / 已读" && r.Value.Contains("2 / 3")) &&
-        dashboard.SessionRows.Count(r => r.Section == "按模型明细") == 2 &&
+        dashboard.SessionRows.Count(r => r.Section == "按模型明细" && !r.IsModelTotal) == 3 &&
+        dashboard.SessionRows.Any(r => r is { Label: "未知模型", RequestCountText: "1 次", Value: "未定价" }) &&
+        dashboard.SessionRows.Single(r => r.IsModelTotal) is { RequestCountText: "3 次", Value: "0.01085–0.0121 美元" } &&
         !StatusbarDashboard.From(new(new(){ ApiCost = partial }, "等待当前会话记录"), new()).SessionRows.Any(r => r.Value.Contains("美元")),
         "Unknown models stay unpriced, partial coverage remains visible and costs cannot cross an unconfirmed chat");
       File.AppendAllText(file, Request("r4", "t1", 4200) + Request("r4", "t1", 4200, responseModel: astra));
       var later = reader.Poll();
       Require(later is { Requests:4, Priced:3, Low:.01302m, High:.01452m } &&
-        later.ByModel.SequenceEqual([new(astra, 1, .00868m, .00968m), new(sol, 2, .00434m, .00484m)]) &&
+        later.ByModel.SequenceEqual([new(astra, 1, .00868m, .00968m), new(sol, 2, .00434m, .00484m),
+          new("未知模型", 1, 0, 0, NoRate:1)]) &&
         mixed.Priced == 2, "Duplicate IDs cannot enter two model subtotals; earlier published snapshots are immutable");
       File.WriteAllText(file, Header() + Turn("t1", "unlisted-model") + first);
       var replacement = reader.Poll();
       var missing = new List<StatusbarDetailRow>(); replacement.AddRows(missing);
-      Require(replacement is { Requests:1, Priced:0, MissingModel:true, ByModel.Count:0 } &&
-        missing.All(r => !r.Value.Contains("美元") && r.Section != "按模型明细"),
-        "A replaced file clears every subtotal and an unpriced model is never zero dollars");
+      Require(replacement is { Requests:1, Priced:0, MissingModel:true, ByModel.Count:1 } &&
+        missing.All(r => !r.Value.Contains("美元")) &&
+        missing.Any(r => r is { Label:"unlisted-model", RequestCountText:"1 次", Value:"未定价" }) &&
+        missing.Single(r => r.IsModelTotal) is { RequestCountText:"1 次", Value:"未定价" },
+        "A replaced file clears old charges but keeps the new model count without implying a zero price");
+      var unlisted = Request("r-new", "t1", 2100, responseModel: "gpt-6.3-astra");
+      File.WriteAllText(file, Header() + Turn("t1", sol) + first + unlisted + unlisted +
+        Turn("t2", "gpt-6.3-astra") + Request("r-new-2", "t2", 3150) +
+        Row("token_usage_record", new { response_id = "no-usage", turn_id = "t1" }) +
+        Request("outside", "t2", 4200, "another"));
+      var coverage = reader.Poll();
+      var details = new List<StatusbarDetailRow>();
+      coverage.AddRows(details);
+      Require(coverage is { Requests:4, Priced:1, MissingModel:true, MissingUsage:true } &&
+        coverage.ByModel.Sum(m => m.Requests) == coverage.Requests &&
+        details.Single(r => r.Label == "gpt-6.3-astra") is { RequestCountText:"2 次", Value:"未定价" } &&
+        details.Single(r => r.Label == sol) is { RequestCountText:"2 次", Value:"0.00217–0.00242 美元（部分）" } &&
+        details.Single(r => r.IsModelTotal) is { RequestCountText:"4 次", Value:"0.00217–0.00242 美元" },
+        "Unpriced responses, partially measured models, duplicates and unrelated requests reconcile with the total");
       File.WriteAllText(file, Header("different-provider") + Turn("t1", sol) + first);
-      Require(new StatusbarCostReader(file, "main").Poll() is { Priced:0, MissingModel:true },
+      Require(new StatusbarCostReader(file, "main").Poll() is { Priced:0, MissingModel:true, ByModel: [{ Requests: 1, NoRate: 1 }] },
         "A matching model alias at a different provider does not acquire an OpenAI charge");
+      File.WriteAllText(file, Header() + Turn("t1", sol) + first +
+        Row("turn_context", new { turn_id = "unsupported", model = sol, service_tier = "unknown-tier" }) +
+        Request("r-other-tier", "unsupported", 2100));
+      var tiers = reader.Poll();
+      var tierRows = new List<StatusbarDetailRow>();
+      tiers.AddRows(tierRows);
+      Require(tiers is { Requests:2, Priced:1, ByModel:[{ Requests:2, NoRate:1 }] } &&
+        tierRows.Single(r => r.Label == sol) is { RequestCountText:"2 次", Value:"0.00217–0.00242 美元（部分）" } &&
+        tierRows.Single(r => r.IsModelTotal).Value == "0.00217–0.00242 美元",
+        "Different price coverage for the same model produces a single row with a partial subtotal");
+      File.WriteAllText(file, Header() + Request("odd", "unknown", 1050, responseModel:"unsafe\nlabel") +
+        string.Concat(Enumerable.Range(1, 70).Select(i => Request($"unique-{i}", "unknown", 1050 * (i + 1), responseModel:$"model-{i}"))));
+      var bounded = reader.Poll();
+      Require(bounded is { Requests:71, Priced:0, ByModel.Count:65 } &&
+        bounded.ByModel.Any(m => m.Model == "未知模型") && bounded.ByModel.Any(m => m.Model == "其他模型") &&
+        bounded.ByModel.Sum(m => m.Requests) == 71, "Untrusted model names and excess rows stay bounded without losing requests");
       File.WriteAllText(file, Header(id:"other") + Turn("t1", astra) + first);
       Require(reader.Poll().Requests == 0, "A replaced file is reverified on its own handle before any charging");
       var original = Header() + Turn("t1", sol) + first;
@@ -402,6 +437,13 @@ internal static class ManagerA17MetricsSelfTest
     Require(ordinary.Single(r => r.Label == "API 参考费用").Value == "1,072.46 美元" &&
       ordinary.Single(r => r.Label == "model-a").Value == "1,000.12 美元" &&
       ordinary.Single(r => r.Label == "model-b").Value == "72.34 美元", "Ordinary totals and model rows use cents and digit grouping");
+    var partial = Rows(new("gpt-6-astra", 2000, 401.81m, 401.81m), new("gpt-6.2-astra", 3400, 312.10m, 312.10m),
+      new("gpt-6.3-astra", 700, 0, 0, NoRate:700));
+    Require(partial.Single(r => r.IsModelTotal) is { Label:"合计", RequestCountText:"6,100 次", Value:"713.91 美元" } &&
+      partial.Single(r => r.Label == "gpt-6.3-astra") is { RequestCountText:"700 次", Value:"未定价" } &&
+      partial.Any(r => r.Label == "已核算 / 已读" && r.Value.Contains("5,400 / 6,100")) &&
+      partial.Any(r => r.Label == "未计入小计" && r.Value.Contains("700 次")),
+      "The summary counts every request and sums only verified charges");
     Require(Rows(new StatusbarModelCost("model-a", 1, 0, 0)).First().Value == "0.00 美元" &&
       Rows(new StatusbarModelCost("model-a", 1, .000000025m, .000000025m)).First().Value == "0.00000003 美元" &&
       Rows(new StatusbarModelCost("model-a", 1, .000000025m, .00000003m)).First().Value == "0.00000002–0.00000003 美元" &&
