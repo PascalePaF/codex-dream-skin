@@ -212,35 +212,51 @@ internal sealed class StatusbarCostReader(string path, string thread)
       if (_responses.Contains(response)) return;
       if (_responses.Count == MaxRequests) { _partial = _requestLimit = true; return; }
       _responses.Add(response);
+      // Attribute every unique request before examining its usage or looking up a price.
+      // The response model takes precedence over the model selected at the start of the turn.
+      Plan plan = default;
+      if (Text(payload, "turn_id") is { } turnId) _turns.TryGetValue(turnId, out plan);
+      var model = Text(payload, "model") ?? plan.Model;
       if (Object(payload, "thread_token_usage", out var cumulative) && Number(cumulative, "total_tokens") is { } total)
         _latestTotal = total;
-      if (!Object(payload, "usage", out var usage)) { _missingUsage = true; return; }
+      if (!Object(payload, "usage", out var usage)) { CountRequest(model, null, missingUsage: true); return; }
       var input = Number(usage, "input_tokens"); var output = Number(usage, "output_tokens");
       var cached = Number(usage, "cached_input_tokens"); var writes = Number(usage, "cache_write_input_tokens");
       var reported = Number(usage, "total_tokens");
       if (input is not >= 0 || output is not >= 0 ||
           (reported.HasValue && reported != (decimal)input.Value + output.Value))
-      { _missingUsage = true; return; }
+      { CountRequest(model, null, missingUsage: true); return; }
       _observedTokens += (decimal)input.Value + output.Value;
       if (cached is not >= 0 || cached > input || writes < 0 || writes > input - cached || (writes == null && input != cached))
-      { _missingUsage = true; return; }
-      Plan plan = default;
-      if (Text(payload, "turn_id") is { } turnId) _turns.TryGetValue(turnId, out plan);
-      var model = Text(payload, "model") ?? plan.Model;
+      { CountRequest(model, null, missingUsage: true); return; }
       var tier = Text(payload, "service_tier") ?? plan.Tier;
       var retention = Text(payload, "prompt_cache_retention") ?? plan.Retention;
       var provider = Text(payload, "model_provider") ?? plan.Provider ?? _provider;
-      if (provider != null && !provider.Equals("openai", StringComparison.OrdinalIgnoreCase)) { _missingPrice = true; return; }
+      if (provider != null && !provider.Equals("openai", StringComparison.OrdinalIgnoreCase)) { CountRequest(model, null); return; }
       DateTimeOffset? when = root.TryGetProperty("timestamp", out var stamp) && stamp.ValueKind == JsonValueKind.String &&
         stamp.TryGetDateTimeOffset(out var time) ? time : null;
       var quote = StatusbarApiPricing.Quote(model, tier, retention, when, input, cached, writes, output);
-      if (quote == null || model == null) { _missingPrice = true; return; }
-      _modelCosts.TryGetValue(model, out var subtotal);
-      _modelCosts[model] = new(model, subtotal.Requests + 1, subtotal.Low + quote.Value.Low,
-        subtotal.High + quote.Value.High);
+      CountRequest(model, quote);
+      if (quote == null) return;
       if (tier is null or "auto") _assumedStandard = true; else _recordedTier = true;
     }
     catch (JsonException) { if (kind == Record.Usage) _partial = _missingUsage = true; }
+  }
+
+  private void CountRequest(string? model, StatusbarCostRange? quote, bool missingUsage = false)
+  {
+    // Model names come from the local record. Bound both label length and the number of
+    // rows, and keep arbitrary text and control characters out of the status popup.
+    var key = model is { Length: > 0 and <= 96 } &&
+      model.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.' or '_' or '/' or ':' or '+') ? model : "未知模型";
+    if (_modelCosts.Count >= 64 && !_modelCosts.ContainsKey(key)) key = "其他模型";
+    _modelCosts.TryGetValue(key, out var previous);
+    bool noRate = !missingUsage && quote == null;
+    _missingUsage |= missingUsage;
+    _missingPrice |= noRate;
+    _modelCosts[key] = new(key, previous.Requests + 1, previous.Low + (quote?.Low ?? 0),
+      previous.High + (quote?.High ?? 0), previous.NoRate + (noRate ? 1 : 0),
+      previous.MissingUsage + (missingUsage ? 1 : 0));
   }
 
   private void ReadProvider(ReadOnlySpan<byte> line)

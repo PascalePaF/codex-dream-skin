@@ -58,6 +58,7 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
   private StatusbarChip _page;
   private readonly record struct Cell(string Text, Font Font, Color Ink, int Left, int Right, bool AlignRight = false);
   private readonly List<Cell[]> _lines = [];
+  private int _modelTotalLine = -1;
   private double[] _speeds = [];
   private string? _capacity;
   private int _first, _visibleRows, _wheel, _layoutWidth, _activePoint = -1;
@@ -151,6 +152,7 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
   private void LoadLines(StatusbarType t, int width)
   {
     _lines.Clear();
+    _modelTotalLine = -1;
     _capacity = null;
     var rows = ContextPage ? _data!.ContextRows : _data!.SessionRows;
     int left = t.Px(15), right = width - left, gap = t.Px(8);
@@ -160,8 +162,8 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
     int modelWidth = StatusbarDraw.TextWidth("按模型明细", t.Strong) + t.Px(3);
     foreach (var model in models)
     {
-      modelWidth = Math.Max(modelWidth, StatusbarDraw.TextWidth(model.Label, t.Normal) + t.Px(3));
-      countWidth = Math.Max(countWidth, StatusbarDraw.TextWidth(model.RequestCountText!, t.Small) + t.Px(3));
+      modelWidth = Math.Max(modelWidth, StatusbarDraw.TextWidth(model.Label, model.IsModelTotal ? t.Strong : t.Normal) + t.Px(3));
+      countWidth = Math.Max(countWidth, StatusbarDraw.TextWidth(model.RequestCountText!, model.IsModelTotal ? t.Strong : t.Small) + t.Px(3));
       moneyWidth = Math.Max(moneyWidth, StatusbarDraw.TextWidth(model.Value, t.Strong) + t.Px(3));
     }
     bool columns = models.Length > 0 && modelWidth + countWidth + moneyWidth + 2 * gap <= right - left;
@@ -182,15 +184,18 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
       section = row.Section;
       if (row.RequestCountText is { } requests)
       {
+        if (row.IsModelTotal) _modelTotalLine = _lines.Count;
+        var label = new Cell(row.Label, row.IsModelTotal ? t.Strong : t.Normal, _detailColors.Text, left, right);
+        var count = new Cell(requests, row.IsModelTotal ? t.Strong : t.Small,
+          row.IsModelTotal ? _detailColors.Text : _detailColors.MutedText, left, right, true);
+        var amount = new Cell(row.Value, t.Strong, row.IsModelTotal ? _detailColors.Accent : _detailColors.Text, left, right, true);
         if (columns)
-          _lines.Add([new(row.Label, t.Normal, _detailColors.Text, left, countLeft - gap),
-            new(requests, t.Small, _detailColors.MutedText, countLeft, countRight, true),
-            new(row.Value, t.Strong, _detailColors.Text, moneyLeft, right, true)]);
+          _lines.Add([label with { Right = countLeft - gap }, count with { Left = countLeft, Right = countRight },
+            amount with { Left = moneyLeft }]);
         else
         {
-          AddPair(new(row.Label, t.Normal, _detailColors.Text, left, right),
-            new(requests, t.Small, _detailColors.MutedText, left, right, true), t);
-          AddWrapped(new(row.Value, t.Strong, _detailColors.Text, left, right, true));
+          AddPair(label, count, t);
+          AddWrapped(amount);
         }
       }
       else if (total || section == "费用估算")
@@ -322,8 +327,11 @@ internal sealed class StatusbarDetailsWindow : NonActivatingStatusbarForm
     if (_lines.Count == 0)
       DrawText(g, "等待会话数据", t.Normal, new(margin, y, right - margin, h), _detailColors.MutedText);
     for (int i = _first; i < Math.Min(_lines.Count, _first + _visibleRows); i++, y += h)
+    {
+      if (i == _modelTotalLine && i != _first) g.DrawLine(edge, margin, y, right, y);
       foreach (var cell in _lines[i])
         DrawText(g, cell.Text, cell.Font, Rectangle.FromLTRB(cell.Left, y, cell.Right, y + h), cell.Ink, cell.AlignRight);
+    }
     if (!_nextPage.IsEmpty)
     {
       DrawText(g, $"{_first + 1}–{Math.Min(_lines.Count, _first + _visibleRows)} / {_lines.Count}", t.Small,

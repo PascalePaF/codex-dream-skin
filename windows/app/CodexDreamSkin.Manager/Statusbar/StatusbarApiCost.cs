@@ -57,8 +57,10 @@ internal static class StatusbarApiPricing
   }
 }
 
-internal readonly record struct StatusbarModelCost(string Model, int Requests, decimal Low, decimal High)
+internal readonly record struct StatusbarModelCost(string Model, int Requests, decimal Low, decimal High,
+  int NoRate = 0, int MissingUsage = 0)
 {
+  internal int Priced => Requests - NoRate - MissingUsage;
   internal StatusbarCostRange Amount => new(Low, High);
 }
 
@@ -66,7 +68,7 @@ internal sealed record StatusbarApiCost(int Requests, IReadOnlyList<StatusbarMod
   bool AssumedStandard, bool RecordedTier, bool CaughtUp, bool Incomplete, bool MissingModel, bool MissingUsage)
 {
   internal static readonly StatusbarApiCost Empty = new(0, [], false, false, true, false, false, false);
-  internal int Priced => ByModel.Sum(model => model.Requests);
+  internal int Priced => ByModel.Sum(model => model.Priced);
   internal decimal Low => ByModel.Sum(model => model.Low);
   internal decimal High => ByModel.Sum(model => model.High);
   internal bool RequestLimitReached { get; init; }
@@ -92,17 +94,29 @@ internal sealed record StatusbarApiCost(int Requests, IReadOnlyList<StatusbarMod
       rows.Add(new("公开文本价", AssumedStandard ? (RecordedTier ? "含标准档折算" : "按标准档折算") : "按记录档位", Section: overview));
       if (total.High != total.Low) rows.Add(new("金额区间", "按可用费率上下限", Section: overview));
     }
-    if (MissingModel) rows.Add(new("部分请求缺少单价", "模型或档位无匹配", Section: overview));
-    if (MissingUsage) rows.Add(new("部分用量不完整", "缺少可核实的请求明细", Section: overview));
+    var noRate = ByModel.Sum(model => model.NoRate);
+    var missingUsage = ByModel.Sum(model => model.MissingUsage);
+    if (noRate > 0) rows.Add(new("未计入小计", FormattableString.Invariant($"{noRate:N0} 次 · 未定价"), Section: overview));
+    if (MissingUsage) rows.Add(new("用量不完整", missingUsage > 0
+      ? FormattableString.Invariant($"{missingUsage:N0} 次 · 未计入小计") : "缺少可核实的请求明细", Section: overview));
     if (Requests == 0 && CaughtUp && !MissingUsage)
       rows.Add(new("计价依据", sessionTokens > 0 ? "记录缺少逐请求明细" : "等待逐请求用量", Section: overview));
 
     int modelPlaces = ModelDisplayPlaces(displayedTotal, totalPlaces);
     foreach (var model in ByModel)
     {
-      var displayed = RoundAmount(model.Amount, DisplayPlaces(model.Amount, modelPlaces));
-      rows.Add(new(model.Model, Dollars(displayed), Section: "按模型明细")
+      var subtotal = model.Priced == 0
+        ? (model.MissingUsage == 0 ? "未定价" : model.NoRate == 0 ? "缺少用量" : "未核算")
+        : Dollars(RoundAmount(model.Amount, DisplayPlaces(model.Amount, modelPlaces)));
+      if (model.Priced > 0 && model.Priced < model.Requests) subtotal += "（部分）";
+      rows.Add(new(model.Model, subtotal, Section: "按模型明细")
         { RequestCountText = FormattableString.Invariant($"{model.Requests:N0} 次") });
+    }
+    if (Requests > 0)
+    {
+      string subtotal = priced > 0 ? amount : noRate == Requests ? "未定价" : "未核算";
+      rows.Add(new(CaughtUp && !RequestLimitReached ? "合计" : "已读合计", subtotal, Section: "按模型明细")
+        { RequestCountText = FormattableString.Invariant($"{Requests:N0} 次"), IsModelTotal = true });
     }
   }
 
