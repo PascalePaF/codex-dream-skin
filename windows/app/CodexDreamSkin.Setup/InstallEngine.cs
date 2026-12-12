@@ -29,6 +29,7 @@ internal sealed class InstallEngine(ISetupRegistration registration, IManagerExi
     var stage = NewWorkspace(parent, "stage"); var backup = NewWorkspace(parent, "backup");
     var staged = new Dictionary<string, OwnedFile>(StringComparer.Ordinal);
     var replaced = new List<string>();
+    var receiptMoved = false;
     IRegistrationChange? change = null;
     var committed = false;
     try
@@ -84,15 +85,33 @@ internal sealed class InstallEngine(ISetupRegistration registration, IManagerExi
         replaced.Add(name); Fault?.Invoke("replaced:" + name);
       }
       progress?.Report(new(85, "正在创建开始菜单和卸载入口…"));
-      change.Install(); Fault?.Invoke("registered");
-      committed = true;
+      change.Install();
+      if (previous.Files.TryGetValue(InstallFiles.ReinstallReceipt, out var receipt))
+      {
+        var path = InstallFiles.At(root, InstallFiles.ReinstallReceipt);
+        InstallFiles.Verify(path, receipt);
+        File.Move(path, InstallFiles.At(backup, InstallFiles.ReinstallReceipt));
+        receiptMoved = true;
+      }
+      Fault?.Invoke("registered");
       progress?.Report(new(100, "安装完成"));
+      committed = true;
       return manifest;
     }
     catch (Exception error)
     {
       var failures = new List<Exception>();
       try { change?.Rollback(); } catch (Exception rollback) { failures.Add(rollback); }
+      if (receiptMoved)
+      {
+        try
+        {
+          var saved = InstallFiles.At(backup, InstallFiles.ReinstallReceipt);
+          InstallFiles.Verify(saved, previous.Files[InstallFiles.ReinstallReceipt]);
+          File.Move(saved, InstallFiles.At(root, InstallFiles.ReinstallReceipt));
+        }
+        catch (Exception rollback) { failures.Add(rollback); }
+      }
       foreach (var name in replaced.AsEnumerable().Reverse())
       {
         try
@@ -125,6 +144,10 @@ internal sealed class InstallEngine(ISetupRegistration registration, IManagerExi
     var root = InstallFiles.Root(requestedRoot);
     var manifest = InstallFiles.ReadManifest(root) ?? throw new IOException("此目录没有可验证的安装记录。");
     var previous = Inspect(root, Array.Empty<string>());
+    var receiptPath = InstallFiles.At(root, InstallFiles.ReinstallReceipt);
+    if (File.Exists(receiptPath) || Directory.Exists(receiptPath))
+      throw new IOException($"重装凭据名称 {InstallFiles.ReinstallReceipt} 已被占用，请保留并移走同名文件或文件夹后重试。");
+    OwnedFile? receipt = null;
     var backup = NewWorkspace(Path.GetDirectoryName(root)!, "uninstall-backup");
     var moved = new List<string>(); var change = registration.Prepare(root, manifest, legacyMigration: false);
     var committed = false;
@@ -140,13 +163,20 @@ internal sealed class InstallEngine(ISetupRegistration registration, IManagerExi
         File.Move(path, saved); moved.Add(name); Fault?.Invoke("removed:" + name);
       }
       progress?.Report(new(75, "正在移除程序入口…"));
-      change.Uninstall(); Fault?.Invoke("unregistered"); committed = true;
+      if (!IsEmptyTarget(root)) receipt = InstallFiles.WriteReinstallReceipt(root, backup);
+      change.Uninstall(); Fault?.Invoke("unregistered");
       progress?.Report(new(100, "卸载完成，壁纸和已有设置已保留"));
+      committed = true;
     }
     catch (Exception error)
     {
       var failures = new List<Exception>();
       try { change.Rollback(); } catch (Exception rollback) { failures.Add(rollback); }
+      if (receipt is not null)
+      {
+        try { InstallFiles.DeleteVerified(receiptPath, receipt); }
+        catch (Exception rollback) { failures.Add(rollback); }
+      }
       foreach (var name in moved.AsEnumerable().Reverse())
       {
         try
@@ -164,11 +194,27 @@ internal sealed class InstallEngine(ISetupRegistration registration, IManagerExi
     }
     finally
     {
-      if (committed) CleanupWorkspace(backup, previous.Files);
+      if (committed)
+      {
+        CleanupWorkspace(backup, previous.Files);
+        if (receipt is null) InstallFiles.TryDeleteEmpty(Path.Combine(root, "payload"));
+      }
       else CleanupEmptyWorkspace(backup);
     }
   }
 
+  // A2 removed its owned files but left the single empty payload directory.
+  // A same-named file, link, sibling or nested entry is not an empty target.
+  private static bool IsEmptyTarget(string root)
+  {
+    InstallFiles.Safe(root);
+    if (!Directory.Exists(root)) return true;
+    var entries = Directory.EnumerateFileSystemEntries(root).Take(2).ToArray();
+    if (entries.Length == 0) return true;
+    if (entries.Length != 1 || Path.GetFileName(entries[0]) != "payload") return false;
+    InstallFiles.Safe(entries[0]);
+    return Directory.Exists(entries[0]) && !Directory.EnumerateFileSystemEntries(entries[0]).Any();
+  }
   private sealed record Existing(InstallManifest? Manifest, Dictionary<string, OwnedFile> Files, bool Legacy);
   private static Existing Inspect(string root, IReadOnlyCollection<string> legacyHashes)
   {
@@ -181,10 +227,17 @@ internal sealed class InstallEngine(ISetupRegistration registration, IManagerExi
       files.Add(InstallFiles.Manifest, InstallFiles.Describe(InstallFiles.At(root, InstallFiles.Manifest)));
       return new(manifest, files, false);
     }
-    if (!Directory.Exists(root) || !Directory.EnumerateFileSystemEntries(root).Any()) return new(null, files, false);
+    if (IsEmptyTarget(root)) return new(null, files, false);
+    if (InstallFiles.ReadReinstallReceipt(root) is { } receipt)
+    {
+      files.Add(InstallFiles.ReinstallReceipt, receipt);
+      var retained = new Existing(null, files, false);
+      VerifyPrevious(root, retained);
+      return retained;
+    }
     var manager = InstallFiles.At(root, InstallFiles.Manager);
     if (!File.Exists(manager) || !legacyHashes.Contains(InstallFiles.Hash(manager), StringComparer.OrdinalIgnoreCase))
-      throw new IOException("该文件夹已有未知内容，请选择空文件夹或已验证的旧安装目录。");
+      throw new IOException("该目录已有文件，无法核验原安装记录。请保留原文件，选择其他空文件夹安装。");
     foreach (var name in InstallFiles.Owned.Where(name => name != InstallFiles.Manager))
       if (File.Exists(InstallFiles.At(root, name)) || Directory.Exists(InstallFiles.At(root, name)))
         throw new IOException("旧安装目录中的新程序文件名已被占用。");
@@ -192,6 +245,14 @@ internal sealed class InstallEngine(ISetupRegistration registration, IManagerExi
   }
   private static void VerifyPrevious(string root, Existing previous)
   {
+    if (previous.Files.Count == 0 && !IsEmptyTarget(root))
+      throw new IOException("空安装目录在操作期间发生变化，已停止。");
+    if (previous.Files.ContainsKey(InstallFiles.ReinstallReceipt))
+    {
+      InstallFiles.Safe(Path.Combine(root, "Updates"));
+      InstallFiles.Safe(Path.Combine(root, "payload", "native-wallpaper-cache"));
+      InstallFiles.Safe(Path.Combine(root, "payload", "preview-media-cache"));
+    }
     foreach (var (name, entry) in previous.Files) InstallFiles.Verify(InstallFiles.At(root, name), entry);
     foreach (var name in InstallFiles.Owned.Append(InstallFiles.Manifest).Where(name => !previous.Files.ContainsKey(name)))
       if (File.Exists(InstallFiles.At(root, name)) || Directory.Exists(InstallFiles.At(root, name)))
@@ -216,8 +277,7 @@ internal sealed class InstallEngine(ISetupRegistration registration, IManagerExi
   }
   private static void CleanupEmptyWorkspace(string root)
   {
-    try { InstallFiles.DeleteEmpty(Path.Combine(root, "payload")); InstallFiles.DeleteEmpty(root); }
-    catch (IOException) { }
-    catch (UnauthorizedAccessException) { }
+    InstallFiles.TryDeleteEmpty(Path.Combine(root, "payload"));
+    InstallFiles.TryDeleteEmpty(root);
   }
 }

@@ -24,6 +24,7 @@ internal static class ManagerA12UpdateSelfTest
       Downloads(Path.Combine(root, "downloads")).GetAwaiter().GetResult(); report.Add("PASS in-memory download / two SHA-256 sources / atomic cache / corrupt, oversized, redirect and cancelled streams leave no executable");
       Protocol(Path.Combine(root, "protocol")); report.Add("PASS installed manifest identity and all owned digests / tamper, replay target, traversal, duplicate JSON and reparse refusal");
       Lifecycle(Path.Combine(root, "lifecycle")).GetAwaiter().GetResult(); report.Add("PASS disabled options / check throttle / deferred idle installation / verified handoff / cancellable stop never waits for Setup");
+      CancelBeforeHandoff(Path.Combine(root, "handoff")).GetAwaiter().GetResult(); report.Add("PASS preferences changed during release recheck or reservation invalidate automatic handoff; explicit install still works");
       ReservationFailure(Path.Combine(root, "reservation")).GetAwaiter().GetResult(); report.Add("PASS unfinished edits or failed save refuse install / no manager or official client start-stop calls");
       Portable(Path.Combine(root, "portable")).GetAwaiter().GetResult(); report.Add("PASS portable run only reports available version and never guesses installation root");
     }
@@ -159,6 +160,45 @@ internal static class ManagerA12UpdateSelfTest
     await updates.StopAsync().WaitAsync(TimeSpan.FromSeconds(3));
     Require(releases == 0, "Stopping during normal IPC shutdown re-enabled manager operations.");
   }
+  private static async Task CancelBeforeHandoff(string root)
+  {
+    foreach (var action in new[] { "opt-out", "disable-check", "defer", "toggle", "reserve" })
+    {
+      var install = Installation(Path.Combine(root, action));
+      var now = DateTime.UtcNow;
+      int launched = 0, reservations = 0, released = 0;
+      var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      using var http = new HttpFixture();
+      using var updates = new ManagerUpdateCoordinator("V1.0.0.A12", install.Executable, new GitHubUpdateClient(http),
+        () => true, async _ =>
+        {
+          reservations++;
+          if (action == "reserve") { entered.TrySetResult(); await resume.Task; }
+          return true;
+        }, () => released++, _ => launched++, () => now);
+      updates.Start(true, true, false);
+      await updates.CheckAsync();
+      Require(updates.Status.Ready, "Could not prepare update cancellation fixture.");
+      if (action != "reserve") http.BeforeMetadata = () => { entered.TrySetResult(); return resume.Task; };
+      var pending = updates.TickAsync();
+      await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+      if (action == "defer" || action == "reserve") await updates.DeferAsync();
+      else updates.SetOptions(action != "disable-check", action == "disable-check");
+      if (action == "toggle") updates.SetOptions(true, true);
+      now = now.AddSeconds(31);
+      resume.TrySetResult();
+      await pending.WaitAsync(TimeSpan.FromSeconds(5));
+      Require(launched == 0 && reservations == released && !updates.Status.Busy && updates.Status.Ready &&
+        updates.Status.CanInstall && !updates.Status.Error, $"A superseded update attempt survived {action}: {updates.Status}");
+      if (action != "toggle") await updates.TickAsync();
+      Require(launched == 0, $"An automatic retry ignored {action}.");
+      await updates.InstallAsync();
+      Require(launched == 1, $"Explicit install was lost after {action}.");
+      await updates.StopAsync();
+    }
+  }
+
   private static async Task ReservationFailure(string root)
   {
     var install = Installation(root); var launched = false; var reserved = 0;
@@ -199,6 +239,7 @@ internal static class ManagerA12UpdateSelfTest
     public readonly List<string> Seen = new();
     public object[] Releases;
     public bool ApiRedirect, BadSetup, BadChecksums, Oversized, HoldSetup;
+    public Func<Task>? BeforeMetadata;
     public Uri? Redirect;
     public readonly TaskCompletionSource<bool> SetupEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public HttpFixture() { Releases = new object[] { Release("V1.0.0.A13") }; }
@@ -216,6 +257,7 @@ internal static class ManagerA12UpdateSelfTest
       var uri = request.RequestUri!; Seen.Add(uri.AbsoluteUri);
       if (uri == GitHubUpdateClient.ReleasesUri)
       {
+        if (BeforeMetadata != null) await BeforeMetadata();
         if (ApiRedirect) return Moved(new Uri("https://example.com/releases"));
         return Bytes(JsonSerializer.SerializeToUtf8Bytes(Releases));
       }

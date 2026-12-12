@@ -120,7 +120,7 @@ internal sealed class CodexStatusbarRuntime : IDisposable
           {
             try
             {
-              source ??= new CodexStatusbarSource();
+              source ??= new CodexStatusbarSource(token);
               return source.ReadForHeader(currentTitle);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or

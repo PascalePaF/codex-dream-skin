@@ -88,6 +88,7 @@ internal static class SetupSelfTest
     engine.Fault = null; engine.UninstallAsync(install).GetAwaiter().GetResult();
     Require(!registration.Installed && InstallFiles.Owned.Append(InstallFiles.Manifest).All(name => !File.Exists(InstallFiles.At(install, name))), "Owned program files remain after uninstall.");
     Require(File.ReadAllText(userFile) == "source-media-never-delete" && File.ReadAllText(settings) == "user-settings" && File.ReadAllText(unrelated) == "not-owned", "Uninstall touched user data."); Pass("uninstall removes only manifest-owned files and preserves all user data");
+    CheckReinstall(root, one, two, Pass);
     Render(root, one, uninstall: false); Render(root, one, uninstall: true); Render(root, one, uninstall: false, compact: true);
     Pass("modern install/uninstall offscreen render / nonempty pixels / no HWND / compact high-DPI footer bounds");
     Pass("all isolated installer checks complete; no registry writes, real process control or user windows"); return 0;
@@ -97,6 +98,111 @@ internal static class SetupSelfTest
       File.AppendAllText(log, "FAIL " + exception + Environment.NewLine);
       throw;
     }
+  }
+  private static void CheckReinstall(string root, SetupPayload one, SetupPayload two, Action<string> pass)
+  {
+    var registration = new FakeRegistration(); var exit = new FakeExit();
+    var engine = new InstallEngine(registration, exit);
+    InstallManifest Install(string path) => engine.InstallAsync(path, two).GetAwaiter().GetResult();
+    void RejectChangeWhileStaging(string path, Action change)
+    {
+      var changed = false;
+      var package = new SetupPayload { SelfPath = two.SelfPath, Metadata = two.Metadata, Open = name =>
+      {
+        if (!changed) { change(); changed = true; }
+        return two.Open(name);
+      } };
+      Reject(() => engine.InstallAsync(path, package).GetAwaiter().GetResult());
+      Require(changed && !registration.Installed && !File.Exists(InstallFiles.At(path, InstallFiles.Manifest)),
+        "Staging did not recheck the original target.");
+    }
+    void Uninstall(string path) => engine.UninstallAsync(path).GetAwaiter().GetResult();
+    var clean = Path.Combine(root, "reinstall-clean", "App");
+    var first = engine.InstallAsync(clean, one).GetAwaiter().GetResult();
+    Uninstall(clean);
+    var fresh = Install(clean);
+    Require(fresh.InstallationId != first.InstallationId && registration.Installed && exit.Calls == 1,
+      "Reinstall must create a new identity without trying to close an absent manager.");
+    Uninstall(clean);
+    Require(!Directory.Exists(clean) || !Directory.EnumerateFileSystemEntries(clean).Any(), "Empty uninstall left files or directories.");
+    pass("clean install / uninstall / reinstall / uninstall in the same directory");
+
+    var old = Path.Combine(root, "reinstall-a2", "App");
+    var payload = Path.Combine(old, "payload");
+    Directory.CreateDirectory(payload);
+    var cache = Path.Combine(payload, "native-wallpaper-cache", "import-queue-state.json");
+    Directory.CreateDirectory(Path.GetDirectoryName(cache)!); File.WriteAllText(cache, "preserve");
+    var unknown = Snapshot(old);
+    try { Install(old); throw new InvalidOperationException("An unverified cache was adopted."); }
+    catch (IOException error) { Require(error.Message.Contains("保留") && error.Message.Contains("空文件夹"), "No safe guidance for old unverified data."); }
+    Require(Equal(unknown, Snapshot(old)), "Unverified cached data changed.");
+    File.Delete(cache); Directory.Delete(Path.GetDirectoryName(cache)!);
+    var extra = Path.Combine(old, "extra"); Directory.CreateDirectory(extra);
+    Reject(() => Install(old)); Directory.Delete(extra);
+    Directory.Delete(payload);
+    var target = Path.Combine(root, "payload-target"); Directory.CreateDirectory(target);
+    CreateJunction(payload, target);
+    try { Reject(() => Install(old)); Require(!Directory.EnumerateFileSystemEntries(target).Any(), "Wrote through a payload junction."); }
+    finally { Directory.Delete(payload, recursive: false); }
+    Directory.CreateDirectory(payload);
+    var during = Path.Combine(payload, "arrived-during-staging.txt");
+    RejectChangeWhileStaging(old, () => File.WriteAllText(during, "preserve"));
+    Require(File.ReadAllText(during) == "preserve", "Staging removed a new user file."); File.Delete(during);
+    Install(old);
+    pass("A2 empty payload accepted only as a single ordinary empty directory / old data and junctions refused");
+
+    Directory.CreateDirectory(Path.GetDirectoryName(cache)!); File.WriteAllText(cache, "queue");
+    var update = Path.Combine(old, "Updates", "preserve.bin");
+    Directory.CreateDirectory(Path.GetDirectoryName(update)!); File.WriteAllText(update, "retained update");
+    var personal = Path.Combine(old, "notes.txt"); File.WriteAllText(personal, "untouched");
+    var receipt = InstallFiles.At(old, InstallFiles.ReinstallReceipt);
+    File.WriteAllText(receipt, "unrelated");
+    var before = Snapshot(old);
+    Reject(() => Uninstall(old));
+    Require(registration.Installed && Equal(before, Snapshot(old)), "Uninstall overwrote an unrelated receipt or failed to roll back.");
+    File.Delete(receipt);
+    Uninstall(old);
+    var proof = File.ReadAllBytes(receipt); var retained = Snapshot(old);
+    Require(InstallFiles.ReadManifest(old) is null && !registration.Installed, "Retained data still looks installed.");
+    var exits = exit.Calls;
+    var other = Path.Combine(root, "reinstall-other", "App"); Directory.CreateDirectory(other);
+    File.Copy(receipt, Path.Combine(other, Path.GetFileName(receipt)));
+    Reject(() => Install(other));
+    var damaged = proof.ToArray(); damaged[damaged.Length / 2] ^= 1;
+    File.WriteAllBytes(receipt, damaged); Reject(() => Install(old));
+    File.WriteAllBytes(receipt, new byte[65536]); Reject(() => Install(old));
+    File.WriteAllBytes(receipt, proof);
+    RejectChangeWhileStaging(old, () => File.WriteAllBytes(receipt, damaged));
+    Require(File.ReadAllBytes(receipt).SequenceEqual(damaged), "Receipt changed during staging was overwritten.");
+    File.WriteAllBytes(receipt, proof);
+    var linkedCache = Path.Combine(payload, "preview-media-cache");
+    CreateJunction(linkedCache, target);
+    try { Reject(() => Install(old)); Require(!Directory.EnumerateFileSystemEntries(target).Any(), "Reused a redirected cache."); }
+    finally { Directory.Delete(linkedCache, recursive: false); }
+    var conflict = InstallFiles.At(old, InstallFiles.Manager); File.WriteAllText(conflict, "user-owned");
+    Reject(() => Install(old)); Require(File.ReadAllText(conflict) == "user-owned", "Occupied manager file overwritten."); File.Delete(conflict);
+    Require(Equal(retained, Snapshot(old)) && !registration.Installed && exits == exit.Calls, "Invalid proof or conflict touched installation.");
+    pass("receipt collision blocks uninstall / moved, altered, oversized proof and occupied target rejected");
+    pass("empty target and proof rechecked after staging / retained cache junction rejected");
+
+    using (var locked = new FileStream(receipt, FileMode.Open, FileAccess.Read, FileShare.Read))
+      Reject(() => Install(old));
+    Require(!registration.Installed && Equal(retained, Snapshot(old)), "Locked receipt did not roll back registration and files.");
+    foreach (var fault in new[] { "replaced:" + InstallFiles.Manager, "registered" })
+    {
+      var injected = false;
+      engine.Fault = point => { if (point == fault) { injected = true; throw new IOException("injected reinstall failure"); } };
+      Reject(() => Install(old));
+      Require(injected && Equal(retained, Snapshot(old)) && !registration.Installed, "Failed reinstall lost the retry proof or user data.");
+    }
+    engine.Fault = null;
+    Install(old);
+    Require(registration.Installed && exits == exit.Calls && !File.Exists(receipt) &&
+      File.ReadAllText(cache) == "queue" && File.ReadAllText(update) == "retained update" && File.ReadAllText(personal) == "untouched",
+      "Reinstall changed retained content, left a stale receipt or contacted a missing manager.");
+    Uninstall(old); Install(old);
+    Require(!File.Exists(receipt) && File.ReadAllText(cache) == "queue", "Repeated reinstall failed.");
+    pass("cache, Updates and unrelated files retained / failed reinstall rolls back / retry succeeds twice");
   }
   private static SetupPayload Payload(string directory, string id)
   {

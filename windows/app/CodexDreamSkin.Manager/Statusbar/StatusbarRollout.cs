@@ -10,9 +10,12 @@ internal sealed class StatusbarRollout
 {
   private const int TailBudget = 4 * 1024 * 1024;
   private const int MaxLine = 1024 * 1024;
+  private const int MaxBackfillBlocks = 16;
   private readonly string _file;
   private readonly string _thread;
   private long _offset;
+  private long _backfillEnd;
+  private int _backfillBlocks;
   private long _seenLength = -1;
   private readonly byte[] _fileSample = new byte[SHA256.HashSizeInBytes];
   private DateTime _seenCreation, _seenWrite;
@@ -23,8 +26,9 @@ internal sealed class StatusbarRollout
 
   public StatusbarRollout(string path, string thread) { _file = path; _thread = thread; State = new(thread); }
 
-  public bool Poll()
+  public bool Poll(CancellationToken stop = default)
   {
+    stop.ThrowIfCancellationRequested();
     FileStream stream;
     try { stream = new FileStream(_file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 32768); }
     catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException)
@@ -34,10 +38,10 @@ internal sealed class StatusbarRollout
       State = new(_thread);
       return false;
     }
-    using (stream) return Poll(stream);
+    using (stream) return Poll(stream, stop);
   }
 
-  private bool Poll(FileStream stream)
+  private bool Poll(FileStream stream, CancellationToken stop)
   {
     var length = stream.Length;
     var creation = File.GetCreationTimeUtc(stream.SafeFileHandle);
@@ -49,7 +53,11 @@ internal sealed class StatusbarRollout
       SampleFile(stream, _seenLength, checkpoint);
       continues = checkpoint.SequenceEqual(_fileSample);
     }
-    if (continues && length == _seenLength && write == _seenWrite) return _accepted;
+    if (continues && length == _seenLength && write == _seenWrite)
+    {
+      if (_accepted) Backfill(stream, stop);
+      return _accepted;
+    }
     bool reopen = !continues || length == _seenLength || length - _offset > TailBudget;
     if (reopen || !_accepted)
     {
@@ -57,9 +65,11 @@ internal sealed class StatusbarRollout
         ? State.History.Snapshot() : null;
       _accepted = IsDesktopThread(stream, _thread);
       State = new(_thread);
-      if (_accepted && earlier != null) State.History.RetainEarlierMeasurements(earlier);
+      if (_accepted && earlier != null) State.History.HoldBeforeGap(earlier);
       _offset = Math.Max(0, length - TailBudget);
       _skipLine = _offset > 0;
+      _backfillEnd = _offset;
+      _backfillBlocks = 0;
       if (_skipLine) State.History.MarkPartial();
     }
     if (_accepted) ReadNewLines(stream, length);
@@ -67,7 +77,44 @@ internal sealed class StatusbarRollout
     _seenLength = length;
     _seenWrite = write;
     _seenCreation = creation;
+    if (_accepted) Backfill(stream, stop);
     return _accepted;
+  }
+
+  // One earlier block per existing background poll, at most 64 MiB per open. No task,
+  // file handle or payload buffer survives a poll. Each subsequent poll checks that
+  // the stream still belongs to the same desktop thread before resuming this cursor.
+  private void Backfill(FileStream stream, CancellationToken stop)
+  {
+    if (_backfillEnd <= 0 || _backfillBlocks >= MaxBackfillBlocks || !State.History.NeedsMeasurements) return;
+    stop.ThrowIfCancellationRequested();
+    int count = (int)Math.Min(_backfillEnd, TailBudget);
+    long start = _backfillEnd - count;
+    var buffer = ArrayPool<byte>.Shared.Rent(count);
+    try
+    {
+      stream.Position = start;
+      stream.ReadExactly(buffer, 0, count);
+      var block = buffer.AsSpan(0, count);
+      // Parse this window forwards so its newest valid measurement wins. Give the
+      // leading fragment to the next (older) block only if the whole line can fit.
+      int first = start == 0 ? 0 : block.IndexOf((byte)'\n') + 1;
+      long nextEnd = start + (first <= MaxLine + 1 ? first : 0);
+      var older = new RolloutStreamState(_thread);
+      for (int offset = first; offset < count;)
+      {
+        stop.ThrowIfCancellationRequested();
+        int size = block[offset..].IndexOf((byte)'\n');
+        if (size < 0) break;
+        if (size is > 0 and <= MaxLine) older.ObserveRecord(buffer.AsMemory(offset, size));
+        offset += size + 1;
+      }
+      stop.ThrowIfCancellationRequested();
+      State.History.RetainEarlierMeasurements(older.History.Snapshot());
+      _backfillEnd = nextEnd;
+      _backfillBlocks++;
+    }
+    finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
   }
 
   // A fast rewrite on NTFS can preserve both timestamps and length. Sample the header
@@ -115,6 +162,8 @@ internal sealed class StatusbarRollout
         }
         if (!_skipLine && relative is > 0 and <= MaxLine)
           State.ObserveRecord(buffer.AsMemory(consumed, relative));
+        else if (_skipLine && consumed == 0 && _offset == _backfillEnd && relative <= MaxLine)
+          _backfillEnd += relative + 1; // Recover the line straddling the initial tail boundary.
         else if (relative > MaxLine && (_offset != 0 || consumed != 0)) State.History.MarkPartial();
         _skipLine = false;
         consumed += relative + 1;

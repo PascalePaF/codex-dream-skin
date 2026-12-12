@@ -97,11 +97,78 @@ internal static class ManagerA17MetricsSelfTest
       StateDatabase.SummarizeChildren([new("a", null, long.MaxValue), new("b", null, 12)]) is { Tokens: null },
       "Bounded child lookup and saturating count validation");
     CheckVisibleSession();
+    CheckReopenedRollout();
     CheckChildContextAndHistory();
     CheckRequestCache();
     CheckLatestMeasurements();
     CheckApiPricingAndRollout();
     CheckModelCostDisplay();
+  }
+
+  private static void CheckReopenedRollout()
+  {
+    const int block = 4 * 1024 * 1024;
+    const string id = "00000000-0000-7000-8000-000000000091";
+    var file = Path.GetTempFileName();
+    static string Row(string type, object payload) => JsonSerializer.Serialize(new { type, payload }) + "\n";
+    static string Text(int count) => Row("event_msg", new { type = "item_completed", turn_id = "one",
+      started_at_ms = 1000, completed_at_ms = 2000, content_token_count = count, item = new { type = "AgentMessage", id = $"text-{count}" } });
+    static string Hit(int cached, string thread = id) => Row("token_usage_record", new { thread_id = thread,
+      turn_id = "one", usage = new { input_tokens = 100, cached_input_tokens = cached, output_tokens = 10 } });
+    void Gap(int bytes)
+    {
+      using var output = new FileStream(file, FileMode.Append, FileAccess.Write);
+      output.Seek(bytes - 1, SeekOrigin.Current);
+      output.WriteByte((byte)'\n');
+    }
+    static StatusbarDashboard Read(StatusbarRollout reader)
+    {
+      Require(reader.Poll(), "Expected a verified desktop rollout");
+      return StatusbarDashboard.From(new(CodexStatusbarReading.From(reader.State, null), "当前会话"), new());
+    }
+    var header = Row("session_meta", new { id, originator = "Codex Desktop" });
+    try
+    {
+      File.WriteAllText(file, header + Text(30) + Hit(90) + Hit(0) + Hit(80, "other"));
+      Gap(block + 1024);
+      var reopened = new StatusbarRollout(file, id);
+      Require(Read(reopened) is { SpeedValue: "30 tok/s", CachedInputValue: "0%", SpeedHistory.Count: 1 },
+        "Reopening a long desktop conversation recovers its own last text and a genuine zero cache hit");
+      File.AppendAllText(file, Text(44));
+      Require(Read(new(file, id)) is { SpeedValue: "44 tok/s", CachedInputValue: "0%" },
+        "Backfill cannot override a newer text sample while restoring cache");
+      File.WriteAllText(file, header + Text(55) + Hit(80));
+      Gap(2 * block + 512);
+      File.AppendAllText(file, Hit(0));
+      var deep = new StatusbarRollout(file, id);
+      Require(Read(deep) is { SpeedValue: "— tok/s", CachedInputValue: "0%" }, "Defer deep recovery beyond one chunk");
+      var cancelled = false;
+      try { deep.Poll(new CancellationToken(canceled: true)); }
+      catch (OperationCanceledException) { cancelled = true; }
+      Require(cancelled && deep.State.History.Snapshot().Samples.Count == 0, "Cancellation publishes no pending sample");
+      Require(Read(deep) is { SpeedValue: "55 tok/s", CachedInputValue: "0%", SpeedHistory.Count: 1 },
+        "A second bounded poll on an unchanged file fills speed without replacing a newer zero hit");
+      File.WriteAllText(file, header + Text(60) + Hit(25));
+      Gap(block - 24);
+      Require(Read(new(file, id)) is { SpeedValue: "60 tok/s", CachedInputValue: "25%" },
+        "A complete measurement crossing the tail boundary is recovered exactly once");
+      File.WriteAllText(file, header + Text(70) + Hit(40));
+      Gap(2 * block + 512);
+      var interrupted = new StatusbarRollout(file, id);
+      Require(Read(interrupted).SpeedValue == "— tok/s", "Defer deep recovery beyond one chunk");
+      File.WriteAllText(file, header.Replace(id, "other", StringComparison.Ordinal));
+      Require(!interrupted.Poll() && interrupted.State.History.Snapshot() is { Samples.Count: 0, LastMeasuredCache: null },
+        "Replacement during recovery discards pending work before publishing any sample");
+      File.WriteAllText(file, header + Text(32) + Hit(80));
+      var warm = new StatusbarRollout(file, id);
+      Require(Read(warm) is { SpeedValue: "32 tok/s", CachedInputValue: "80%" }, "Read before the large append");
+      File.AppendAllText(file, Text(40) + Hit(0));
+      Gap(2 * block + 512);
+      Require(Read(warm) is { SpeedValue: "32 tok/s", CachedInputValue: "80%" } &&
+        Read(warm) is { SpeedValue: "40 tok/s", CachedInputValue: "0%" },
+        "Retain valid measurements while the gap is scanned, then promote newer records hidden within it");
+    }
+    finally { File.Delete(file); }
   }
 
   private static void CheckRequestCache()
@@ -497,6 +564,8 @@ internal static class ManagerA17MetricsSelfTest
       Require(source.ReadForHeader("Same") is { Source: "当前会话", Reading.Total: 300 }, "IPC disambiguates only a matching title");
       Require(StatusbarDashboard.From(source.ReadForHeader("Same"), new()) is { SpeedValue: "— tok/s", CachedInputValue: "—%",
         AverageSpeedValue: null, SpeedHistory.Count: 0 }, "Switching to a verified empty thread clears the previous speed, average and trend");
+      Require(StatusbarDashboard.From(source.ReadForHeader("Known"), new()) is { SpeedValue: "30 tok/s", CachedInputValue: "99.5%" },
+        "Returning from another thread reopens and recovers both measurements outside the tail");
       Require(source.ReadForHeader("Other") is { Source: "等待当前会话记录", Reading.Total: null }, "Unknown visible title clears stale data");
       Follow(ids[0], "one");
       Require(source.ReadForHeader("Same") is { Source: "等待当前会话记录", Reading.Total: null }, "IPC with different title cannot select a duplicate");

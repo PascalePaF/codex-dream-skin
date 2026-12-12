@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -13,6 +14,7 @@ internal static class InstallFiles
   public const string Icon = "codex-dream-skin.ico";
   public const string License = "codex-dream-skin.LICENSE.txt";
   public const string Manifest = "codex-dream-skin.install.json";
+  public const string ReinstallReceipt = "codex-dream-skin.reinstall";
   public const string DefaultRoot = @"D:\EnglishDownloadInstallPath\Codex-Dynamic-Skin\App";
   public static readonly string[] Owned = { Manager, Setup, Icon, License };
   public static readonly JsonSerializerOptions Json = new()
@@ -33,7 +35,7 @@ internal static class InstallFiles
   }
   public static string At(string root, string relative)
   {
-    if (!Owned.Contains(relative, StringComparer.Ordinal) && relative != Manifest)
+    if (!Owned.Contains(relative, StringComparer.Ordinal) && relative != Manifest && relative != ReinstallReceipt)
       throw new IOException("安装清单包含不属于程序的文件。");
     var path = Path.GetFullPath(Path.Combine(root, relative));
     if (!path.StartsWith(root.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) throw new IOException("安装路径越界。");
@@ -76,12 +78,52 @@ internal static class InstallFiles
       throw new IOException("程序文件已发生变化，安装器已停止，以免覆盖其他文件：" + Path.GetFileName(path));
   }
   public static OwnedFile Describe(string path) => new(new FileInfo(path).Length, Hash(path));
+  // An uninstalled directory has no active manifest. Only the same Windows
+  // account, product and exact original root may reuse its retained files.
+  // This proof never authorizes replacing a file or contacting a process.
+  private static readonly byte[] ReceiptPurpose = Encoding.UTF8.GetBytes(ProductId + "/reinstall/v1");
+  private static byte[] ReceiptRoot(string root) => Encoding.UTF8.GetBytes(root.ToUpperInvariant());
+  private static OwnedFile DescribeReceipt(byte[] bytes) =>
+    new(bytes.Length, Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant());
+  public static OwnedFile WriteReinstallReceipt(string root, string workspace)
+  {
+    var path = At(root, ReinstallReceipt); var staged = At(workspace, ReinstallReceipt);
+    var bytes = ProtectedData.Protect(ReceiptRoot(root), ReceiptPurpose, DataProtectionScope.CurrentUser);
+    var entry = DescribeReceipt(bytes);
+    using (var output = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+    { output.Write(bytes); output.Flush(flushToDisk: true); }
+    Verify(staged, entry);
+    try { Safe(path); File.Move(staged, path); }
+    catch { DeleteVerified(staged, entry); throw; }
+    return entry;
+  }
+  public static OwnedFile? ReadReinstallReceipt(string root)
+  {
+    var path = At(root, ReinstallReceipt);
+    if (!File.Exists(path)) return null;
+    using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+    const string invalid = "无法核验原安装目录。请保留原文件，选择其他空文件夹安装。";
+    if (input.Length is < 1 or > 4096) throw new IOException(invalid);
+    var bytes = new byte[(int)input.Length]; input.ReadExactly(bytes);
+    try
+    {
+      var original = ProtectedData.Unprotect(bytes, ReceiptPurpose, DataProtectionScope.CurrentUser);
+      if (!original.SequenceEqual(ReceiptRoot(root))) throw new IOException(invalid);
+    }
+    catch (CryptographicException error) { throw new IOException(invalid, error); }
+    return DescribeReceipt(bytes);
+  }
   public static void DeleteVerified(string path, OwnedFile expected)
   { Verify(path, expected); File.Delete(path); }
-  public static void DeleteEmpty(string path)
+  public static void TryDeleteEmpty(string path)
   {
-    Safe(path);
-    if (Directory.Exists(path) && !Directory.EnumerateFileSystemEntries(path).Any()) Directory.Delete(path, recursive: false);
+    try
+    {
+      Safe(path);
+      if (Directory.Exists(path) && !Directory.EnumerateFileSystemEntries(path).Any()) Directory.Delete(path, recursive: false);
+    }
+    catch (IOException) { }
+    catch (UnauthorizedAccessException) { }
   }
 }
 

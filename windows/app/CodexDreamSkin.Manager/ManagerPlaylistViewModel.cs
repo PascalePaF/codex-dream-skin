@@ -256,8 +256,7 @@ internal sealed partial class ManagerViewModel
   {
     if (IsApplying || IsBatchEditing || IsCacheBusy || IsUpdateReserved || _recyclingProjects.Count != 0) return "等待当前操作完成";
     if (!ClientRunning) return "等待 Codex 打开";
-    if (IsPaused || WallpaperAutomaticallyPaused) return "壁纸暂停，轮播计时已暂停";
-    return null;
+    return _service.PlaybackHoldReason;
   }
   private async Task AdvancePlaylistAsync(PlaybackSession session, CancellationToken token)
   {
@@ -293,12 +292,18 @@ internal sealed partial class ManagerViewModel
       var item = eligible.First(entry => string.Equals(WallpaperLibraryState.KeyFor(entry), next, StringComparison.OrdinalIgnoreCase));
       WallpaperPresentation presentation;
       lock (_presentationGate) presentation = _presentations.GetValueOrDefault(next, WallpaperPresentation.Default);
-      var success = await ApplySnapshotAsync(item, presentation, token, scheduled: true);
+      var result = await ApplySnapshotAsync(item, presentation, token, ApplySource.Playlist);
       token.ThrowIfCancellationRequested();
-      if (!success)
+      if (result != ApplyResult.Succeeded)
       {
-        if (IsPaused || WallpaperAutomaticallyPaused || !ClientRunning)
-        { session.WasSuspended = true; session.Retry = next; return; }
+        var reason = PlaylistHoldReason();
+        if (result == ApplyResult.WindowPending || (result == ApplyResult.Cancelled && reason is not null))
+        {
+          session.WasSuspended = true;
+          session.Retry = next;
+          PlaylistStatus = reason ?? "等待 Codex 窗口恢复";
+          return;
+        }
         EndPlaylistSession(session, string.IsNullOrWhiteSpace(Message) ? item.Name : Message);
         return;
       }

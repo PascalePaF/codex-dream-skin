@@ -10,6 +10,7 @@ internal interface IWallpaperHost : IDisposable
 {
   bool IsActive { get; }
   bool IsPaused { get; }
+  bool WaitingForFirstWindow => false;
   int RevealPercent { get; }
   WallpaperFitMode FitMode => WallpaperFitMode.Fill;
   WallpaperPresentation Presentation => new(RevealPercent, FitMode);
@@ -71,10 +72,16 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
 
   public bool IsActive => !_disposed && !_paused && _lease is not null && _window is not null;
   public bool IsPaused => !_disposed && _paused && _window is not null;
+  public bool WaitingForFirstWindow => _target is null &&
+    !(DiagnosticTarget?.HasVisibleWindow() ?? NativeWallpaperTarget.HasVisibleClient());
   public int RevealPercent { get; private set; } = 25;
   public WallpaperFitMode FitMode { get; private set; } = WallpaperFitMode.Fill;
   public WallpaperPresentation Presentation { get; private set; } = WallpaperPresentation.Default;
-  public string? AutomaticPauseReason { get; private set; }
+  private string? _automaticPauseReason;
+  // A WinEvent can still be queued when a playlist tick runs. Check the
+  // actual window as well as the parked state until the underlay is back.
+  public string? AutomaticPauseReason => _suspended || (!_paused && _target is not null && !_target.HasVisibleWindow())
+    ? "窗口不可见" : _automaticPauseReason;
   public string? LastError { get; private set; }
   public long ActiveGeneration { get; private set; }
   public long FallbackGeneration => _fallback?.Generation ?? 0;
@@ -192,7 +199,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       candidateLease = null;
       _paused = false;
       _suspended = false;
-      AutomaticPauseReason = automaticReason;
+      _automaticPauseReason = automaticReason;
       LastError = null;
       _fallback = null;
       // A fully decoded still has no asynchronous decoder that could fail after commit.
@@ -248,7 +255,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     _window?.Hide();
     _paused = _window is not null;
     _suspended = false;
-    AutomaticPauseReason = null;
+    _automaticPauseReason = null;
   }
 
   public void Resume()
@@ -271,7 +278,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       lease = null;
       _paused = false;
       _suspended = false;
-      AutomaticPauseReason = automaticReason;
+      _automaticPauseReason = automaticReason;
       LastError = null;
       StartTracking(_target);
     }
@@ -297,7 +304,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     _target = null;
     _paused = false;
     _suspended = false;
-    AutomaticPauseReason = null;
+    _automaticPauseReason = null;
     LastError = null;
   }
 
@@ -373,9 +380,9 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       if (!_window.TryPositionBehind(_target)) { SuspendForVisibility(); return; }
       _suspended = false;
       var automaticReason = EvaluateAutomaticPause(Presentation, _target, _window);
-      var shouldResumeMedia = AutomaticPauseReason is null ||
-        AutomaticPausePolicy.MayAutomaticallyResume(_paused, AutomaticPauseReason, automaticReason);
-      AutomaticPauseReason = automaticReason;
+      var shouldResumeMedia = _automaticPauseReason is null ||
+        AutomaticPausePolicy.MayAutomaticallyResume(_paused, _automaticPauseReason, automaticReason);
+      _automaticPauseReason = automaticReason;
       if (automaticReason is not null || (_window.HasVideo && _window.PlaybackCanBeSilenced &&
           (RevealPercent == 0 || AutomaticPausePolicy.ForegroundCovers(_target.Handle, _window.Bounds))))
         _window.Pause();
@@ -468,7 +475,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       RevealPercent = fallback.Presentation.RevealPercent;
       FitMode = fallback.Presentation.Fit;
       Presentation = fallback.Presentation;
-      AutomaticPauseReason = automaticReason;
+      _automaticPauseReason = automaticReason;
       _suspended = !_paused && !shouldDisplay;
       failed.Dispose();
       LastError = "视频播放失败，已恢复上一张壁纸。" + message;
@@ -594,8 +601,9 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
 
     public void PositionBehind(NativeWallpaperTarget target)
     {
-      if (!TryPositionBehind(target))
-        throw new InvalidOperationException("ChatGPT 窗口已隐藏或正在改变显示范围，壁纸没有应用。");
+      if (TryPositionBehind(target)) return;
+      if (!target.IsVisible()) throw new WallpaperConnectionPendingException("ChatGPT 窗口已关闭、最小化或隐藏，壁纸没有应用。");
+      throw new InvalidOperationException("ChatGPT 窗口正在改变显示范围，壁纸没有应用。");
     }
 
     internal bool TryPositionBehind(NativeWallpaperTarget target)

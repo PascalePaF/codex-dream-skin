@@ -853,7 +853,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     var resolved = await Task.Run(() => WallpaperEngineReferenceCatalog.ResolveAndPrune(references, null, out _,
       _service.WorkshopContentRoots, _service.NativeDataRoot, token).SingleOrDefault(), token);
     if (resolved is null || IsApplying || _disposed || _service.GetStatus().WatcherRunning) return;
-    await ApplySnapshotAsync(resolved, _service.GetPresentation(), token, scheduled: true);
+    await ApplySnapshotAsync(resolved, _service.GetPresentation(), token, ApplySource.Upgrade);
   }
 
   private Task<WallpaperItem[]> ReadLibraryReferencesAsync(AppSettings settings, string? search, CancellationToken token) =>
@@ -1081,14 +1081,17 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     if (_playlistPanelOpen) { await ApplyPlaylistAsync(); return; }
     StopPlaylist();
     FinishSettingsEdit();
-    await ApplySnapshotAsync(SelectedWallpaper!.Item, _draft with { }, _lifetime.Token, scheduled: false);
+    await ApplySnapshotAsync(SelectedWallpaper!.Item, _draft with { }, _lifetime.Token, ApplySource.Manual);
   }
 
-  private async Task<bool> ApplySnapshotAsync(WallpaperItem item, WallpaperPresentation presentation, CancellationToken token, bool scheduled)
+  private enum ApplySource { Manual, Upgrade, Playlist }
+  private enum ApplyResult { Succeeded, WindowPending, Cancelled, Failed }
+
+  private async Task<ApplyResult> ApplySnapshotAsync(WallpaperItem item, WallpaperPresentation presentation, CancellationToken token, ApplySource source)
   {
-    if (_disposed || IsApplying || IsCacheBusy || IsUpdateReserved) return false;
+    if (_disposed || IsApplying || IsCacheBusy || IsUpdateReserved) return ApplyResult.Cancelled;
     var revision = _draftRevision;
-    var remember = !scheduled && SaveParametersOnApply;
+    var remember = source == ApplySource.Manual && SaveParametersOnApply;
     IsApplying = true;
     ApplyProgress = 0;
     ApplyState = WallpaperApplyState.Applying;
@@ -1113,13 +1116,22 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
         catch (OperationCanceledException) { }
         catch (Exception error) { if (!_disposed) SetMessage("壁纸已应用，本地图片记录未保存：" + error.Message, true); }
       }
-      return true;
+      return ApplyResult.Succeeded;
+    }
+    catch (WallpaperConnectionPendingException) when (source == ApplySource.Playlist)
+    {
+      // The client can disappear while the next wallpaper is being prepared.
+      // Keep the previous wallpaper and let the playlist retry this member.
+      ApplyState = WallpaperApplyState.Idle;
+      ApplyProgress = 0;
+      ApplyStatusText = "";
+      return ApplyResult.WindowPending;
     }
     catch (OperationCanceledException)
     {
       ApplyState = WallpaperApplyState.Cancelled;
       ApplyStatusText = "已取消应用";
-      return false;
+      return ApplyResult.Cancelled;
     }
     catch (Exception error)
     {
@@ -1127,7 +1139,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       ApplyStatusText = "应用失败";
       if (!_disposed) SetMessage(_draftRevision == revision
         ? $"应用失败：{error.Message}" : $"上次应用失败：{error.Message} 当前设置已保留。", true);
-      return false;
+      return ApplyResult.Failed;
     }
     finally
     {

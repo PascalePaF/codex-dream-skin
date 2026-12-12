@@ -161,6 +161,92 @@ internal static class ManagerWallpaperRestoreSelfTest
       Require(!host.IsActive && !host.IsPaused && !NativeWallpaperWindows.IsWindow(underlay) && !Layered(handle),
         "Removing the minimized wallpaper did not restore the target's original presentation.");
     }
+    await CheckPlaylistAsync(root, host, handle, token);
+  }
+
+  // Keep the real host, window events and playlist. Only the client identity,
+  // command responses, media files and elapsed playlist time are synthetic.
+  private static async Task CheckPlaylistAsync(string root, NativeWallpaperHost host, IntPtr handle, CancellationToken token)
+  {
+    var library = Directory.CreateDirectory(Path.Combine(root, "rotation")).FullName;
+    var paths = new[] { "first.png", "second.png" }.Select(name => Path.Combine(library, name)).ToArray();
+    for (var i = 0; i < paths.Length; i++) ManagerA14PlaylistSelfTest.WriteImage(paths[i], i);
+    var settings = new AppSettings { LibraryPath = library, AutoGenerateEnabled = false, AutoGroupWallpaperEngine = false };
+    var store = new SettingsStore(Path.Combine(root, "rotation.json"));
+    store.Save(settings);
+    var hideDuringApply = false;
+    var attempts = 0;
+    Task<ProcessResult> Execute(string _, IReadOnlyList<string> args, CancellationToken cancellation)
+    {
+      cancellation.ThrowIfCancellationRequested();
+      var action = args[args.ToList().IndexOf("-Action") + 1];
+      if (action == "SetWallpaper")
+      {
+        attempts++;
+        if (hideDuringApply) ShowWindow(handle, 0);
+      }
+      object response = action switch {
+        "NativeClientInfo" => new { codexRunning = true, executables = new[] { Path.Combine(root, "fixture.exe") } },
+        "SetWallpaper" => new { themeId = "fixture", name = "Fixture", mediaType = "image", mediaPath = args[args.ToList().IndexOf("-Path") + 1] },
+        "Pause" => new { paused = true },
+        _ => throw new InvalidOperationException("Unexpected private playlist command: " + action)
+      };
+      return Task.FromResult(new ProcessResult(0, JsonSerializer.Serialize(response), ""));
+    }
+
+    var runtime = new RuntimeProvisioner(Path.Combine(root, "runtime"));
+    using var model = new ManagerViewModel(new DreamSkinService(runtime, Execute, host, Path.Combine(root, "native"), () => true), store, false);
+    var clock = new ManagerA14PlaylistSelfTest.FixtureClock();
+    model.PlaylistClock = clock;
+    await model.InitializeAsync();
+    model.SetPlaylistPanelOpen(true);
+    await model.PlaylistListingReady;
+    model.PlaylistMode = PlaylistMode.Loop;
+    Require(model.CommitPlaylistInterval("30 秒"), "Invalid test duration.");
+    ShowWindow(handle, MinimizeWithoutActivation);
+    await Until(() => NativeWallpaperWindows.IsIconic(handle), token, "Pre-playlist minimize failed.");
+    await model.ApplyAsync();
+    clock.Advance(65); await model.TickPlaylistAsync();
+    Require(model.PlaylistRunning && !model.WallpaperHasError && attempts == 0 && !host.IsActive,
+      "An unbound playlist tried to prepare media before the target became visible.");
+    ShowWindow(handle, ShowWithoutActivation);
+    await Until(() => Visible(handle) && !NativeWallpaperWindows.IsIconic(handle), token, "Pre-playlist restore failed.");
+    await model.TickPlaylistAsync();
+    var generation = host.ActiveGeneration;
+    var first = model.ActiveWallpaperName;
+    Require(model.PlaylistRunning && host.IsActive && attempts == 1, "Private playlist did not start. " + model.Message);
+    clock.Advance(17); await model.TickPlaylistAsync();
+    ShowWindow(handle, MinimizeWithoutActivation);
+    await Until(() => NativeWallpaperWindows.IsIconic(handle) && !Visible(host.UnderlayHandle), token, "Minimize did not park the playlist.");
+    model.RefreshStatus();
+    clock.Advance(61); await model.TickPlaylistAsync();
+    Require(model.PlaylistRunning && model.WallpaperAutomaticallyPaused && !model.IsPaused && !model.WallpaperHasError &&
+      host.ActiveGeneration == generation && attempts == 1, "Minimizing stopped or advanced the playlist. " + model.PlaylistStatus);
+    ShowWindow(handle, ShowWithoutActivation);
+    await Until(() => Visible(host.UnderlayHandle), token, "The playlist underlay did not return.");
+    await model.TickPlaylistAsync();
+    clock.Advance(12); await model.TickPlaylistAsync();
+    Require(host.ActiveGeneration == generation && attempts == 1, "The previous wallpaper's remaining time was lost.");
+    clock.Advance(1); await model.TickPlaylistAsync();
+    Require(attempts == 2 && host.ActiveGeneration != generation && first != model.ActiveWallpaperName, "The playlist did not resume on time.");
+
+    // The target can disappear after the schedule has picked its next member.
+    hideDuringApply = true;
+    clock.Advance(30); await model.TickPlaylistAsync();
+    await Until(() => !Visible(host.UnderlayHandle), token, "Hiding the target did not park the wallpaper.");
+    hideDuringApply = false;
+    clock.Advance(120); await model.TickPlaylistAsync();
+    Require(model.PlaylistRunning && !model.WallpaperHasError && attempts == 3, "A hidden target caused a failure or repeated attempts.");
+    ShowWindow(handle, ShowWithoutActivation);
+    await Until(() => Visible(host.UnderlayHandle), token, "Hidden target did not restore its wallpaper.");
+    await model.TickPlaylistAsync();
+    Require(attempts == 4 && model.ActiveWallpaperName == first, "Restore skipped the pending member.");
+    ShowWindow(handle, MinimizeWithoutActivation);
+    await Until(() => !Visible(host.UnderlayHandle), token, "Final playlist minimize did not settle.");
+    await model.RemoveAsync();
+    ShowWindow(handle, ShowWithoutActivation);
+    clock.Advance(120); await model.TickPlaylistAsync();
+    Require(!model.PlaylistRunning && !host.IsActive && !Layered(handle) && attempts == 4, "Removal resurrected the playlist.");
   }
 
   private static byte[] VideoFrame(byte red, byte green, byte blue)

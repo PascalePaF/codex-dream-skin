@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using System.Text.Json;
+using CodexStatusbar;
 
 namespace CodexDreamSkin.Manager;
 
@@ -7,7 +9,8 @@ internal static class ManagerA17ConversationRouteSelfTest
   internal static void Run()
   {
     const string alpha = "10000000-0000-4000-9000-000000000001", beta = "10000000-0000-4000-9000-000000000002";
-    var path = Path.Combine(Path.GetTempPath(), "dreamskin-a17-route-" + Guid.NewGuid().ToString("N") + ".sqlite");
+    var root = Directory.CreateTempSubdirectory("dreamskin-a17-route-");
+    var path = Path.Combine(root.FullName, "state_5.sqlite");
     IntPtr handle = IntPtr.Zero;
     try
     {
@@ -29,11 +32,59 @@ internal static class ManagerA17ConversationRouteSelfTest
       Check(renamed.Resolve("Chat's name") == alpha && renamed.Resolve("chat's name") == null && renamed.Resolve("Same title") == null);
       Check(!renamed.Matches(beta, "Same title") && !renamed.Matches(alpha, "Old Alpha") && renamed.Matches(alpha, "Chat's name"));
       Check(renamed.Resolve(null) == null && renamed.Resolve(new string('x', 257)) == null);
+      CheckChangingTitles(root, handle, alpha, beta);
     }
     finally
     {
       if (handle != IntPtr.Zero) sqlite3_close_v2(handle);
       if (File.Exists(path)) File.Delete(path);
+      root.Delete(false);
+    }
+  }
+
+  private static void CheckChangingTitles(DirectoryInfo root, IntPtr database, string alpha, string beta)
+  {
+    var sessions = root.CreateSubdirectory("sessions");
+    string Session(string id, string title, int tokens, int cached)
+    {
+      var path = Path.Combine(sessions.FullName, $"rollout-test-{id}.jsonl");
+      static string Row(string type, object payload) => JsonSerializer.Serialize(new { type, payload }) + "\n";
+      File.WriteAllText(path, Row("session_meta", new { id, originator = "Codex Desktop" }) +
+        Row("event_msg", new { type = "item_completed", turn_id = "one", started_at_ms = 1000, completed_at_ms = 2000,
+          content_token_count = tokens, item = new { type = "AgentMessage", id = "text" } }) +
+        Row("event_msg", new { type = "token_count", info = new { last_token_usage = new { input_tokens = 100, cached_input_tokens = cached } } }));
+      Execute(database, $"UPDATE threads SET archived=0, name='{title}', rollout_path='{path.Replace("'", "''")}' WHERE id='{id}';");
+      return path;
+    }
+    var first = Session(alpha, "Known", 30, 90);
+    var second = Session(beta, "Other", 90, 20);
+    try
+    {
+      var ipc = new CodexIpcActiveThreadMonitor();
+      using var source = new CodexStatusbarSource(root.FullName, ipc);
+      void Follow(string id, string window = "one") => ipc.ProcessFrame(JsonSerializer.SerializeToUtf8Bytes(new {
+        type = "broadcast", method = "thread-stream-following-changed", sourceClientId = window,
+        @params = new { conversationId = id, hostId = "local", following = true } }));
+      StatusbarDashboard Current() => StatusbarDashboard.From(source.ReadForHeader("Known"), new());
+      Follow(alpha);
+      Check(Current() is { SpeedValue: "30 tok/s", CachedInputValue: "90%" });
+      Execute(database, $"UPDATE threads SET name='Known' WHERE id='{beta}';");
+      Follow(beta);
+      Check(Current() is { SpeedValue: "90 tok/s", CachedInputValue: "20%" });
+      // A delayed route no longer matches the visible title, even within the old cache interval.
+      Execute(database, $"UPDATE threads SET name='Other' WHERE id='{beta}';");
+      Check(Current() is { SpeedValue: "30 tok/s", CachedInputValue: "90%" });
+      Execute(database, $"UPDATE threads SET name='Known' WHERE id='{beta}';");
+      Follow(alpha, "two");
+      Check(Current() is { SpeedValue: "— tok/s", CachedInputValue: "—%" });
+      Execute(database, $"UPDATE threads SET archived=1 WHERE id='{alpha}';");
+      Check(Current() is { SpeedValue: "90 tok/s", CachedInputValue: "20%" });
+    }
+    finally
+    {
+      File.Delete(first);
+      File.Delete(second);
+      sessions.Delete(false);
     }
   }
 
