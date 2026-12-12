@@ -16,6 +16,7 @@ internal static class ManagerA16PerformanceSelfTest
       CheckImageDecoding(root);
       CheckOrientation(root);
       CheckPlaybackOwnership(root);
+      CheckVideoRestore(root);
       CheckVideoSizing();
       CheckLibraryWorkingSet(root);
     }
@@ -93,11 +94,48 @@ internal static class ManagerA16PerformanceSelfTest
       surface.Pause();
       surface.SetPresentation(WallpaperPresentation.Default with { IsMuted = true, PlaybackSpeed = 1.5 });
       surface.Play();
+      var cover = WallpaperImageSource.Read(Path.Combine(root, "landscape.png"), new Size(256, 128)).Pixels;
+      surface.SuspendToStill(cover);
+      Require(surface.HasRestoreStill && !surface.HasVideo && !surface.IsPlaying &&
+        ManagerA7PresentationSelfTest.RenderPixel(surface, 64, 36, 32, 18).ToArgb() == Color.CornflowerBlue.ToArgb(),
+        "Releasing a borrowed video failed to retain the wallpaper cover.");
       surface.CloseMedia();
       Require(!surface.IsReady && player.SpeedRatio == 1 && !player.IsMuted && player.Volume == .65,
         "Hiding, editing or releasing the preview modified wallpaper playback.");
     }
     finally { player.Close(); }
+  }
+
+  private static void CheckVideoRestore(string root)
+  {
+    var movie = Path.Combine(root, "restore.mp4");
+    var pixels = new byte[320 * 180 * 4];
+    Array.Fill(pixels, (byte)200);
+    Wait(Task.Run(() => WallpaperVideoEncoder.EncodeFixture(movie, 320, 180, Enumerable.Repeat(pixels, 60).ToArray())));
+    using var surface = new WallpaperPreviewSurface(Path.Combine(root, "restore-cache")) { AllowAudio = false };
+    var item = new WallpaperItem(movie, "restore", ".mp4", WallpaperKind.Video, new FileInfo(movie).Length, File.GetLastWriteTime(movie));
+    Wait(surface.SetSourceAsync(item));
+    Wait(surface.ConfirmPlaybackAsync(CancellationToken.None));
+    var position = surface.SharePlayingVideo()!.Player.Position;
+    var unrelated = BitmapSource.Create(1, 1, 96, 96, Media.PixelFormats.Pbgra32, null, new byte[] { 0, 0, 255, 255 }, 4);
+    unrelated.Freeze();
+    surface.SuspendToStill(unrelated);
+    var still = ManagerA7PresentationSelfTest.RenderPixel(surface, 64, 36, 32, 18);
+    Require(surface.HasRestoreStill && !surface.HasVideo && !surface.IsPlaying && still.G > 130 && Math.Abs(still.G - still.R) < 12 &&
+      surface.SourcePixelSize == new Size(320, 180) &&
+      !Directory.EnumerateFiles(Path.Combine(root, "restore-cache"), "wallpaper-*.mp4").Any(),
+      $"The widescreen movie did not retain its decoded frame over an unrelated square cover and release its cache file ({still}).");
+    var reopen = surface.SetSourceAsync(item);
+    Require(ManagerA7PresentationSelfTest.RenderPixel(surface, 64, 36, 32, 18).ToArgb() == still.ToArgb(),
+      "Reopening the movie cleared the retained frame before playback was ready.");
+    Wait(reopen);
+    Require(surface.IsReady && surface.HasVideo && !surface.HasRestoreStill && surface.IsPlaying &&
+      surface.SharePlayingVideo()!.Player.Position >= position,
+      "The reopened video failed to resume its timeline and replace the still.");
+    surface.SuspendToStill(null);
+    Require(surface.HasRestoreStill && surface.SourcePixelSize == new Size(320, 180) &&
+      ManagerA7PresentationSelfTest.RenderPixel(surface, 64, 36, 32, 18).G > 130,
+      "A movie without a library thumbnail lost its visible frame.");
   }
 
   private static void CheckVideoSizing()

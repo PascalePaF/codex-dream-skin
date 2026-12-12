@@ -4,6 +4,8 @@ namespace CodexDreamSkin.Manager;
 
 internal sealed record CodexStatusbarPreferences
 {
+  private StatusbarAppearance _appearance = StatusbarAppearance.Default;
+  public StatusbarAppearance Appearance { get => _appearance; set => _appearance = value ?? StatusbarAppearance.Default; }
   public bool Enabled { get; set; }
   public bool TransparentBackground { get; set; }
   public bool FirstToken { get; set; } = true;

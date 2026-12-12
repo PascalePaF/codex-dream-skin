@@ -117,7 +117,7 @@ internal static class ManagerA24StatusbarPreviewSelfTest
     VerifyPixels(image, model.StatusbarPreview, StatusbarPalette.ForTheme(false), false);
   }
 
-  private static int VerifyPixels(Controls.Image image, StatusbarPreviewReading reading, StatusbarPalette palette, bool transparent)
+  internal static int VerifyPixels(Controls.Image image, StatusbarPreviewReading reading, StatusbarPalette palette, bool transparent)
   {
     var actual = image.Source as Imaging.BitmapSource ?? throw new InvalidOperationException("The production settings panel did not render.");
     var dpi = Media.VisualTreeHelper.GetDpi(image);
@@ -145,6 +145,7 @@ internal static class ManagerA24StatusbarPreviewSelfTest
     public bool StatusbarFirstText { get; set; }
     public bool StatusbarCache { get; set; }
     public bool StatusbarTotal { get; set; } = true;
+    public StatusbarAppearance StatusbarAppearance => StatusbarAppearance.Default;
     public string StatusbarState => "";
     public string StatusbarSummary => "";
     public bool IsLightTheme { get; private set; }

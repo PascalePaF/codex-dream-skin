@@ -7,7 +7,11 @@ namespace CodexDreamSkin.Manager;
 
 public partial class ManagerWindow
 {
-  private sealed record PreviewRequest(WallpaperCard Card, long Revision, WallpaperMediaMode Mode, ImageSource? Cover, MediaPlayer? SharedPlayer);
+  private sealed record PreviewRequest(WallpaperCard Card, long Revision, WallpaperMediaMode Mode, ImageSource? Cover, MediaPlayer? SharedPlayer)
+  {
+    internal bool Matches(WallpaperCard? other, WallpaperMediaMode mode) =>
+      ReferenceEquals(Card, other) && Revision == Card.ThumbnailRevision && Mode == mode;
+  }
   private PreviewRequest? _requestedPreview;
   private bool _previewHidden;
   private bool _releasedWhileCovered;
@@ -64,13 +68,24 @@ public partial class ManagerWindow
       Bucket((SmallPreviewHost.ActualHeight > 0 ? SmallPreviewHost.ActualHeight : 270) * dpi.DpiScaleY));
   }
 
-  private void ReleaseManagerPreview()
+  private void ReleaseManagerPreview(bool retainStill = false)
   {
     _previewSizeDelay.Stop();
-    _requestedPreview = null;
     _previewRequest++;
     _previewCancellation?.Cancel();
-    _previewSurface.CloseMedia();
+    _previewCancellation = null;
+    if (retainStill && _requestedPreview is { } request && request.Matches(_viewModel.SelectedWallpaper, _viewModel.DraftPresentation.MediaMode))
+    {
+      // Retain the card's identity, never its borrowed decoder. A still is
+      // immediately paintable but does not satisfy a request for ready media.
+      _requestedPreview = request with { Cover = null, SharedPlayer = null };
+      _previewSurface.SuspendToStill(request.Card.Thumbnail);
+    }
+    else
+    {
+      _requestedPreview = null;
+      _previewSurface.CloseMedia();
+    }
   }
 
   private bool PreviewCovered()
@@ -100,7 +115,7 @@ public partial class ManagerWindow
       if (Environment.TickCount64 - _coveredSince >= 8000)
       {
         _releasedWhileCovered = true;
-        ReleaseManagerPreview();
+        ReleaseManagerPreview(retainStill: true);
         return;
       }
     }

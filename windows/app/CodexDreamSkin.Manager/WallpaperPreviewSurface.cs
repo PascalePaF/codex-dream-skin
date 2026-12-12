@@ -44,7 +44,8 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
   internal Size DecodedImageSize => _content?.Drawing is WpfMedia.ImageDrawing { ImageSource: WpfImaging.BitmapSource image }
     ? new Size(image.PixelWidth, image.PixelHeight) : Size.Empty;
   public Size SourcePixelSize => _content?.SourceSize ?? Size.Empty;
-  public bool IsReady => !_disposed && _content is not null && _content.Failure is null;
+  public bool IsReady => !_disposed && _content is { Failure: null, RestoreStill: false };
+  internal bool HasRestoreStill => _content?.RestoreStill == true;
   public bool IsPlaying => !_disposed && _content?.Playing == true;
   public Exception? LastFailure { get; private set; }
   public event EventHandler<string>? MediaFailed;
@@ -133,19 +134,14 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
     var expectedRevision = _sourceRevision + 1;
     try
     {
-      await LoadAsync(item.Path, item.Kind, token, item.OriginalStream);
-      if (!_disposed && _sourceRevision == expectedRevision)
-      {
-        if (resumePosition is { } position && _content?.Player is { } player && player.NaturalDuration.HasTimeSpan &&
-            position > TimeSpan.Zero && position < player.NaturalDuration.TimeSpan) player.Position = position;
-        Play();
-      }
+      await LoadAsync(item.Path, item.Kind, token, item.OriginalStream, resumePosition ?? _content?.RestorePosition);
+      if (!_disposed && _sourceRevision == expectedRevision) Play();
     }
     catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
     catch (Exception exception) when (exception is not OperationCanceledException)
     {
       if (_disposed || _sourceRevision != expectedRevision) return;
-      if (!TrySetStaticPreview(fallback)) CloseMedia();
+      if (!TrySetStaticPreview(fallback) && _content?.RestoreStill != true) CloseMedia();
       SourcePath = item.Path;
       LastFailure = exception;
       MediaFailed?.Invoke(this, exception.Message);
@@ -154,7 +150,8 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
 
   // The native host uses this lower-level operation so preparation failure
   // cannot be mistaken for a successful thumbnail fallback.
-  public async Task LoadAsync(string path, WallpaperKind kind, CancellationToken token = default, WorkshopOriginalStream? original = null)
+  public async Task LoadAsync(string path, WallpaperKind kind, CancellationToken token = default, WorkshopOriginalStream? original = null,
+    TimeSpan? resumePosition = null)
   {
     VerifyAccess();
     if (kind is not (WallpaperKind.Image or WallpaperKind.Video))
@@ -207,6 +204,11 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
           await OpenVideoAsync(candidate, playbackPath, null, cancellation);
         }
       }
+      if (candidate.Player is { } player && resumePosition is { } position && player.NaturalDuration.HasTimeSpan &&
+          position > TimeSpan.Zero && position < player.NaturalDuration.TimeSpan) player.Position = position;
+      // Keep the visible restore frame through file I/O and decoder startup.
+      if (_content?.RestoreStill == true && candidate.Player != null)
+        await ConfirmPlaybackAsync(candidate, cancellation);
       cancellation.ThrowIfCancellationRequested();
       ObjectDisposedException.ThrowIf(_disposed, this);
       if (revision != _sourceRevision) throw new OperationCanceledException(cancellation);
@@ -325,23 +327,27 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
     { return false; }
   }
 
-  public async Task ConfirmPlaybackAsync(CancellationToken token)
+  public Task ConfirmPlaybackAsync(CancellationToken token)
   {
     VerifyAccess();
     ThrowIfFailed();
-    var content = _content;
-    if (content?.Player is null) return;
+    return _content?.Player is null ? Task.CompletedTask : ConfirmPlaybackAsync(_content, token);
+  }
+
+  private async Task ConfirmPlaybackAsync(MediaContent content, CancellationToken token)
+  {
+    var player = content.Player!;
     StartPlayback(content, allowAudio: false);
     var clock = Stopwatch.StartNew();
-    var previous = content.Player.Position;
+    var previous = player.Position;
     var progressed = TimeSpan.Zero;
     var samples = 0;
     while (clock.Elapsed < TimeSpan.FromSeconds(5))
     {
       await Task.Delay(60, token);
-      ThrowIfFailed();
-      if (_disposed || content.Disposed || !ReferenceEquals(_content, content)) throw new OperationCanceledException(token);
-      var current = content.Player.Position;
+      if (content.Failure is not null) throw content.Failure;
+      if (_disposed || content.Disposed) throw new OperationCanceledException(token);
+      var current = player.Position;
       if (current > previous) { progressed += current - previous; samples++; }
       previous = current;
       if (samples >= 2 && progressed >= TimeSpan.FromMilliseconds(120 * Presentation.PlaybackSpeed) &&
@@ -368,6 +374,67 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
     content.Playing = false;
     content.AudioAllowed = false;
     if (content.Player is not null) content.Player.IsMuted = true;
+  }
+
+  // A hidden manager needs no live player or full-resolution texture. Keep
+  // only the wallpaper artwork; the official-window miniature is a separate
+  // compositor layer and is never read here.
+  internal void SuspendToStill(WpfMedia.ImageSource? cover)
+  {
+    VerifyAccess();
+    var natural = SourcePixelSize;
+    var player = _content?.Player ?? _content?.BorrowedDrawing?.Player;
+    var position = player?.Position ?? _content?.RestorePosition;
+    var image = (_content?.Drawing as WpfMedia.ImageDrawing)?.ImageSource as WpfImaging.BitmapSource;
+    const int limit = WallpaperThumbnailCache.PixelLimit;
+    if (image != null && Math.Max(image.PixelWidth, image.PixelHeight) > limit) image = null;
+    if (image is null && !natural.IsEmpty && (player is null || player.NaturalVideoWidth > 0) &&
+        (_content?.BorrowedDrawing ?? _content?.Drawing) is { } drawing)
+    {
+      try
+      {
+        var scale = Math.Min(1, (double)limit / Math.Max(natural.Width, natural.Height));
+        var width = Math.Max(1, (int)Math.Round(natural.Width * scale));
+        var height = Math.Max(1, (int)Math.Round(natural.Height * scale));
+        var visual = new WpfMedia.DrawingVisual();
+        using (var dc = visual.RenderOpen())
+        {
+          dc.PushTransform(new WpfMedia.ScaleTransform((double)width / natural.Width, (double)height / natural.Height));
+          dc.DrawDrawing(drawing);
+          dc.Pop();
+        }
+        var frame = new WpfImaging.RenderTargetBitmap(width, height, 96, 96, WpfMedia.PixelFormats.Pbgra32);
+        frame.Render(visual);
+        frame.Freeze();
+        if (player is null || HasVideoPixels(frame)) image = frame;
+      }
+      catch (Exception error) when (error is InvalidOperationException or ArgumentException or NotSupportedException or
+        System.Runtime.InteropServices.COMException) { }
+    }
+    if (image is null && cover is WpfImaging.BitmapSource { IsFrozen: true } thumbnail &&
+        Math.Max(thumbnail.PixelWidth, thumbnail.PixelHeight) <= limit) image = thumbnail;
+    CloseMedia();
+    if (image is null) return;
+    var size = new Size(image.PixelWidth, image.PixelHeight);
+    // Some Workshop covers are square even for a widescreen movie.
+    // Use natural-size placement only when the cover has the source's aspect.
+    if (!natural.IsEmpty && Math.Abs((double)size.Width / size.Height * natural.Height / natural.Width - 1) < .02)
+      size = natural;
+    _content = MediaContent.FromImage(image, size);
+    _content.RestoreStill = true;
+    _content.RestorePosition = position;
+    _visual.SetSource(_content.Drawing, size);
+  }
+
+  private static bool HasVideoPixels(WpfImaging.BitmapSource frame)
+  {
+    // An opened player can still yield a fully transparent WPF drawing.
+    // An opaque black movie frame is a valid frame.
+    var scanline = new byte[frame.PixelWidth * 4];
+    frame.CopyPixels(new Wpf.Int32Rect(0, frame.PixelHeight / 2, frame.PixelWidth, 1), scanline, scanline.Length, 0);
+    for (var i = 3; i < scanline.Length; i += 4)
+      if (scanline[i] != 0) return true;
+    return false;
   }
 
   public void CloseMedia()
@@ -496,8 +563,9 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
     public string? CachePath, ValidatedVideoPath;
     public bool ProxyFailed;
     public FileStream? OriginalLease, PlaybackLease;
+    public TimeSpan? RestorePosition;
     public Exception? Failure;
-    public bool Disposed, Playing, AudioAllowed;
+    public bool Disposed, Playing, AudioAllowed, RestoreStill;
     public static MediaContent FromImage(WpfImaging.BitmapSource source, Size? original = null)
     {
       var size = original ?? new Size(source.PixelWidth, source.PixelHeight);

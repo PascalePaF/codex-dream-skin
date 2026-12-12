@@ -12,21 +12,24 @@ public sealed class StatusbarSettingsPreview : Controls.Border
 {
   public static readonly Wpf.DependencyProperty ReadingProperty = Wpf.DependencyProperty.Register(nameof(Reading),
     typeof(object), typeof(StatusbarSettingsPreview), new Wpf.PropertyMetadata(null, Changed));
+  public static readonly Wpf.DependencyProperty AppearanceProperty = Wpf.DependencyProperty.Register(nameof(Appearance),
+    typeof(object), typeof(StatusbarSettingsPreview), new Wpf.PropertyMetadata(null, Changed));
   public static readonly Wpf.DependencyProperty TransparentBackgroundProperty = Wpf.DependencyProperty.Register(nameof(TransparentBackground),
     typeof(bool), typeof(StatusbarSettingsPreview), new Wpf.PropertyMetadata(false, Changed));
   public static readonly Wpf.DependencyProperty LightThemeProperty = Wpf.DependencyProperty.Register(nameof(LightTheme),
     typeof(bool), typeof(StatusbarSettingsPreview), new Wpf.PropertyMetadata(false, Changed));
 
   public object? Reading { get => GetValue(ReadingProperty); set => SetValue(ReadingProperty, value); }
+  public object? Appearance { get => GetValue(AppearanceProperty); set => SetValue(AppearanceProperty, value); }
   public bool TransparentBackground { get => (bool)GetValue(TransparentBackgroundProperty); set => SetValue(TransparentBackgroundProperty, value); }
   public bool LightTheme { get => (bool)GetValue(LightThemeProperty); set => SetValue(LightThemeProperty, value); }
 
-  private sealed record Appearance(string Speed, string Cache, double? Percent, StatusbarPalette Palette,
+  private sealed record PreviewFrame(string Speed, string Cache, double? Percent, StatusbarPalette Palette,
     bool Transparent, uint Dpi, double DpiY);
   private readonly Controls.Image _image = new() { Stretch = Media.Stretch.None, SnapsToDevicePixels = true,
     UseLayoutRounding = true, HorizontalAlignment = Wpf.HorizontalAlignment.Center, VerticalAlignment = Wpf.VerticalAlignment.Center };
   private DispatcherOperation? _pending;
-  private Appearance? _appearance;
+  private PreviewFrame? _appearance;
   private BitmapSource? _natural;
   private int _displayedWidth = -1;
   private bool _watchingContrast;
@@ -106,7 +109,8 @@ public sealed class StatusbarSettingsPreview : Controls.Border
     var reading = Reading as StatusbarPreviewReading ?? StatusbarPreviewReading.Example;
     var scale = Media.VisualTreeHelper.GetDpi(this);
     var palette = reading.Palette ?? StatusbarPalette.ForTheme(LightTheme);
-    var next = new Appearance(reading.Speed, reading.Cache, reading.CachePercent, palette, TransparentBackground,
+    if (Appearance is StatusbarAppearance custom) palette = custom.ApplyTo(palette);
+    var next = new PreviewFrame(reading.Speed, reading.Cache, reading.CachePercent, palette, TransparentBackground,
       (uint)Math.Round(96 * scale.DpiScaleX), 96 * scale.DpiScaleY);
     if (next != _appearance)
     {
@@ -134,7 +138,7 @@ public sealed class StatusbarSettingsPreview : Controls.Border
     return brush;
   }
 
-  private static BitmapSource? RenderPills(Appearance next, int width)
+  private static BitmapSource? RenderPills(PreviewFrame next, int width)
   {
     using var bitmap = StatusbarPillRenderer.CreatePreview(next.Dpi, next.Palette, next.Transparent,
       next.Speed, next.Cache, next.Percent, width);

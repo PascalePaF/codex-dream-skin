@@ -11,42 +11,17 @@ internal sealed class StatusbarVisibleConversation
   internal readonly record struct HeaderReading(string? Title, bool Untitled = false, bool NoConversation = false);
   private static readonly ConditionalWeakTable<Automation.AutomationElement, HeaderElement> Headers = new();
   private readonly string _database;
-  private string? _header, _id;
-  private long _validUntil;
-  private (string Id, string Title)? _checkedRoute;
-  private long _checkUntil;
-  private bool _matches;
 
   internal StatusbarVisibleConversation(string database) => _database = database;
 
-  internal bool Matches(string? id, string? header)
-  {
-    if (!Guid.TryParseExact(id, "D", out _) || string.IsNullOrWhiteSpace(header) || header.Length > 256) return false;
-    var route = (id!, header);
-    var now = Environment.TickCount64;
-    if (_checkedRoute != route || now >= _checkUntil)
-    {
-      _checkedRoute = route;
-      _matches = StateDatabase.MatchesTitle(_database, id!, header);
-      _checkUntil = now + 4000;
-    }
-    return _matches;
-  }
+  // Neither a display name nor its uniqueness is stable between two samples. In particular,
+  // a rename or archive can invalidate a previous hit without changing the visible header.
+  internal bool Matches(string? id, string? header) =>
+    Guid.TryParseExact(id, "D", out _) && !string.IsNullOrWhiteSpace(header) && header.Length <= 256 &&
+    StateDatabase.MatchesTitle(_database, id!, header);
 
-  internal string? Resolve(string? header)
-  {
-    if (string.IsNullOrWhiteSpace(header) || header.Length > 256)
-    {
-      _header = _id = null;
-      return null;
-    }
-    var now = Environment.TickCount64;
-    if (header == _header && now < _validUntil) return _id;
-    _header = header;
-    _id = StateDatabase.TryReadUniqueTitle(_database, header);
-    _validUntil = now + (_id == null ? 4000 : 12000);
-    return _id;
-  }
+  internal string? Resolve(string? header) =>
+    string.IsNullOrWhiteSpace(header) || header.Length > 256 ? null : StateDatabase.TryReadUniqueTitle(_database, header);
 
   internal static string? ReadHeader(Automation.AutomationElement composer) => InspectHeader(composer).Title;
 

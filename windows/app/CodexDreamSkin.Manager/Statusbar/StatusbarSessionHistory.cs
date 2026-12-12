@@ -42,6 +42,7 @@ internal sealed class StatusbarSessionHistory
   private long? _requestInput, _requestCached, _requestOutput, _requestReasoning;
   private StatusbarRequestCache? _lastMeasuredCache;
   private StatusbarSessionSnapshot? _snapshot;
+  private StatusbarSessionSnapshot? _beforeGap;
 
   public void MarkPartial()
   {
@@ -161,14 +162,30 @@ internal sealed class StatusbarSessionHistory
     return history.ToArray();
   }
 
+  private bool HasSpeed => _history.Count > 0 || _modelHistory.Count > 0 || _latestModelRate.HasValue;
+  internal bool NeedsMeasurements => !HasSpeed || !_lastMeasuredCache.HasValue;
+
+  // Values retained across a large append are a display fallback only. They must not
+  // prevent discovery of a newer request between the previous cursor and the live tail.
+  internal void HoldBeforeGap(StatusbarSessionSnapshot earlier)
+  {
+    _beforeGap = earlier;
+    _snapshot = null;
+  }
+
+  // Older windows can supply either missing measurement independently. Do not replay
+  // old turns, totals, request clocks or partial usage into the live stream.
   internal void RetainEarlierMeasurements(StatusbarSessionSnapshot earlier)
   {
-    foreach (var speed in earlier.Samples) _speeds.Enqueue(speed);
-    foreach (var speed in earlier.ModelTurns) _modelTurns.Enqueue(speed);
-    _history = earlier.Samples;
-    _modelHistory = earlier.ModelTurns;
-    _lastMeasuredCache = earlier.LastMeasuredCache;
-    _latestModelRate = earlier.LatestModelRate;
+    if (!HasSpeed)
+    {
+      foreach (var speed in earlier.Samples) _speeds.Enqueue(speed);
+      foreach (var speed in earlier.ModelTurns) _modelTurns.Enqueue(speed);
+      _history = earlier.Samples;
+      _modelHistory = earlier.ModelTurns;
+      _latestModelRate = earlier.LatestModelRate;
+    }
+    _lastMeasuredCache ??= earlier.LastMeasuredCache;
     _snapshot = null;
   }
 
@@ -188,11 +205,17 @@ internal sealed class StatusbarSessionHistory
     _toolIntervals.Insert(index, (start, end));
   }
 
-  public StatusbarSessionSnapshot Snapshot() => _snapshot ??= new(_turns, _steps, _tools, _partial,
-    _requestInput, _requestCached, _history, _modelHistory,
-    _started && !_hasUntimedTools && _toolIntervals.Count > 0 ? _toolIntervals.Sum(i => i.End - i.Start) : null)
-    { RequestOutput = _requestOutput, RequestReasoning = _requestReasoning, LastMeasuredCache = _lastMeasuredCache,
-      LatestModelRate = _latestModelRate, ModelRateFromCurrentTurn = _turn != null && _lastRateTurn == _turn };
+  public StatusbarSessionSnapshot Snapshot()
+  {
+    if (_snapshot != null) return _snapshot;
+    var previousSpeed = HasSpeed ? null : _beforeGap;
+    return _snapshot = new(_turns, _steps, _tools, _partial,
+      _requestInput, _requestCached, previousSpeed?.Samples ?? _history, previousSpeed?.ModelTurns ?? _modelHistory,
+      _started && !_hasUntimedTools && _toolIntervals.Count > 0 ? _toolIntervals.Sum(i => i.End - i.Start) : null)
+      { RequestOutput = _requestOutput, RequestReasoning = _requestReasoning,
+        LastMeasuredCache = _lastMeasuredCache ?? _beforeGap?.LastMeasuredCache,
+        LatestModelRate = _latestModelRate ?? previousSpeed?.LatestModelRate, ModelRateFromCurrentTurn = _turn != null && _lastRateTurn == _turn };
+  }
 
   private static long? Number(JsonElement item, string name) =>
     item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number &&

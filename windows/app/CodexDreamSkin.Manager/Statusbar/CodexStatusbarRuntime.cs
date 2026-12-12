@@ -120,7 +120,7 @@ internal sealed class CodexStatusbarRuntime : IDisposable
           {
             try
             {
-              source ??= new CodexStatusbarSource();
+              source ??= new CodexStatusbarSource(token);
               return source.ReadForHeader(currentTitle);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or
@@ -188,7 +188,7 @@ internal sealed class CodexStatusbarRuntime : IDisposable
   {
     string summary = "";
     var target = _options.Enabled ? frame.Target : null;
-    var palette = target.HasValue ? StatusbarPalette.ForWindow(target.Value.Handle) : null;
+    var palette = target.HasValue ? _options.Appearance.ApplyTo(StatusbarPalette.ForWindow(target.Value.Handle)) : null;
     var dashboard = target.HasValue && (frame.HasConversation || frame.Slot.HasValue)
       ? StatusbarDashboard.From(frame.Sample, _options) : null;
     if (target.HasValue && frame.Slot is { } slot && dashboard != null)

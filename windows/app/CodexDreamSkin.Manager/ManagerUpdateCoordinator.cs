@@ -18,6 +18,8 @@ internal sealed class ManagerUpdateCoordinator : IDisposable
   private readonly Action<ManagerUpdateTicket> _launch;
   private readonly Func<DateTime> _utcNow;
   private readonly CancellationTokenSource _stop = new();
+  private CancellationTokenSource? _installAttempt;
+  private bool _automaticAttempt;
   private readonly SemaphoreSlim _operation = new(1, 1);
   private Task _initialization = Task.CompletedTask, _loop = Task.CompletedTask, _active = Task.CompletedTask, _watch = Task.CompletedTask;
   private ManagerUpdateInstallation? _installation;
@@ -75,6 +77,7 @@ internal sealed class ManagerUpdateCoordinator : IDisposable
   public void SetOptions(bool autoCheck, bool autoDownload)
   {
     _autoCheck = autoCheck; _autoDownload = autoDownload;
+    if (_automaticAttempt && !(_autoCheck && _autoDownload) && !_handedOff) _installAttempt?.Cancel();
     if (Status.Ready && !Status.Busy && !_handedOff) Change(Status with { Text = ReadyText });
     if (!Status.Busy && !Status.Ready && _available is null && !_handedOff)
       Change(new(autoCheck ? "自动检查已开启" : "自动检查已关闭"));
@@ -127,13 +130,13 @@ internal sealed class ManagerUpdateCoordinator : IDisposable
       if (_installation is null)
       { Change(new("发现新版本；" + _installationError, available.Version, Error: true)); return; }
       Change(new("发现新版本，等待下载", available.Version, CanInstall: true));
-      if (_autoDownload && (manual || _autoCheck)) await DownloadAsync();
+      if (_autoDownload && (manual || _autoCheck)) await DownloadAsync(_stop.Token);
     }
     catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
     catch (Exception error) { Change(new("更新检查未完成：" + SafeError(error), _available?.Version ?? "", Error: true)); }
     finally { _operation.Release(); }
   }
-  private async Task DownloadAsync()
+  private async Task DownloadAsync(CancellationToken token)
   {
     if (_available is null || _installation is null) return;
     var release = _available;
@@ -148,7 +151,7 @@ internal sealed class ManagerUpdateCoordinator : IDisposable
           Change(Status with { Progress = Math.Clamp(percent, 0, 100) });
       }
     });
-    try { _download = await _client.DownloadAsync(_installation, release, progress, _stop.Token); }
+    try { _download = await _client.DownloadAsync(_installation, release, progress, token); }
     finally
     {
       // Progress<T> can still have posted callbacks when the last file write finishes.
@@ -157,7 +160,10 @@ internal sealed class ManagerUpdateCoordinator : IDisposable
     }
     Change(new(ReadyText, release.Version, 100, Ready: true, CanInstall: true));
   }
-  private string ReadyText => _autoCheck && _autoDownload ? "更新已验证，空闲时自动安装并重启皮肤管理器" : "更新已验证，可手动安装并重启皮肤管理器";
+  private bool Deferred => _utcNow().Ticks < _schedule.DeferredUntilUtcTicks;
+  private bool AutomaticInstallAllowed => _autoCheck && _autoDownload && !Deferred;
+  private string ReadyText => Deferred ? "自动安装已延期，仍可手动安装。" :
+    AutomaticInstallAllowed ? "更新已验证，空闲时自动安装并重启皮肤管理器" : "更新已验证，可手动安装并重启皮肤管理器";
   public Task InstallAsync(bool manual = true)
   {
     if (_disposed || _stop.IsCancellationRequested || _handedOff || !_operation.Wait(0)) return Task.CompletedTask;
@@ -165,30 +171,43 @@ internal sealed class ManagerUpdateCoordinator : IDisposable
   }
   private async Task InstallCoreAsync(bool manual)
   {
+    // A change of mind invalidates this particular attempt even if the user
+    // re-enables automatic updates before a slow metadata request completes.
+    using var attempt = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+    _automaticAttempt = !manual;
+    _installAttempt = attempt;
+    var token = attempt.Token;
     try
     {
       await _initialization;
+      token.ThrowIfCancellationRequested();
       if (_installation is null || _available is null) throw new IOException(_installationError ?? "请先检查新版本。");
       if (!_scheduleWritable) throw new IOException("更新计划无法保存，当前版本保持不变。");
       if (_utcNow().Ticks < _nextInstallAttemptUtcTicks) return;
-      if (!manual && (!(_autoCheck && _autoDownload) || _utcNow().Ticks < _schedule.DeferredUntilUtcTicks)) return;
+      if (!manual && !AutomaticInstallAllowed) return;
       if (!_canInstall())
       { Change(Status with { Text = "更新等待空闲：请先完成导入、应用或参数编辑。", Busy = false }); return; }
       _nextInstallAttemptUtcTicks = _utcNow().AddMinutes(1).Ticks;
-      if (_download is null) await DownloadAsync();
+      if (_download is null) await DownloadAsync(token);
+      token.ThrowIfCancellationRequested();
       // Re-fetch authoritative metadata immediately before execution. A removed,
       // republished, draft or changed asset must never use a cached old decision.
       Change(Status with { Text = "正在复核发布版本与安装身份…", Busy = true });
-      var live = await _client.CheckAsync(_version, _stop.Token);
+      var live = await _client.CheckAsync(_version, token);
+      token.ThrowIfCancellationRequested();
       if (live != _available) throw new IOException("发布资产已变化，请重新检查更新。");
-      var current = await Task.Run(() => ManagerUpdateProtocol.Inspect(_executable, _version, _stop.Token), _stop.Token);
+      var current = await Task.Run(() => ManagerUpdateProtocol.Inspect(_executable, _version, token), token);
       if (current.Manifest.InstallationId != _installation.Manifest.InstallationId || current.ManifestSha256 != _installation.ManifestSha256)
         throw new IOException("安装目录已变化，自动更新已停止。");
-      await Task.Run(() => ManagerUpdateProtocol.Verify(_download!, _available.Setup.Size, _available.Setup.Sha256, _stop.Token), _stop.Token);
-      if (!_canInstall() || !await _reserve(_stop.Token))
+      await Task.Run(() => ManagerUpdateProtocol.Verify(_download!, _available.Setup.Size, _available.Setup.Sha256, token), token);
+      token.ThrowIfCancellationRequested();
+      _reserved = _canInstall() && await _reserve(token);
+      // Reservation can yield, or finish successfully after cancellation.
+      // Check intent again on the owner context before writing a launch ticket.
+      if (!manual && !AutomaticInstallAllowed) attempt.Cancel();
+      token.ThrowIfCancellationRequested();
+      if (!_reserved)
       { Change(Status with { Text = "更新等待空闲，当前编辑保持不变。", Busy = false }); return; }
-      _reserved = true;
-      _stop.Token.ThrowIfCancellationRequested();
       using var process = Process.GetCurrentProcess();
       var ticket = new ManagerUpdateTicket(1, Guid.NewGuid().ToString("N"), current.Root, current.Manifest.InstallationId,
         _version, current.ManifestSha256, _available.Version, _download!, _available.Setup.Size, _available.Setup.Sha256,
@@ -197,19 +216,31 @@ internal sealed class ManagerUpdateCoordinator : IDisposable
       // Save the backoff before releasing control. A failed Setup is not
       // launched over and over after a restart or while the manager is busy.
       _schedule = _schedule with { DeferredUntilUtcTicks = _utcNow().AddHours(1).Ticks }; PersistSchedule();
-      await Task.Run(() => _launch(ticket), _stop.Token); _handedOff = true;
+      _handedOff = true;
+      await Task.Run(() => _launch(ticket), _stop.Token);
       Change(new("正在安装更新，完成后重新打开皮肤管理器。官方 Codex 保持运行。", ticket.Version, 100, Busy: true));
       _watch = WatchReceiptAsync(ticket);
     }
-    catch (OperationCanceledException) when (_stop.IsCancellationRequested) { ReleaseReservation(); }
+    catch (OperationCanceledException) when (token.IsCancellationRequested)
+    {
+      ReleaseReservation();
+      if (!_stop.IsCancellationRequested)
+      {
+        _nextInstallAttemptUtcTicks = 0;
+        bool ready = _download != null;
+        Change(new(ready ? ReadyText : Deferred ? "自动安装已延期。" : "已取消自动安装，可手动下载更新。",
+          _available?.Version ?? "", ready ? 100 : 0, Ready: ready, CanInstall: _available != null && _installation != null));
+      }
+    }
     catch (Exception error)
     {
+      _handedOff = false;
       ReleaseReservation();
       _schedule = _schedule with { DeferredUntilUtcTicks = _utcNow().AddHours(1).Ticks };
       try { PersistSchedule(); } catch (Exception) { _scheduleWritable = false; }
       Change(new("更新未安装：" + SafeError(error), _available?.Version ?? "", Ready: _download is not null, CanInstall: _available is not null && _installation is not null, Error: true));
     }
-    finally { _operation.Release(); }
+    finally { _installAttempt = null; _automaticAttempt = false; _operation.Release(); }
   }
   private async Task WatchReceiptAsync(ManagerUpdateTicket ticket)
   {
@@ -237,16 +268,18 @@ internal sealed class ManagerUpdateCoordinator : IDisposable
       ReleaseReservation(); Change(new("自动更新已暂停：" + SafeError(error), ticket.Version, Error: true));
     }
   }
-  public Task DeferAsync()
+  public async Task DeferAsync()
   {
-    if (_handedOff || _disposed) return Task.CompletedTask;
+    if (_handedOff || _disposed) return;
+    _installAttempt?.Cancel();
+    await _initialization;
+    if (_handedOff || _disposed || _stop.IsCancellationRequested) return;
     try
     {
       _schedule = _schedule with { DeferredUntilUtcTicks = _utcNow().AddHours(1).Ticks }; PersistSchedule();
       Change(Status with { Text = "更新已延期一小时；当前版本继续运行。" });
     }
     catch (Exception error) { Change(Status with { Text = "无法保存延期：" + SafeError(error), Error = true }); }
-    return Task.CompletedTask;
   }
   private void PersistSchedule()
   {

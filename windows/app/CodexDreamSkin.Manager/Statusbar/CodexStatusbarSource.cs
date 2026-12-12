@@ -15,6 +15,7 @@ internal sealed class CodexStatusbarSource : IDisposable
   private readonly string _sessions, _database;
   private readonly string[] _aliases;
   private readonly CodexIpcActiveThreadMonitor _ipc;
+  private readonly CancellationToken _stop;
   private readonly StatusbarVisibleConversation _visibleConversation;
   private readonly StatusbarChildContextReader _childContexts;
   private StatusbarRollout? _reader;
@@ -27,8 +28,9 @@ internal sealed class CodexStatusbarSource : IDisposable
   private readonly Dictionary<string, DateTime> _otherThreads = new(StringComparer.OrdinalIgnoreCase);
   private DateTime _nextLookup;
 
-  public CodexStatusbarSource() : this(ProfileRoot(), new CodexIpcActiveThreadMonitor())
+  public CodexStatusbarSource(CancellationToken stop = default) : this(ProfileRoot(), new CodexIpcActiveThreadMonitor())
   {
+    _stop = stop;
     _ipc.Start();
   }
 
@@ -54,13 +56,18 @@ internal sealed class CodexStatusbarSource : IDisposable
 
   internal StatusbarSample ReadForHeader(string? title)
   {
-    var visibleId = _visibleConversation.Resolve(title);
-    if (visibleId != null) return Read(visibleId);
-    // A thread-follow broadcast can lag a navigation. An ambiguous title is usable only when
-    // the single-window route identifies a thread carrying that exact visible title.
     var route = _ipc.GetStatus();
-    if (!string.IsNullOrWhiteSpace(title) && route.ActiveWindowCount == 1 && _visibleConversation.Matches(route.ThreadId, title))
-      return Read(route.ThreadId);
+    // Verify the indexed thread first. A lagging or multi-window route can only be
+    // superseded by a unique current title, never a previous resolution or a recent chat.
+    var visibleId = route.ActiveWindowCount == 1 && _visibleConversation.Matches(route.ThreadId, title)
+      ? route.ThreadId : _visibleConversation.Resolve(title);
+    if (visibleId != null)
+    {
+      var result = Read(visibleId);
+      var after = _ipc.GetStatus();
+      // Navigating between namesakes may leave the UI header unchanged throughout the read.
+      if (after.Version == route.Version && after.ActiveWindowCount == route.ActiveWindowCount) return result;
+    }
     Clear();
     return new(new(), string.IsNullOrWhiteSpace(title) && route.ActiveWindowCount > 1 ? "多个窗口正在显示会话" : "等待当前会话记录");
   }
@@ -104,7 +111,7 @@ internal sealed class CodexStatusbarSource : IDisposable
       _total = row?.TokensUsed is > 0 ? row.TokensUsed : null;
     }
     bool ready;
-    try { ready = _reader?.Poll() == true; }
+    try { ready = _reader?.Poll(_stop) == true; }
     catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33 or 170 or 1237)
     {
       // Only an actual share/byte-range lock, busy or retry response on the same verified

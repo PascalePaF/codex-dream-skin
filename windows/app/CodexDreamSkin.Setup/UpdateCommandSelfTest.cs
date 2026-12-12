@@ -13,11 +13,11 @@ internal static class UpdateCommandSelfTest
     void Pass(string message) => File.AppendAllText(log, "PASS " + message + Environment.NewLine);
     try
     {
-      var fixture = Create(Path.Combine(root, "success"));
+      var fixture = Create(Path.Combine(root, "success"), "V1.0.1", "V1.0.1.A1");
       var processes = new FakeProcesses(); var exit = new FakeExit(processes);
       var code = Run(fixture, () => new InstallEngine(new FakeRegistration(), exit), () => SetupOperationLease.TryAcquire(mutex), processes);
       Require(code == 0 && processes.ValidateCalls == 1 && processes.Launches == 1 && exit.Calls == 1 &&
-        InstallFiles.ReadManifest(fixture.Ticket.Root)?.Version == "V1.0.0.A13" && File.ReadAllText(fixture.UserFile) == "retain-media-and-settings", "Safe update did not use normal install flow.");
+        InstallFiles.ReadManifest(fixture.Ticket.Root)?.Version == "V1.0.1.A1" && File.ReadAllText(fixture.UserFile) == "retain-media-and-settings", "Safe update did not use normal install flow.");
       Require(ManagerUpdateProtocol.Read<ManagerUpdateReceipt>(ManagerUpdateProtocol.ReceiptPath(fixture.Ticket)).Ok, "Success receipt missing.");
       Require(Run(fixture, () => throw new InvalidOperationException("replay reached engine"), () => SetupOperationLease.TryAcquire(mutex), processes) != 0 && processes.Launches == 1, "Completed update replayed.");
       Pass("validated update / existing graceful exit / atomic install / only exact manager restart / immutable success receipt and replay rejection");
@@ -59,17 +59,17 @@ internal static class UpdateCommandSelfTest
     catch (Exception error) { File.AppendAllText(log, "FAIL " + error + Environment.NewLine); throw; }
   }
   private sealed record Fixture(ManagerUpdateTicket Ticket, SetupPayload Payload, string UserFile);
-  private static Fixture Create(string root)
+  private static Fixture Create(string root, string previousVersion = "V1.0.0.A12", string nextVersion = "V1.0.0.A13")
   {
     Directory.CreateDirectory(root);
-    var original = Payload(root, "V1.0.0.A12");
+    var original = Payload(root, previousVersion);
     new InstallEngine(new FakeRegistration(), new FakeExit(new FakeProcesses())).InstallAsync(root, original).GetAwaiter().GetResult();
     var installed = ManagerUpdateProtocol.Inspect(InstallFiles.At(root, InstallFiles.Manager));
-    var next = Payload(root, "V1.0.0.A13"); var digest = InstallFiles.Hash(next.SelfPath); var size = new FileInfo(next.SelfPath).Length;
-    var path = ManagerUpdateProtocol.DownloadPath(installed, "V1.0.0.A13", digest); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.Copy(next.SelfPath, path);
+    var next = Payload(root, nextVersion); var digest = InstallFiles.Hash(next.SelfPath); var size = new FileInfo(next.SelfPath).Length;
+    var path = ManagerUpdateProtocol.DownloadPath(installed, nextVersion, digest); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.Copy(next.SelfPath, path);
     next = new SetupPayload { Metadata = next.Metadata, Open = next.Open, SelfPath = path };
-    var ticket = new ManagerUpdateTicket(1, Guid.NewGuid().ToString("N"), root, installed.Manifest.InstallationId, "V1.0.0.A12", installed.ManifestSha256,
-      "V1.0.0.A13", path, size, digest, 123, 456, DateTime.UtcNow.Ticks);
+    var ticket = new ManagerUpdateTicket(1, Guid.NewGuid().ToString("N"), root, installed.Manifest.InstallationId, previousVersion, installed.ManifestSha256,
+      nextVersion, path, size, digest, 123, 456, DateTime.UtcNow.Ticks);
     ManagerUpdateProtocol.WriteNew(ManagerUpdateProtocol.TicketPath(ticket), ticket);
     var user = Path.Combine(root, "payload", "user-wallpaper.png"); File.WriteAllText(user, "retain-media-and-settings");
     return new(ticket, next, user);

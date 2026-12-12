@@ -11,6 +11,10 @@ internal sealed partial class ManagerViewModel
   public string StatusbarState => _codexStatusbarState;
   public string StatusbarSummary => _codexStatusbarSummary;
   public StatusbarPreviewReading StatusbarPreview { get; private set; } = StatusbarPreviewReading.Example;
+  public StatusbarAppearance StatusbarAppearance => StatusbarOptions.Appearance;
+
+  internal void UpdateStatusbarStyle(StatusbarChip chip, StatusbarMetricStyle style) =>
+    SetStatusbar(StatusbarOptions with { Appearance = StatusbarAppearance.With(chip, style) }, nameof(StatusbarAppearance));
 
   public bool StatusbarEnabled
   {

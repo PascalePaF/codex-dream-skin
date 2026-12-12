@@ -128,6 +128,8 @@ internal static class ManagerA14PlaylistSelfTest
       Require(!model.PlaylistRunning && !model.IsApplying && !host.IsActive && host.MaxConcurrent == 1,
         "Restore left an overlapping or uncancelled playlist transaction.");
       report.Add("PASS manual apply, missing file, group change, offline/resume, failed media, restore/cancel and overlap prevention with a private host");
+      CheckWindowTransitions(model, host, clock);
+      report.Add("PASS live pause state, a transiently unavailable target, exact retry, manual pause and permanent errors");
       ValidateLargeCatalog(root, paths[0]);
       report.Add("PASS a 505-file physical group can include members beyond the 500 visible-card bound; no official process, real input or desktop HWND");
       Require(!window.IsVisible && new System.Windows.Interop.WindowInteropHelper(window).Handle == IntPtr.Zero,
@@ -145,6 +147,45 @@ internal static class ManagerA14PlaylistSelfTest
       foreach (var file in Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories)) SettingsStore.EnsureNoReparsePoints(file);
       Directory.Delete(root, recursive: true);
     }
+  }
+  private static void CheckWindowTransitions(ManagerViewModel model, FixtureHost host, FixtureClock clock)
+  {
+    model.PlaylistMode = PlaylistMode.Loop;
+    model.SelectPlaylistMembers(true);
+    model.CommitPlaylistInterval("30");
+    Pump(model.ApplyAsync());
+    var count = host.Played.Count;
+    Require(model.PlaylistRunning && model.PlaylistEntries.Count == 2, "Expected a two-item loop.");
+    var next = model.PlaylistEntries.Single(row => row.Key != host.Played[^1]).Key;
+    clock.Advance(19); Pump(model.TickPlaylistAsync());
+    // Playlist ticks every second, whereas UI status is refreshed every four.
+    // A native pause must take effect even before the next UI refresh.
+    host.AutomaticPauseReason = "窗口不可见";
+    clock.Advance(70); Pump(model.TickPlaylistAsync());
+    Require(model.PlaylistRunning && host.Played.Count == count, "Hidden time advanced the playlist before the UI refreshed.");
+    model.RefreshStatus();
+    host.AutomaticPauseReason = null;
+    Pump(model.TickPlaylistAsync());
+    clock.Advance(10); Pump(model.TickPlaylistAsync());
+    Require(host.Played.Count == count, "Restoring discarded the rest of the item's time.");
+    host.WindowPending = true;
+    clock.Advance(1); Pump(model.TickPlaylistAsync());
+    Require(model.PlaylistRunning && !model.WallpaperHasError && host.Played.Count == count && host.Deferred == 1,
+      "A target disappearing during apply failed or stopped the playlist.");
+    host.WindowPending = false;
+    Pump(model.TickPlaylistAsync());
+    Require(host.Played.Count == count + 1 && host.Played[^1] == next, "Lost or skipped the deferred item.");
+    host.Hold();
+    clock.Advance(30); var switching = model.TickPlaylistAsync(); Pump(host.Entered);
+    Pump(model.TogglePauseAsync()); Pump(switching);
+    clock.Advance(120); Pump(model.TickPlaylistAsync());
+    Require(model.PlaylistRunning && model.IsPaused && host.Played.Count == count + 1, "Manual pause was lost during a switch.");
+    Pump(model.TogglePauseAsync()); Pump(model.TickPlaylistAsync());
+    Require(host.Played.Count == count + 2 && host.Played[^1] != next, "Explicit resume skipped a cancelled switch.");
+    host.Fail = true;
+    clock.Advance(30); Pump(model.TickPlaylistAsync());
+    Require(!model.PlaylistRunning && model.WallpaperHasError && model.PlaylistStatus.Contains("fixture failure"),
+      "A media error was misclassified as window unavailability.");
   }
   private static void ValidateOrderAndTimes()
   {
@@ -236,6 +277,8 @@ internal static class ManagerA14PlaylistSelfTest
     private int _concurrent;
     public int MaxConcurrent { get; private set; }
     public bool Fail { get; set; }
+    public bool WindowPending { get; set; }
+    public int Deferred { get; private set; }
     public bool IsActive { get; private set; }
     public bool IsPaused { get; private set; }
     public long ActiveGeneration { get; private set; }
@@ -249,6 +292,7 @@ internal static class ManagerA14PlaylistSelfTest
       {
         token.ThrowIfCancellationRequested();
         if (Fail) throw new IOException("fixture failure");
+        if (WindowPending) { Deferred++; throw new WallpaperConnectionPendingException("fixture: temporary window loss"); }
         _entered.TrySetResult(); if (_gate is not null) await _gate.Task.WaitAsync(token);
         token.ThrowIfCancellationRequested(); Played.Add(path); Presentation = presentation!;
         IsActive = true; IsPaused = false; ActiveGeneration++;

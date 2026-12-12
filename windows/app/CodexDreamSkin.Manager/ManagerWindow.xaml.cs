@@ -432,13 +432,16 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
       if (_previewCard is not null) _previewCard.PropertyChanged += PreviewCardChanged;
     }
     _previewMode = _viewModel.DraftPresentation.MediaMode;
+    if (_requestedPreview is { } previousRequest && !previousRequest.Matches(_previewCard, _previewMode))
+      ReleaseManagerPreview();
     SetPreviewPresentation();
-    if (_previewHidden || _releasedWhileCovered || _viewModel.IsSettingsPage || _previewCard is null ||
+    if (_viewModel.IsSettingsPage || _previewCard is null ||
         _previewExcludedProjects.Any(project => IsPathInside(_previewCard.Item.Path, project)))
     {
       if (_requestedPreview is not null) ReleaseManagerPreview();
       return;
     }
+    if (_previewHidden || _releasedWhileCovered) return;
     var shared = CompatiblePreviewVideo(_previewCard);
     var request = new PreviewRequest(_previewCard, _previewCard.ThumbnailRevision, _previewMode,
       _previewCard.Item.Kind == WallpaperKind.Scene && shared is null ? _previewCard.Thumbnail : null, shared?.Player);
@@ -493,7 +496,10 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     catch (Exception error)
     {
       if (!_disposed && request == _previewRequest)
-      { _previewSurface.CloseMedia(); _viewModel.ReportError(error); }
+      {
+        if (!_previewSurface.HasRestoreStill) _previewSurface.CloseMedia();
+        _viewModel.ReportError(error);
+      }
     }
     finally { if (ReferenceEquals(_previewCancellation, cancellation)) _previewCancellation = null; }
   }
@@ -618,13 +624,17 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     finally { if (!_disposed && request == _officialPreviewRequest) RetryOfficialPreviewButton.IsEnabled = true; }
   }
   private void OnPreviewViewportChanged(object sender, SizeChangedEventArgs args) => UpdateOfficialPreview();
-  private void UpdatePreviewVisibility()
+  private void UpdatePreviewVisibility() => SetPreviewVisible(IsVisible && WindowState != WindowState.Minimized);
+
+  internal void SetPreviewVisible(bool managerVisible)
   {
     if (_disposed) return;
-    var hidden = !IsVisible || WindowState == WindowState.Minimized || _viewModel.DisplaySession.PauseReason != null;
+    var sessionHidden = _viewModel.DisplaySession.PauseReason != null;
+    var hidden = !managerVisible || sessionHidden;
     if (hidden)
     {
-      if (!_previewHidden) ReleaseManagerPreview();
+      if (!_previewHidden || (sessionHidden && _requestedPreview != null))
+        ReleaseManagerPreview(retainStill: !sessionHidden && !_viewModel.IsSettingsPage);
       _previewHidden = true;
       HideOfficialPreview();
       return;
@@ -938,7 +948,8 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
       _previewExcludedProjects.Add(plan.ProjectDirectory);
       try
       {
-        if (_previewSurface.SourcePath is { } preview && IsPathInside(preview, plan.ProjectDirectory)) _previewSurface.CloseMedia();
+        if ((_previewSurface.SourcePath is { } preview && IsPathInside(preview, plan.ProjectDirectory)) ||
+            ReferenceEquals(_requestedPreview?.Card, card)) ReleaseManagerPreview();
         await _viewModel.DeleteWallpaperFilesAsync(plan);
       }
       finally

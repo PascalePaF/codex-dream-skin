@@ -10,6 +10,7 @@ internal interface IWallpaperHost : IDisposable
 {
   bool IsActive { get; }
   bool IsPaused { get; }
+  bool WaitingForFirstWindow => false;
   int RevealPercent { get; }
   WallpaperFitMode FitMode => WallpaperFitMode.Fill;
   WallpaperPresentation Presentation => new(RevealPercent, FitMode);
@@ -36,9 +37,11 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
   private readonly string _cacheRoot;
   private readonly int _threadId = Environment.CurrentManagedThreadId;
   private readonly System.Windows.Forms.Timer _timer = new() { Interval = 150 };
+  private NativeWallpaperTarget? DiagnosticTarget { get; init; }
   private NativeWallpaperTarget? _target;
   private WallpaperWindow? _window;
   private NativeOpacityLease? _lease;
+  private NativeWallpaperWindowEvents? _windowEvents;
   private FallbackMedia? _fallback;
   private long _nextGeneration;
   private bool _disposed;
@@ -56,12 +59,29 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     _timer.Tick += (_, _) => Synchronize();
   }
 
+  internal static NativeWallpaperHost ForDiagnosticWindow(string cacheRoot, NativeWallpaperTarget target)
+  {
+    if (target.ProcessId != Environment.ProcessId || !NativeDwmBorder.IsDiagnosticTarget(target))
+      throw new InvalidOperationException("诊断只能使用本进程创建并标记的测试窗口。");
+    return new NativeWallpaperHost(cacheRoot) { DiagnosticTarget = target };
+  }
+
+  private NativeOpacityLease CreateLease(NativeWallpaperTarget target, byte alpha) =>
+    DiagnosticTarget?.Same(target) == true ? NativeOpacityLease.CreateForDiagnosticWindow(target, alpha)
+      : NativeOpacityLease.Create(target, alpha);
+
   public bool IsActive => !_disposed && !_paused && _lease is not null && _window is not null;
   public bool IsPaused => !_disposed && _paused && _window is not null;
+  public bool WaitingForFirstWindow => _target is null &&
+    !(DiagnosticTarget?.HasVisibleWindow() ?? NativeWallpaperTarget.HasVisibleClient());
   public int RevealPercent { get; private set; } = 25;
   public WallpaperFitMode FitMode { get; private set; } = WallpaperFitMode.Fill;
   public WallpaperPresentation Presentation { get; private set; } = WallpaperPresentation.Default;
-  public string? AutomaticPauseReason { get; private set; }
+  private string? _automaticPauseReason;
+  // A WinEvent can still be queued when a playlist tick runs. Check the
+  // actual window as well as the parked state until the underlay is back.
+  public string? AutomaticPauseReason => _suspended || (!_paused && _target is not null && !_target.HasVisibleWindow())
+    ? "窗口不可见" : _automaticPauseReason;
   public string? LastError { get; private set; }
   public long ActiveGeneration { get; private set; }
   public long FallbackGeneration => _fallback?.Generation ?? 0;
@@ -105,7 +125,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       throw new InvalidOperationException(kind == WallpaperKind.Video
         ? "整窗视频壁纸不能超过 128 MB。" : "整窗图片壁纸不能超过 64 MB。");
 
-    var target = NativeWallpaperTarget.Find(officialExecutables);
+    var target = DiagnosticTarget ?? NativeWallpaperTarget.Find(officialExecutables);
     var rectangle = target.GetClientBounds(requireVisible: true);
     WallpaperWindow? candidate = null;
     NativeOpacityLease? candidateLease = null;
@@ -140,7 +160,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
         // The independent recovery process may take time to start. Keep the
         // manager's UI thread available so Pause/Remove can cancel this apply.
         candidateLease = await Task.Run(() =>
-          NativeOpacityLease.Create(target, AlphaForReveal(requested.RevealPercent)), cancellationToken);
+          CreateLease(target, AlphaForReveal(requested.RevealPercent)), cancellationToken);
       }
       cancellationToken.ThrowIfCancellationRequested();
       ObjectDisposedException.ThrowIf(_disposed, this);
@@ -179,7 +199,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       candidateLease = null;
       _paused = false;
       _suspended = false;
-      AutomaticPauseReason = automaticReason;
+      _automaticPauseReason = automaticReason;
       LastError = null;
       _fallback = null;
       // A fully decoded still has no asynchronous decoder that could fail after commit.
@@ -192,7 +212,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       else previousWindow?.Dispose();
       if (previousLease is not null && !ReferenceEquals(previousLease, _lease)) previousLease.Dispose();
       olderFallback?.Window.Dispose();
-      _timer.Start();
+      StartTracking(target);
     }
     catch
     {
@@ -228,14 +248,14 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
   public void Pause()
   {
     CheckThread();
-    _timer.Stop();
+    StopTracking();
     _lease?.Dispose();
     _lease = null;
     _window?.Pause();
     _window?.Hide();
     _paused = _window is not null;
     _suspended = false;
-    AutomaticPauseReason = null;
+    _automaticPauseReason = null;
   }
 
   public void Resume()
@@ -249,7 +269,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     NativeOpacityLease? lease = null;
     try
     {
-      lease = NativeOpacityLease.Create(_target, AlphaForReveal(RevealPercent));
+      lease = CreateLease(_target, AlphaForReveal(RevealPercent));
       _window.PositionBehind(_target);
       lease.SetAlpha(AlphaForReveal(RevealPercent));
       if (automaticReason is null) _window.Play();
@@ -258,9 +278,9 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       lease = null;
       _paused = false;
       _suspended = false;
-      AutomaticPauseReason = automaticReason;
+      _automaticPauseReason = automaticReason;
       LastError = null;
-      _timer.Start();
+      StartTracking(_target);
     }
     catch
     {
@@ -273,7 +293,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
   public void Remove()
   {
     CheckThread();
-    _timer.Stop();
+    StopTracking();
     _lease?.Dispose();
     _lease = null;
     _window?.Dispose();
@@ -284,7 +304,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     _target = null;
     _paused = false;
     _suspended = false;
-    AutomaticPauseReason = null;
+    _automaticPauseReason = null;
     LastError = null;
   }
 
@@ -296,6 +316,33 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     _disposed = true;
   }
 
+  private void StartTracking(NativeWallpaperTarget target)
+  {
+    if (_windowEvents?.Watches(target) != true)
+    {
+      _windowEvents?.Dispose();
+      // A restored window can report its new bounds before minimize-end.
+      // Ignore ordinary move/caret traffic while the underlay is visible.
+      _windowEvents = new NativeWallpaperWindowEvents(target, Synchronize, () => _suspended);
+    }
+    _timer.Start();
+  }
+
+  private void StopTracking()
+  {
+    _timer.Stop();
+    _windowEvents?.Dispose();
+    _windowEvents = null;
+  }
+
+  private void SuspendForVisibility()
+  {
+    if (_suspended || _window is null) return;
+    _window.Park();
+    _window.Pause();
+    _suspended = true;
+  }
+
   private void Synchronize()
   {
     if (_disposed || _paused || _target is null || _window is null) return;
@@ -304,28 +351,23 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       if (!_target.IsAlive()) { Remove(); return; }
       if (!_target.HasVisibleWindow())
       {
-        _lease?.Dispose();
-        _lease = null;
-        _window.Hide();
-        _window.Pause();
-        _suspended = true;
+        // The client can be restored before the next paint. Keep its alpha
+        // and recovery guard intact while the underlay and video are parked.
+        SuspendForVisibility();
         return;
       }
-      var automaticReason = EvaluateAutomaticPause(Presentation, _target, _window);
-      var shouldResumeMedia = AutomaticPauseReason is null ||
-        AutomaticPausePolicy.MayAutomaticallyResume(_paused, AutomaticPauseReason, automaticReason);
-      AutomaticPauseReason = automaticReason;
-      if (_suspended)
+      if (_suspended && _lease is null)
       {
+        // Only a decoder rollback to a different, hidden HWND can lack a
+        // lease. A normal minimize/restore always reuses the original guard.
         NativeOpacityLease? resumed = null;
         try
         {
-          resumed = NativeOpacityLease.Create(_target, AlphaForReveal(RevealPercent));
-          _window.PositionBehind(_target);
+          resumed = CreateLease(_target, AlphaForReveal(RevealPercent));
+          if (!_window.TryPositionBehind(_target)) return;
           resumed.SetAlpha(AlphaForReveal(RevealPercent));
           _lease = resumed;
           resumed = null;
-          _suspended = false;
         }
         finally { resumed?.Dispose(); }
       }
@@ -335,7 +377,12 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
         Pause();
         return;
       }
-      _window.PositionBehind(_target);
+      if (!_window.TryPositionBehind(_target)) { SuspendForVisibility(); return; }
+      _suspended = false;
+      var automaticReason = EvaluateAutomaticPause(Presentation, _target, _window);
+      var shouldResumeMedia = _automaticPauseReason is null ||
+        AutomaticPausePolicy.MayAutomaticallyResume(_paused, _automaticPauseReason, automaticReason);
+      _automaticPauseReason = automaticReason;
       if (automaticReason is not null || (_window.HasVideo && _window.PlaybackCanBeSilenced &&
           (RevealPercent == 0 || AutomaticPausePolicy.ForegroundCovers(_target.Handle, _window.Bounds))))
         _window.Pause();
@@ -390,14 +437,14 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       var automaticReason = _paused ? null : EvaluateAutomaticPause(fallback.Presentation, fallback.Target, fallback.Window);
       var shouldDisplay = !_paused && fallback.Target.IsVisible();
       var sameTarget = _target?.Same(fallback.Target) == true;
-      if (!sameTarget || !shouldDisplay)
+      if (!sameTarget || _paused)
       {
         _lease?.Dispose();
         _lease = null;
       }
       if (shouldDisplay)
       {
-        var lease = _lease ?? NativeOpacityLease.Create(fallback.Target, AlphaForReveal(fallback.Presentation.RevealPercent));
+        var lease = _lease ?? CreateLease(fallback.Target, AlphaForReveal(fallback.Presentation.RevealPercent));
         try
         {
           fallback.Window.PositionBehind(fallback.Target);
@@ -417,6 +464,9 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       {
         fallback.Window.Pause();
         fallback.Window.Hide();
+        // If the old and new media share a minimized client, restore the
+        // fallback's reveal setting on the guard that is still protecting it.
+        _lease?.SetAlpha(AlphaForReveal(fallback.Presentation.RevealPercent));
       }
 
       _window = fallback.Window;
@@ -425,11 +475,11 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       RevealPercent = fallback.Presentation.RevealPercent;
       FitMode = fallback.Presentation.Fit;
       Presentation = fallback.Presentation;
-      AutomaticPauseReason = automaticReason;
+      _automaticPauseReason = automaticReason;
       _suspended = !_paused && !shouldDisplay;
       failed.Dispose();
       LastError = "视频播放失败，已恢复上一张壁纸。" + message;
-      if (!_paused) _timer.Start();
+      if (!_paused) StartTracking(fallback.Target);
     }
     catch (Exception exception)
     {
@@ -445,6 +495,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     private ElementHost? _mediaHost;
     private WallpaperPreviewSurface? _surface;
     private bool _disposing;
+    private bool _cloaked;
     private Size _regionSize;
     private bool _regionMaximized;
     private WallpaperPresentation _presentation;
@@ -471,6 +522,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     protected override void OnHandleCreated(EventArgs args)
     {
       base.OnHandleCreated(args);
+      _cloaked = false;
       // This is our own disposable window; no other application's original
       // DWM state is involved and the client-aligned bounds stay unchanged.
       BorderSuppressed = NativeDwmBorder.TrySuppress(Handle);
@@ -532,9 +584,31 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       PlaybackFailed?.Invoke(this, LastFailure.Message);
     }
 
+    internal void Park()
+    {
+      if (_cloaked || !Visible) return;
+      // DWMWA_CLOAK hides our window but retains its composed surface. The
+      // picture or paused video frame is ready before the window reappears.
+      if (SetCloak(true)) _cloaked = true;
+      else Hide();
+    }
+
+    private bool SetCloak(bool cloak)
+    {
+      uint value = cloak ? 1u : 0u;
+      return NativeWallpaperWindows.DwmSetWindowAttribute(Handle, 13, ref value, sizeof(uint)) == 0;
+    }
+
     public void PositionBehind(NativeWallpaperTarget target)
     {
-      var rectangle = target.GetClientBounds(requireVisible: true);
+      if (TryPositionBehind(target)) return;
+      if (!target.IsVisible()) throw new WallpaperConnectionPendingException("ChatGPT 窗口已关闭、最小化或隐藏，壁纸没有应用。");
+      throw new InvalidOperationException("ChatGPT 窗口正在改变显示范围，壁纸没有应用。");
+    }
+
+    internal bool TryPositionBehind(NativeWallpaperTarget target)
+    {
+      if (!target.IsAlive() || !target.HasVisibleWindow() || !target.TryGetClientBounds(out var rectangle)) return false;
       if (NativeWallpaperWindows.IsTopMost(target.Handle))
         throw new InvalidOperationException("请先取消 ChatGPT 窗口置顶，再使用整窗壁纸。");
       if (!Visible)
@@ -561,6 +635,13 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
         _regionSize = rectangle.Size;
         _regionMaximized = maximized;
       }
+      if (_cloaked)
+      {
+        if (!target.HasVisibleWindow()) return false;
+        if (!SetCloak(false)) throw new InvalidOperationException("无法恢复壁纸窗口的显示。");
+        _cloaked = false;
+      }
+      return true;
     }
 
     public bool IsPlaying => _surface?.IsPlaying == true;

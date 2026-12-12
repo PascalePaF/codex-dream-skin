@@ -16,8 +16,22 @@ internal sealed record NativeWallpaperTarget(int ProcessId, long StartedUtcTicks
     var paths = executables.Select(Path.GetFullPath).Where(IsOfficialPath)
       .ToHashSet(StringComparer.OrdinalIgnoreCase);
     if (paths.Count == 0) throw new InvalidOperationException("未找到已验证的官方客户端。");
+    var candidates = VisibleClients(paths.Select(Path.GetFileNameWithoutExtension).Distinct(StringComparer.OrdinalIgnoreCase),
+      path => paths.Contains(Path.GetFullPath(path)));
+    var foreground = NativeWallpaperWindows.GetForegroundWindow();
+    return candidates.OrderByDescending(target => target.Handle == foreground)
+      .ThenByDescending(target => target.StartedUtcTicks).FirstOrDefault()
+      ?? throw new WallpaperConnectionPendingException("请先打开并显示官方 ChatGPT 窗口，再选择壁纸。");
+  }
+
+  // Readiness only. Applying still requires Find with the verified client paths.
+  internal static bool HasVisibleClient() => VisibleClients(new[] { "ChatGPT", "Codex" }, IsOfficialPath).Count != 0;
+
+  private static List<NativeWallpaperTarget> VisibleClients(IEnumerable<string?> processNames, Func<string, bool> allowed)
+  {
     var candidates = new List<NativeWallpaperTarget>();
-    foreach (var name in paths.Select(Path.GetFileNameWithoutExtension).Distinct(StringComparer.OrdinalIgnoreCase))
+    using var self = Process.GetCurrentProcess();
+    foreach (var name in processNames)
     {
       foreach (var process in Process.GetProcessesByName(name))
       {
@@ -25,10 +39,10 @@ internal sealed record NativeWallpaperTarget(int ProcessId, long StartedUtcTicks
         {
           try
           {
-            if (process.SessionId != Process.GetCurrentProcess().SessionId || process.HasExited) continue;
+            if (process.SessionId != self.SessionId || process.HasExited) continue;
             var path = process.MainModule?.FileName;
             var handle = process.MainWindowHandle;
-            if (path is null || !paths.Contains(Path.GetFullPath(path)) || handle == IntPtr.Zero) continue;
+            if (path is null || !allowed(path) || handle == IntPtr.Zero) continue;
             var target = new NativeWallpaperTarget(process.Id, process.StartTime.ToUniversalTime().Ticks,
               path, handle.ToInt64());
             if (target.IsVisible()) candidates.Add(target);
@@ -38,10 +52,7 @@ internal sealed record NativeWallpaperTarget(int ProcessId, long StartedUtcTicks
         }
       }
     }
-    var foreground = NativeWallpaperWindows.GetForegroundWindow();
-    return candidates.OrderByDescending(target => target.Handle == foreground)
-      .ThenByDescending(target => target.StartedUtcTicks).FirstOrDefault()
-      ?? throw new InvalidOperationException("请先打开并显示官方 ChatGPT 窗口，再选择壁纸。");
+    return candidates;
   }
 
   public bool Same(NativeWallpaperTarget other) => ProcessId == other.ProcessId &&
@@ -70,13 +81,21 @@ internal sealed record NativeWallpaperTarget(int ProcessId, long StartedUtcTicks
   public Rectangle GetClientBounds(bool requireVisible)
   {
     if (!IsAlive() || (requireVisible && !HasVisibleWindow()))
-      throw new InvalidOperationException("ChatGPT 窗口已关闭、最小化或隐藏，壁纸没有应用。");
+      throw new WallpaperConnectionPendingException("ChatGPT 窗口已关闭、最小化或隐藏，壁纸没有应用。");
+    return TryGetClientBounds(out var bounds) ? bounds :
+      throw new InvalidOperationException("无法读取客户端窗口的显示范围。");
+  }
+
+  internal bool TryGetClientBounds(out Rectangle bounds)
+  {
+    bounds = Rectangle.Empty;
     var origin = Point.Empty;
     if (!NativeWallpaperWindows.GetClientRect(Handle, out var client) ||
         !NativeWallpaperWindows.ClientToScreen(Handle, ref origin) ||
         client.Right < 100 || client.Bottom < 100 || client.Right > 32768 || client.Bottom > 32768)
-      throw new InvalidOperationException("无法读取客户端窗口的显示范围。");
-    return new Rectangle(origin.X, origin.Y, client.Right, client.Bottom);
+      return false;
+    bounds = new Rectangle(origin.X, origin.Y, client.Right, client.Bottom);
+    return true;
   }
 
   internal static bool IsOfficialPath(string path)

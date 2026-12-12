@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace CodexDreamSkin.Manager;
 
-internal sealed class WallpaperConnectionPendingException(string message) : Exception(message);
+internal sealed class WallpaperConnectionPendingException(string message) : InvalidOperationException(message);
 
 internal sealed partial class DreamSkinService : IDisposable
 {
@@ -658,6 +658,13 @@ internal sealed partial class DreamSkinService : IDisposable
     SavePresentation(_savedPresentation);
     return Task.CompletedTask;
   }
+
+  // Playlist ticks are faster than the status panel. Once bound, only check
+  // the existing host and HWND, without re-enumerating client processes.
+  internal string? PlaybackHoldReason =>
+    _wallpaperHost.IsPaused || !string.IsNullOrWhiteSpace(_wallpaperHost.AutomaticPauseReason)
+      ? "壁纸暂停，轮播计时已暂停"
+      : _wallpaperHost.WaitingForFirstWindow ? "等待 Codex 窗口恢复" : null;
 
   public DreamSkinStatus GetStatus()
   {

@@ -8,10 +8,55 @@
       <Setter Property="FontSize" Value="13" />
       <Style.Triggers><Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed" /></Trigger></Style.Triggers>
     </Style>
+    <Style x:Key="SettingsCard" TargetType="Border">
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Background" Value="{DynamicResource RaisedBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding Path=(SystemParameters.HighContrast)}" Value="True">
+          <Setter Property="Background" Value="{DynamicResource {x:Static SystemColors.WindowBrushKey}}" />
+          <Setter Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.ControlTextBrushKey}}" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="SubtleSurface" TargetType="Border">
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding Path=(SystemParameters.HighContrast)}" Value="True">
+          <Setter Property="Background" Value="{DynamicResource {x:Static SystemColors.WindowBrushKey}}" />
+          <Setter Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.ControlTextBrushKey}}" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="SmallMutedText" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding Path=(SystemParameters.HighContrast)}" Value="True">
+          <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.ControlTextBrushKey}}" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="CardHeadingText" TargetType="TextBlock">
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding Path=(SystemParameters.HighContrast)}" Value="True">
+          <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.ControlTextBrushKey}}" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
     <Style x:Key="FillOption" TargetType="RadioButton">
       <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
       <Setter Property="Padding" Value="11,4" />
       <Setter Property="MinHeight" Value="27" />
+      <Setter Property="Cursor" Value="Hand" />
       <Setter Property="FocusVisualStyle" Value="{DynamicResource KeyboardFocusRing}" />
       <Setter Property="Template">
         <Setter.Value>
@@ -26,6 +71,72 @@
                 <Setter Property="Foreground" Value="{DynamicResource BrandTextBrush}" />
                 <Setter Property="FontWeight" Value="SemiBold" />
               </Trigger>
+              <DataTrigger Binding="{Binding Path=(SystemParameters.HighContrast)}" Value="True">
+                <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.ControlTextBrushKey}}" />
+              </DataTrigger>
+              <MultiDataTrigger>
+                <MultiDataTrigger.Conditions>
+                  <Condition Binding="{Binding Path=(SystemParameters.HighContrast)}" Value="True" />
+                  <Condition Binding="{Binding IsChecked, RelativeSource={RelativeSource Self}}" Value="True" />
+                </MultiDataTrigger.Conditions>
+                <Setter TargetName="Option" Property="Background" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}" />
+                <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.HighlightTextBrushKey}}" />
+              </MultiDataTrigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="TargetOption" TargetType="RadioButton" BasedOn="{StaticResource FillOption}">
+      <Setter Property="Padding" Value="10,5" />
+      <Setter Property="MinHeight" Value="29" />
+      <Setter Property="Margin" Value="1" />
+    </Style>
+    <Style x:Key="IconChip" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+      <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Padding" Value="9,5" />
+      <Setter Property="MinHeight" Value="28" />
+      <Setter Property="Margin" Value="0,0,6,6" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusVisualStyle" Value="{DynamicResource KeyboardFocusRing}" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="Chrome" CornerRadius="6" Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                    Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True" />
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource HoverBrush}" />
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource FocusBrush}" />
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource SelectionBrush}" />
+                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource BrandTextBrush}" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+              </Trigger>
+              <DataTrigger Binding="{Binding Path=(SystemParameters.HighContrast)}" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource {x:Static SystemColors.WindowBrushKey}}" />
+                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.ControlTextBrushKey}}" />
+                <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.ControlTextBrushKey}}" />
+              </DataTrigger>
+              <MultiDataTrigger>
+                <MultiDataTrigger.Conditions>
+                  <Condition Binding="{Binding Path=(SystemParameters.HighContrast)}" Value="True" />
+                  <Condition Binding="{Binding IsChecked, RelativeSource={RelativeSource Self}}" Value="True" />
+                </MultiDataTrigger.Conditions>
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}" />
+                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}" />
+                <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.HighlightTextBrushKey}}" />
+              </MultiDataTrigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -41,11 +152,10 @@
                Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" />
     <TextBlock Text="{Binding StatusbarSummary}" Style="{StaticResource NonemptyStatus}" TextWrapping="Wrap"
                Foreground="{DynamicResource MutedBrush}" Typography.NumeralAlignment="Tabular" />
-    <Border Margin="0,14,0,0" Padding="11,9" CornerRadius="8" Background="{DynamicResource RaisedBrush}"
-            BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1">
+    <Border Margin="0,14,0,0" Padding="11,9" Style="{StaticResource SettingsCard}">
       <StackPanel>
         <DockPanel LastChildFill="False">
-          <TextBlock Text="实时预览" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" />
+          <TextBlock Text="实时预览" Style="{StaticResource CardHeadingText}" />
           <TextBlock x:Name="PreviewSource" DockPanel.Dock="Right" FontSize="12" VerticalAlignment="Center">
             <TextBlock.Style>
               <Style TargetType="TextBlock">
@@ -56,17 +166,21 @@
                     <Setter Property="Text" Value="实时数据" />
                     <Setter Property="Foreground" Value="{DynamicResource StatusSuccessTextBrush}" />
                   </DataTrigger>
+                  <DataTrigger Binding="{Binding Path=(SystemParameters.HighContrast)}" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.ControlTextBrushKey}}" />
+                  </DataTrigger>
                 </Style.Triggers>
               </Style>
             </TextBlock.Style>
           </TextBlock>
         </DockPanel>
-        <local:StatusbarSettingsPreview x:Name="PreviewPills" Reading="{Binding StatusbarPreview}" Height="44"
+        <local:StatusbarSettingsPreview x:Name="PreviewPills" Reading="{Binding StatusbarPreview}"
+                     Appearance="{Binding StatusbarAppearance}" Height="44"
                      TransparentBackground="{Binding StatusbarTransparentBackground}" LightTheme="{Binding IsLightTheme}"
                      Margin="0,7,0,7" SnapsToDevicePixels="True" UseLayoutRounding="True" AutomationProperties.Name="会话指标胶囊预览" />
         <WrapPanel>
-          <TextBlock Text="胶囊底纹" VerticalAlignment="Center" Margin="0,0,10,0" Foreground="{DynamicResource MutedBrush}" />
-          <Border CornerRadius="6" BorderThickness="1" BorderBrush="{DynamicResource LineBrush}" Padding="2" Background="{DynamicResource SurfaceBrush}">
+          <TextBlock Text="胶囊底纹" VerticalAlignment="Center" Margin="0,0,10,0" Style="{StaticResource SmallMutedText}" FontSize="13" />
+          <Border Style="{StaticResource SubtleSurface}" Padding="2">
             <StackPanel Orientation="Horizontal">
               <RadioButton x:Name="OpaqueFill" Content="不透明" Style="{StaticResource FillOption}"
                            IsChecked="{Binding StatusbarTransparentBackground, Mode=TwoWay, Converter={StaticResource FillChoice}, ConverterParameter=Opaque}" />
@@ -77,6 +191,142 @@
         </WrapPanel>
       </StackPanel>
     </Border>
+
+    <Border x:Name="AppearanceSection" Margin="0,12,0,0" Padding="11,10" Style="{StaticResource SettingsCard}"
+            AutomationProperties.Name="状态栏图标与配色">
+      <StackPanel>
+        <Grid Margin="0,0,0,8">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+          </Grid.ColumnDefinitions>
+          <TextBlock Text="图标与字体颜色" Style="{StaticResource CardHeadingText}" TextTrimming="CharacterEllipsis" />
+          <Button x:Name="ResetAppearanceButton" Grid.Column="1" Content="恢复默认" FontSize="12"
+                  Padding="9,3" MinHeight="26" Click="OnResetAppearance"
+                  ToolTip="将当前指标的图标与四项颜色恢复为主题默认"
+                  AutomationProperties.Name="恢复当前指标默认外观" />
+        </Grid>
+
+        <TextBlock Text="编辑目标" Style="{StaticResource SmallMutedText}" Margin="0,0,0,5" />
+        <Border Style="{StaticResource SubtleSurface}" Padding="2" HorizontalAlignment="Left">
+          <WrapPanel x:Name="TargetTabsPanel">
+            <RadioButton x:Name="SessionTargetTab" Content="输出速度 · 会话统计" Style="{StaticResource TargetOption}"
+                         Checked="OnTargetChanged" AutomationProperties.Name="编辑目标：输出速度 · 会话统计" />
+            <RadioButton x:Name="ContextTargetTab" Content="缓存命中率 · 上下文窗口" Style="{StaticResource TargetOption}"
+                         Checked="OnTargetChanged" AutomationProperties.Name="编辑目标：缓存命中率 · 上下文窗口" />
+          </WrapPanel>
+        </Border>
+
+        <TextBlock Text="图标样式" Style="{StaticResource SmallMutedText}" Margin="0,10,0,6" />
+        <WrapPanel x:Name="IconOptionsPanel">
+          <RadioButton x:Name="IconDefaultOption" Style="{StaticResource IconChip}" Checked="OnIconChanged"
+                       ToolTip="使用该指标默认图标" AutomationProperties.Name="图标样式：默认">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Canvas Width="14" Height="14" Margin="0,0,5,0" VerticalAlignment="Center">
+                <Path x:Name="DefaultIconGlyph" Data="M 2.5,10.5 A 5.2,5.2 0 1 1 11.5,10.5 M 7,8.2 L 10,5.2"
+                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                      StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+              </Canvas>
+              <TextBlock Text="默认" FontSize="12" VerticalAlignment="Center" />
+            </StackPanel>
+          </RadioButton>
+
+          <RadioButton x:Name="IconGaugeOption" Style="{StaticResource IconChip}" Checked="OnIconChanged"
+                       ToolTip="仪表盘图标" AutomationProperties.Name="图标样式：仪表盘">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Canvas Width="14" Height="14" Margin="0,0,5,0" VerticalAlignment="Center">
+                <Path Data="M 2.5,10.5 A 5.2,5.2 0 1 1 11.5,10.5 M 7,8.2 L 10,5.2"
+                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                      StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+              </Canvas>
+              <TextBlock Text="仪表盘" FontSize="12" VerticalAlignment="Center" />
+            </StackPanel>
+          </RadioButton>
+
+          <RadioButton x:Name="IconRingOption" Style="{StaticResource IconChip}" Checked="OnIconChanged"
+                       ToolTip="圆环图标" AutomationProperties.Name="图标样式：圆环">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Canvas Width="14" Height="14" Margin="0,0,5,0" VerticalAlignment="Center">
+                <Ellipse Width="10" Height="10" Canvas.Left="2" Canvas.Top="2"
+                         Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                         StrokeThickness="1.5" />
+              </Canvas>
+              <TextBlock Text="圆环" FontSize="12" VerticalAlignment="Center" />
+            </StackPanel>
+          </RadioButton>
+
+          <RadioButton x:Name="IconBoltOption" Style="{StaticResource IconChip}" Checked="OnIconChanged"
+                       ToolTip="闪电图标" AutomationProperties.Name="图标样式：闪电">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Canvas Width="14" Height="14" Margin="0,0,5,0" VerticalAlignment="Center">
+                <Path Data="M 8,1.5 L 3.5,7.5 L 7,7.5 L 6,12.5 L 10.5,6.5 L 7,6.5 Z"
+                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                      StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+              </Canvas>
+              <TextBlock Text="闪电" FontSize="12" VerticalAlignment="Center" />
+            </StackPanel>
+          </RadioButton>
+
+          <RadioButton x:Name="IconBarsOption" Style="{StaticResource IconChip}" Checked="OnIconChanged"
+                       ToolTip="柱状图标" AutomationProperties.Name="图标样式：柱状">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Canvas Width="14" Height="14" Margin="0,0,5,0" VerticalAlignment="Center">
+                <Path Data="M 3,11.5 L 3,8.5 M 7,11.5 L 7,5.5 M 11,11.5 L 11,2.5"
+                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                      StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+              </Canvas>
+              <TextBlock Text="柱状" FontSize="12" VerticalAlignment="Center" />
+            </StackPanel>
+          </RadioButton>
+        </WrapPanel>
+
+        <local:StatusbarColorEditor x:Name="ColorEditor" Margin="0,4,0,0" ColorCommitted="OnColorCommitted" />
+
+        <Border x:Name="DetailPreviewCard" Margin="0,10,0,0" Padding="10,8" Style="{StaticResource SubtleSurface}"
+                AutomationProperties.Name="详情弹窗配色预览">
+          <StackPanel>
+            <TextBlock x:Name="DetailPreviewCaption" Text="详情配色示例" Style="{StaticResource SmallMutedText}" FontSize="11" Margin="0,0,0,5" />
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <TextBlock x:Name="DetailPreviewTitle" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+              <TextBlock x:Name="DetailPreviewHero" Grid.Column="1" FontSize="13" FontWeight="SemiBold"
+                         Margin="8,0,0,0" Typography.NumeralAlignment="Tabular" />
+            </Grid>
+            <Border Height="3" CornerRadius="1.5" Margin="0,6,0,6" Background="{DynamicResource LineBrush}" ClipToBounds="True">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="2*" />
+                  <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Border x:Name="DetailPreviewBar" Grid.Column="0" CornerRadius="1.5" />
+              </Grid>
+            </Border>
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <TextBlock x:Name="DetailPreviewRowLabel" Style="{StaticResource SmallMutedText}" TextTrimming="CharacterEllipsis" />
+              <TextBlock x:Name="DetailPreviewRowValue" Grid.Column="1" FontSize="12" FontWeight="SemiBold"
+                         Margin="8,0,0,0" Typography.NumeralAlignment="Tabular" />
+            </Grid>
+            <Grid Margin="0,3,0,0">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <TextBlock x:Name="DetailPreviewAccentLabel" Style="{StaticResource SmallMutedText}" TextTrimming="CharacterEllipsis" />
+              <TextBlock x:Name="DetailPreviewAccentValue" Grid.Column="1" FontSize="12" FontWeight="SemiBold"
+                         Margin="8,0,0,0" Typography.NumeralAlignment="Tabular" />
+            </Grid>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </Border>
+
     <TextBlock Text="详情中的附加指标" FontWeight="SemiBold" Margin="0,18,0,5" />
     <WrapPanel>
       <CheckBox Content="首 token 耗时" IsChecked="{Binding StatusbarFirstToken}" Margin="0,4,18,4"

@@ -12,9 +12,58 @@
       <ResourceDictionary>
         <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="ManagerStyles.xaml" /></ResourceDictionary.MergedDictionaries>
         <local:BooleanVisibilityConverter x:Key="BoolVisibility" />
+        <Style x:Key="WallpaperTile" TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+          <Setter Property="Template"><Setter.Value>
+            <ControlTemplate TargetType="ListBoxItem">
+              <local:ArtworkFrame x:Name="Tile" CornerRadius="11" Background="{DynamicResource CardSurfaceBrush}" Cursor="Hand">
+                <Grid>
+                  <ContentPresenter HorizontalAlignment="Stretch" />
+                  <Border x:Name="Outline" CornerRadius="11" BorderBrush="{DynamicResource CardBorderBrush}"
+                          BorderThickness="1" IsHitTestVisible="False" />
+                </Grid>
+              </local:ArtworkFrame>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                  <Setter TargetName="Tile" Property="Background" Value="{DynamicResource HoverBrush}" />
+                  <Setter TargetName="Outline" Property="BorderBrush" Value="{DynamicResource MutedBrush}" />
+                </Trigger>
+                <Trigger Property="IsSelected" Value="True">
+                  <Setter TargetName="Tile" Property="Background" Value="{DynamicResource SelectionBrush}" />
+                  <Setter TargetName="Outline" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                  <Setter TargetName="Outline" Property="BorderThickness" Value="2" />
+                </Trigger>
+                <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                  <Setter TargetName="Outline" Property="BorderBrush" Value="{DynamicResource FocusBrush}" />
+                </Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Setter.Value></Setter>
+        </Style>
+        <local:ArtworkCaption x:Key="CardCaption" />
         <Style x:Key="SidebarPageButton" TargetType="Button" BasedOn="{StaticResource QuietButton}">
           <Setter Property="HorizontalContentAlignment" Value="Left" />
           <Setter Property="Height" Value="42" />
+          <Setter Property="ContentTemplate">
+            <Setter.Value>
+              <DataTemplate>
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" Margin="0,0,11,0">
+                    <TextBlock.Style>
+                      <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                        <Setter Property="Text" Value="&#xE713;" />
+                        <Style.Triggers>
+                          <DataTrigger Binding="{Binding Name, RelativeSource={RelativeSource AncestorType=Button}}" Value="StatusbarTabButton">
+                            <Setter Property="Text" Value="&#xE9D9;" />
+                          </DataTrigger>
+                        </Style.Triggers>
+                      </Style>
+                    </TextBlock.Style>
+                  </TextBlock>
+                  <TextBlock Text="{Binding}" />
+                </StackPanel>
+              </DataTemplate>
+            </Setter.Value>
+          </Setter>
           <Style.Triggers>
             <Trigger Property="Tag" Value="selected">
               <Setter Property="Foreground" Value="{DynamicResource BrandTextBrush}" />
@@ -53,8 +102,10 @@
             <Button x:Name="SettingsButton" Content="设置" Style="{StaticResource SidebarPageButton}" Click="OnSettings" />
             <Button x:Name="ManagerThemeButton" HorizontalContentAlignment="Left" Click="OnToggleManagerTheme" Height="42">
               <Button.Style><Style TargetType="Button" BasedOn="{StaticResource QuietButton}">
-                <Setter Property="Content" Value="☀  切换浅色模式" />
-                <Style.Triggers><DataTrigger Binding="{Binding IsLightTheme}" Value="True"><Setter Property="Content" Value="☾  切换深色模式" /></DataTrigger></Style.Triggers>
+                <Setter Property="ContentTemplate" Value="{StaticResource ActionWithIcon}" />
+                <Setter Property="Tag" Value="&#xE706;" />
+                <Setter Property="Content" Value="切换浅色模式" />
+                <Style.Triggers><DataTrigger Binding="{Binding IsLightTheme}" Value="True"><Setter Property="Tag" Value="&#xE708;" /><Setter Property="Content" Value="切换深色模式" /></DataTrigger></Style.Triggers>
               </Style></Button.Style>
             </Button>
           </StackPanel>
@@ -82,10 +133,36 @@
                      PreviewMouseLeftButtonUp="OnGroupMouseUp" PreviewMouseMove="OnGroupMouseMove" MouseLeave="OnGroupMouseLeave"
                      AllowDrop="True" DragOver="OnGroupDragOver"
                      DragLeave="OnGroupDragLeave" Drop="OnGroupDrop">
+              <ListBox.ItemContainerStyle>
+                <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding DataContext.IsSettingsPage, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="True">
+                      <Setter Property="Tag" Value="inactive" />
+                    </DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </ListBox.ItemContainerStyle>
               <ListBox.ContextMenu><ContextMenu><MenuItem Header="删除分组" /></ContextMenu></ListBox.ContextMenu>
               <ListBox.ItemTemplate><DataTemplate>
-                <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="18" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                  <TextBlock Text="⋮⋮" FontSize="14" Foreground="{DynamicResource MutedBrush}" IsHitTestVisible="False" />
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="29" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                  <TextBlock HorizontalAlignment="Left" Margin="2,0,0,0" IsHitTestVisible="False">
+                    <TextBlock.Style>
+                      <Style TargetType="TextBlock" BasedOn="{StaticResource ActionGlyph}">
+                        <Setter Property="FontSize" Value="16" />
+                        <Setter Property="Text" Value="&#xE8B7;" />
+                        <Style.Triggers>
+                          <DataTrigger Binding="{Binding Id}" Value="all"><Setter Property="Text" Value="&#xECA5;" /></DataTrigger>
+                          <DataTrigger Binding="{Binding Id}" Value="builtin:favorites"><Setter Property="Text" Value="&#xEB51;" /></DataTrigger>
+                          <DataTrigger Binding="{Binding Id}" Value="wallpaper-engine"><Setter Property="Text" Value="&#xE91B;" /></DataTrigger>
+                          <DataTrigger Binding="{Binding Id}" Value="ungrouped"><Setter Property="Text" Value="&#xE8F1;" /></DataTrigger>
+                          <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                            <Setter Property="Text" Value="&#xE76F;" />
+                          </DataTrigger>
+                        </Style.Triggers>
+                      </Style>
+                    </TextBlock.Style>
+                  </TextBlock>
                   <local:InlineEditText Grid.Column="1" Text="{Binding Name, Mode=OneWay}" IsEditable="True"
                                        Height="25" ToolTip="{Binding Name}" TextCommitted="OnGroupNameCommitted" />
                 </Grid>
@@ -93,11 +170,11 @@
             </ListBox>
           </Grid>
         </DockPanel>
-        <Border x:Name="SidebarStatus" Grid.Row="1" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="10,15,4,0">
+        <Border x:Name="SidebarStatus" Grid.Row="1" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,14,0,0">
           <StackPanel>
             <local:ManagerResourceStatus x:Name="ResourceStatusCard" Margin="0,0,0,7"
                 Visibility="{Binding ShowManagerResourceUsage, Converter={StaticResource BoolVisibility}}" />
-            <Border x:Name="ClientStatusCard" Padding="10,8" CornerRadius="5">
+            <Border x:Name="ClientStatusCard" Padding="10,8" CornerRadius="8">
               <Border.Style><Style TargetType="Border"><Setter Property="Background" Value="{DynamicResource StatusInactiveBrush}" /><Style.Triggers>
                 <DataTrigger Binding="{Binding ClientRunning}" Value="True"><Setter Property="Background" Value="{DynamicResource StatusSuccessBrush}" /></DataTrigger>
                 <DataTrigger Binding="{Binding ClientHasError}" Value="True"><Setter Property="Background" Value="{DynamicResource StatusErrorBrush}" /></DataTrigger>
@@ -116,7 +193,7 @@
                 </Style.Triggers></Style></TextBlock.Style>
               </TextBlock></Grid>
             </Border>
-            <Border x:Name="WallpaperStatusCard" Padding="10,8" CornerRadius="5" Margin="0,7,0,0">
+            <Border x:Name="WallpaperStatusCard" Padding="10,8" CornerRadius="8" Margin="0,7,0,0">
               <Border.Style><Style TargetType="Border"><Setter Property="Background" Value="{DynamicResource StatusInactiveBrush}" /><Style.Triggers>
                 <DataTrigger Binding="{Binding WallpaperRunning}" Value="True"><Setter Property="Background" Value="{DynamicResource StatusSuccessBrush}" /></DataTrigger>
                 <DataTrigger Binding="{Binding IsPaused}" Value="True"><Setter Property="Background" Value="{DynamicResource StatusPausedBrush}" /></DataTrigger>
@@ -141,7 +218,7 @@
                 </Style.Triggers></Style></TextBlock.Style>
               </TextBlock></Grid>
             </Border>
-            <Border x:Name="WallpaperNameCard" Margin="0,7,0,0" CornerRadius="5" Background="{Binding Background, ElementName=WallpaperStatusCard}">
+            <Border x:Name="WallpaperNameCard" Margin="0,7,0,0" CornerRadius="8" Background="{Binding Background, ElementName=WallpaperStatusCard}">
               <Button x:Name="CopyWallpaperNameButton" Click="OnCopyWallpaperName" IsEnabled="{Binding CanCopyActiveWallpaperName}"
                       Style="{StaticResource StatusNameAction}" HorizontalContentAlignment="Stretch" Padding="9,7"
                       ToolTip="{Binding ActiveWallpaperName}" AutomationProperties.Name="{Binding ActiveWallpaperName, StringFormat=复制壁纸名称 {0}}">
@@ -247,7 +324,7 @@
                       Visibility="{Binding IsSelected, Converter={StaticResource BoolVisibility}}" />
                 <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}" />
               </DockPanel>
-              <TextBlock Text="{Binding Detail}" ToolTip="{Binding Detail}" Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="12,4,12,11" TextTrimming="CharacterEllipsis" />
+              <TextBlock Text="{Binding Item, Converter={StaticResource CardCaption}}" ToolTip="{Binding Detail}" Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="12,4,12,11" TextTrimming="CharacterEllipsis" />
             </StackPanel>
             <CheckBox x:Name="WallpaperBatchCheckBox" IsChecked="{Binding IsMarked, Mode=OneWay}" Click="OnWallpaperMarked"
                       Visibility="{Binding DataContext.IsBatchMode, RelativeSource={RelativeSource AncestorType=ListBox}, Converter={StaticResource BoolVisibility}}"
@@ -307,41 +384,83 @@
         <StackPanel Margin="18,20,18,20">
           <Grid Margin="0,0,0,14"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
             <TextBlock Text="预览" Style="{StaticResource PanelHeading}" />
-            <Button x:Name="AdvancedToggleButton" Grid.Column="1" Content="高级" Style="{StaticResource PanelCommand}" Click="OnToggleAdvanced" />
+            <Button x:Name="AdvancedToggleButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE9E9;" Grid.Column="1" Content="高级" Style="{StaticResource PanelCommand}" Click="OnToggleAdvanced" />
           </Grid>
-          <local:WallpaperAspectFrame><Border x:Name="SmallPreviewFrame" Background="{DynamicResource PreviewCanvasBrush}" CornerRadius="7" ClipToBounds="True"
+          <local:WallpaperAspectFrame><local:ArtworkFrame x:Name="SmallPreviewFrame" Background="{DynamicResource PreviewCanvasBrush}" CornerRadius="11"
              Cursor="Hand" MouseLeftButtonUp="OnExpandPreview" ToolTip="放大预览">
             <Grid>
               <ContentControl x:Name="SmallPreviewHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
-              <Border x:Name="PreviewPlaceholder" Background="{DynamicResource RaisedBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="7">
-                <Border.Style><Style TargetType="Border">
+              <Grid x:Name="PreviewPlaceholder" Background="{DynamicResource SelectionBrush}">
+                <Grid.Style><Style TargetType="Grid">
                   <Setter Property="Visibility" Value="Collapsed" />
                   <Style.Triggers><DataTrigger Binding="{Binding SelectedWallpaper}" Value="{x:Null}"><Setter Property="Visibility" Value="Visible" /></DataTrigger></Style.Triggers>
-                </Style></Border.Style>
-                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
-                  <TextBlock Text="&#xEB9F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="26" HorizontalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
-                  <TextBlock Text="选择壁纸" FontSize="12" Margin="0,8,0,0" Foreground="{DynamicResource MutedBrush}" />
+                </Style></Grid.Style>
+                <Viewbox Stretch="Fill" IsHitTestVisible="False">
+                  <Canvas Width="320" Height="180">
+                    <Ellipse Canvas.Left="242" Canvas.Top="28" Width="42" Height="42" Fill="{DynamicResource BrandTextBrush}" Opacity="0.14" />
+                    <Path Fill="{DynamicResource AccentBrush}" Opacity="0.10"
+                          Data="M0,93 L51,62 121,122 181,142 257,80 292,103 320,90 320,180 0,180Z" />
+                    <Path Fill="{DynamicResource BrandTextBrush}" Opacity="0.13"
+                          Data="M0,113 Q55,91 113,128 T234,121 Q281,98 320,117 L320,180 0,180Z" />
+                    <Path Fill="{DynamicResource BrandTextBrush}" Opacity="0.16"
+                          Data="M0,155 C110,95 164,202 320,125 L320,180 0,180Z" />
+                  </Canvas>
+                </Viewbox>
+                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,0,0,14">
+                  <TextBlock Text="&#xEB9F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="26" HorizontalAlignment="Center" Foreground="{DynamicResource BrandTextBrush}" />
+                  <TextBlock Text="选择壁纸预览" FontWeight="SemiBold" Margin="0,8,0,0" Foreground="{DynamicResource BrandTextBrush}" />
                 </StackPanel>
+              </Grid>
+              <Border IsHitTestVisible="False" Background="#BB0C151A" Padding="8" CornerRadius="7" Margin="9"
+                      HorizontalAlignment="Right" VerticalAlignment="Top">
+                <Border.Style>
+                  <Style TargetType="Border">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                    <Style.Triggers>
+                      <DataTrigger Binding="{Binding IsMouseOver, ElementName=SmallPreviewFrame}" Value="True">
+                        <Setter Property="Visibility" Value="Visible" />
+                      </DataTrigger>
+                      <DataTrigger Binding="{Binding SelectedWallpaper}" Value="{x:Null}">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                      </DataTrigger>
+                    </Style.Triggers>
+                  </Style>
+                </Border.Style>
+                <TextBlock Text="&#xE740;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Foreground="White" />
               </Border>
             </Grid>
-          </Border></local:WallpaperAspectFrame>
-          <TextBlock Text="{Binding SelectedWallpaper.Name}" FontSize="15" FontWeight="SemiBold" Margin="0,16,0,22" TextWrapping="Wrap" />
+          </local:ArtworkFrame></local:WallpaperAspectFrame>
+          <StackPanel Margin="0,14,0,16">
+            <StackPanel.Style>
+              <Style TargetType="StackPanel"><Style.Triggers>
+                <DataTrigger Binding="{Binding SelectedWallpaper}" Value="{x:Null}"><Setter Property="Height" Value="0" /></DataTrigger>
+              </Style.Triggers></Style>
+            </StackPanel.Style>
+            <TextBlock Text="{Binding SelectedWallpaper.Name}" FontSize="15" FontWeight="SemiBold"
+                       TextTrimming="CharacterEllipsis" ToolTip="{Binding SelectedWallpaper.Name}" />
+            <TextBlock Text="{Binding SelectedWallpaper.Item, Converter={StaticResource CardCaption}}" FontSize="12" Margin="0,4,0,0"
+                       TextTrimming="CharacterEllipsis" ToolTip="{Binding SelectedWallpaper.Detail}" Foreground="{DynamicResource MutedBrush}" />
+          </StackPanel>
           <StackPanel x:Name="AppButtons">
-            <Button x:Name="ApplyButton" Content="应用" Style="{StaticResource PrimaryButton}" Height="47" FontSize="14" IsEnabled="{Binding CanApply}" Click="OnApply" />
-            <Button x:Name="PauseButton" Height="47" Margin="0,9,0,0" FontSize="14" IsEnabled="{Binding CanPause}" Click="OnTogglePause">
+            <Button x:Name="ApplyButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE73E;" Content="应用" Style="{StaticResource PrimaryButton}" Height="47" FontSize="14" IsEnabled="{Binding CanApply}" Click="OnApply" />
+            <Button x:Name="PauseButton" ContentTemplate="{StaticResource ActionWithIcon}" Height="41" Margin="0,9,0,0" FontSize="14" IsEnabled="{Binding CanPause}" Click="OnTogglePause">
               <Button.Style><Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-                <Setter Property="Content" Value="暂停壁纸" /><Style.Triggers><DataTrigger Binding="{Binding IsPaused}" Value="True"><Setter Property="Content" Value="恢复壁纸" /></DataTrigger></Style.Triggers>
+                <Setter Property="Tag" Value="&#xE769;" /><Setter Property="Content" Value="暂停壁纸" />
+                <Style.Triggers><DataTrigger Binding="{Binding IsPaused}" Value="True">
+                  <Setter Property="Tag" Value="&#xE768;" /><Setter Property="Content" Value="恢复壁纸" /></DataTrigger></Style.Triggers>
               </Style></Button.Style>
             </Button>
             <Grid Margin="0,9,0,0"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
-              <Button x:Name="RemoveButton" Content="移除壁纸" Style="{StaticResource DangerButton}" Height="39" Margin="0,0,5,0" Click="OnRemove" />
-              <Button x:Name="RestoreButton" Grid.Column="1" Content="恢复原样" Style="{StaticResource SuccessButton}" Height="39" Margin="5,0,0,0" Click="OnRestore" />
+              <Button x:Name="RemoveButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE74D;" Content="移除壁纸" Style="{StaticResource DangerButton}" Height="39" Padding="4,6" Margin="0,0,5,0" Click="OnRemove" />
+              <Button x:Name="RestoreButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE72C;" Grid.Column="1" Content="恢复原样" Style="{StaticResource SuccessButton}" Height="39" Padding="4,6" Margin="5,0,0,0" Click="OnRestore" />
             </Grid>
           </StackPanel>
-          <Grid Margin="0,30,0,8"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="72" /></Grid.ColumnDefinitions>
-            <TextBlock Text="壁纸透出" Foreground="{DynamicResource MutedBrush}" />
+          <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,18,0,14" />
+          <Grid Margin="0,0,0,6"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="72" /></Grid.ColumnDefinitions>
+            <TextBlock Text="壁纸透出" FontWeight="SemiBold" />
+            <Border Grid.Column="1" HorizontalAlignment="Right" Background="{DynamicResource SelectionBrush}" CornerRadius="7" Width="64" IsHitTestVisible="False" />
             <local:InlineEditText x:Name="RevealEditor" Grid.Column="1" Text="{Binding RevealPercent, Mode=OneWay}" Suffix="%"
-                                 IsDoubleClickRequired="False" HorizontalAlignment="Right" TextAlignment="Right" MinWidth="48" Height="28" FontSize="16"
+                                 IsDoubleClickRequired="False" HorizontalAlignment="Right" TextAlignment="Center" Width="64" Height="28" FontSize="15"
                                  TextCommitted="OnRevealCommitted" />
           </Grid>
           <local:WpfFocusSlider x:Name="RevealSlider" Minimum="0" Maximum="100" SmallChange="1" LargeChange="5" TickPlacement="BottomRight" TickFrequency="1"
@@ -458,7 +577,7 @@
           </Grid>
         <Grid Grid.Row="1">
           <Grid.ColumnDefinitions><ColumnDefinition x:Name="SettingsOutlineColumn" Width="160" /><ColumnDefinition Width="18" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-          <Border x:Name="SettingsOutlinePanel" Background="{DynamicResource SurfaceBrush}" CornerRadius="9" Padding="8">
+          <Border x:Name="SettingsOutlinePanel" Background="{DynamicResource SurfaceBrush}" CornerRadius="12" Padding="8" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
             <ListBox x:Name="SettingsOutline" DisplayMemberPath="Label" SelectionChanged="OnSettingsSectionChanged"
                      KeyboardNavigation.TabNavigation="Once" AutomationProperties.Name="设置分类">
               <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
