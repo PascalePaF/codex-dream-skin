@@ -163,7 +163,8 @@ internal sealed class InstallEngine(ISetupRegistration registration, IManagerExi
         File.Move(path, saved); moved.Add(name); Fault?.Invoke("removed:" + name);
       }
       progress?.Report(new(75, "正在移除程序入口…"));
-      if (!IsEmptyTarget(root)) receipt = InstallFiles.WriteReinstallReceipt(root, backup);
+      if (await HasRetainedFilesAsync(root, cancellation))
+        receipt = InstallFiles.WriteReinstallReceipt(root, backup);
       change.Uninstall(); Fault?.Invoke("unregistered");
       progress?.Report(new(100, "卸载完成，壁纸和已有设置已保留"));
       committed = true;
@@ -201,6 +202,21 @@ internal sealed class InstallEngine(ISetupRegistration registration, IManagerExi
       }
       else CleanupEmptyWorkspace(backup);
     }
+  }
+
+  // A file system filter can briefly create a sibling while a file is moved.
+  // Re-enumerate after a short delay before leaving a permanent receipt. Never
+  // discard an entry based on its extension, even when it looks temporary.
+  private async Task<bool> HasRetainedFilesAsync(string root, CancellationToken cancellation)
+  {
+    for (int delay = 20; delay <= 160; delay *= 2)
+    {
+      cancellation.ThrowIfCancellationRequested();
+      if (IsEmptyTarget(root)) return false;
+      Fault?.Invoke("checking-retained");
+      await Task.Delay(delay, cancellation);
+    }
+    return !IsEmptyTarget(root);
   }
 
   // A2 removed its owned files but left the single empty payload directory.
