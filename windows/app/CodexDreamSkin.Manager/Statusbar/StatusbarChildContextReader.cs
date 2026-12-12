@@ -120,7 +120,8 @@ internal sealed class StatusbarChildContextReader(string[] sessions)
         source = reader.ValueTextEquals("source");
         if (reader.ValueTextEquals("id")) id = SameId(ref reader, child);
         else if (reader.ValueTextEquals("parent_thread_id")) { linked = true; conflict |= !SameId(ref reader, parent); }
-        else if (reader.ValueTextEquals("originator")) desktop = reader.Read() && reader.TokenType == JsonTokenType.String && reader.ValueTextEquals("Codex Desktop");
+        else if (reader.ValueTextEquals("originator")) desktop = reader.Read() && reader.TokenType == JsonTokenType.String &&
+          (reader.ValueTextEquals("Codex Desktop") || reader.ValueTextEquals("codex_work_desktop"));
         else if (reader.ValueTextEquals("thread_source"))
         {
           if (reader.Read() && reader.TokenType == JsonTokenType.String)

@@ -6,7 +6,7 @@ Image and video wallpapers for a normally launched official Codex desktop window
 
 [简体中文](README.md) · [Downloads](https://github.com/PascalePaF/codex-dream-skin/releases) · [Changes](CUSTOM_CHANGELOG.md) · [Issues](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.1.A4**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
+This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.1.A5**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
 
 ## Features
 
@@ -21,6 +21,7 @@ This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-D
 - Filter by type, source and favorites; sort, mark ranges with Ctrl/Shift, assign groups and remove library references in batches.
 - Removing a library item preserves the other cards, decoded thumbnails, scroll position and unaffected preview.
 - Enable session metrics under **Codex 状态栏** to show two green readings in the composer. Each adjusts to its own text. Click the output speed in tok/s to inspect the measurement, or click the latest request’s input cache hit percentage to see context usage. Click outside to dismiss the panel. This feature is off by default.
+- Chats can share a title. In a single official window, the status bar checks the locally recorded thread ID against the visible title. Ambiguous selections stay blank. Measurements resume when local records become available.
 - Choose a transparent or opaque background on the same page and see the result in the live preview. Transparent mode shows just the icons, numbers and units. Both indicators and any open details hide while answering a choice prompt or when the chat composer is unavailable.
 - Both panels compare the latest request’s input cache hit rate with the rate across the chat. Session statistics show minimum, average and peak output speeds, the estimated total in US dollars, and each model’s priced request count and subtotal.
 - Click the tray icon to show or hide the manager. The opacity control has a larger drag target in both previews. CPU, GPU and memory each have an equal-width column.

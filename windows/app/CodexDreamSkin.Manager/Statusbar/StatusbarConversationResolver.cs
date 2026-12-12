@@ -1,0 +1,84 @@
+using CodexStatusbar;
+
+namespace CodexDreamSkin.Manager;
+
+// Survives respawning the reader when a menu or a different window hides the composer.
+// Only the source worker touches this object. Do not persist private identifiers.
+internal sealed class StatusbarWindowEvidence
+{
+  private readonly Func<StatusbarWindowTarget, bool> _only;
+  private (IntPtr, uint)? _owner;
+  private DesktopRoute? _observed, _blocked;
+
+  internal StatusbarWindowEvidence(Func<StatusbarWindowTarget, bool>? only = null) =>
+    _only = only ?? StatusbarForeground.IsOnlyClient;
+
+  internal bool Accept(StatusbarWindowTarget target, DesktopRoute? route, bool multiple)
+  {
+    var owner = (target.Handle, target.ProcessId);
+    bool changed = _owner.HasValue && _owner.Value != owner;
+    _owner = owner;
+    if (changed && _observed.HasValue) _blocked = _observed;
+    if (multiple || !_only(target))
+    {
+      _blocked = route ?? _observed;
+      if (route.HasValue) _observed = route;
+      return false;
+    }
+    // Closing B may leave B's last route behind in A. A timeout or a
+    // modification of an unrelated setting does not prove A has been selected.
+    if (!route.HasValue) return true;
+    _observed = route;
+    if (_blocked == route) return false;
+    _blocked = null;
+    return true;
+  }
+}
+
+internal sealed class StatusbarConversationResolver(string home, string database, StatusbarWindowEvidence windows) : IDisposable
+{
+  private readonly string _settings = Path.Combine(home, ".codex-global-state.sqlite");
+  private readonly StateDatabase.ReadHandle _index = new(), _routes = new();
+
+  internal readonly record struct Selection(StateThreadRecord? Thread, bool Ambiguous = false,
+    DesktopRoute? Desktop = null);
+
+  internal Selection Resolve(string? title, ActiveThreadRouteStatus ipc, StatusbarWindowTarget? window)
+  {
+    if (string.IsNullOrWhiteSpace(title) || title.Length > 256) return default;
+    var desktop = window.HasValue ? StateDatabase.ReadDesktopRoute(_settings, _routes) : null;
+    var active = ipc.ActiveWindowCount == 1 ? ipc.ThreadId : null;
+    var selected = desktop?.Id ?? active;
+    bool conflict = active != null && !string.Equals(active, selected, StringComparison.OrdinalIgnoreCase);
+    bool allowed = window == null || windows.Accept(window.Value, desktop, ipc.ActiveWindowCount > 1);
+
+    // The indexed lookup works for any number of namesakes. The exact title is
+    // a cross-check, never a tiebreaker based on file existence or timestamps.
+    if (selected != null && !conflict && allowed && ipc.ActiveWindowCount <= 1 &&
+        StateDatabase.ReadByIdAndTitle(database, selected, title, _index) is { } direct)
+      return new(direct, Desktop: desktop);
+
+    // A different visible title can supersede a delayed selection. This path
+    // also covers legacy clients without either source of thread identifiers.
+    var candidates = StateDatabase.ReadTitleCandidates(database, title, _index);
+    if (candidates.Count == 1 && Guid.TryParseExact(candidates[0].Id, "D", out var id) && id != Guid.Empty)
+      return new(candidates[0]);
+    return new(null, candidates.Count > 1);
+  }
+
+  internal bool StillSelected(Selection selection, string title, ActiveThreadRouteStatus ipc, StatusbarWindowTarget? window)
+  {
+    var row = selection.Thread!;
+    if (selection.Desktop is not { } before)
+    {
+      var next = Resolve(title, ipc, window).Thread;
+      return next?.Id == row.Id && next.RolloutPath == row.RolloutPath;
+    }
+    if (window == null || !windows.Accept(window.Value, before, false)) return false;
+    return StateDatabase.ReadDesktopRoute(_settings, _routes) == before &&
+      StateDatabase.ReadByIdAndTitle(database, row.Id, title, _index) is { } after &&
+      after.RolloutPath == row.RolloutPath;
+  }
+
+  public void Dispose() { _index.Dispose(); _routes.Dispose(); }
+}

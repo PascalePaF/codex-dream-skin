@@ -23,6 +23,7 @@ internal sealed class StatusbarCostReader(string path, string thread)
   private volatile StatusbarApiCost _display = StatusbarApiCost.Empty;
   private CancellationTokenSource? _stop;
   private Task? _catchUp;
+  internal bool Idle => _catchUp is not { IsCompleted: false };
 
   // The single source worker owns scheduling. A backlog gets a small, paced read independent
   // of the visual status timer. Only one worker can advance this file's cursor at a time.
@@ -124,7 +125,10 @@ internal sealed class StatusbarCostReader(string path, string thread)
       finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
       bool caughtUp = _offset == length || _waitingForAppend;
       bool uncovered = _partial || (_latestTotal > 0 && _observedTokens != _latestTotal);
-      return _snapshot = new(_responses.Count, _modelCosts.Values.ToArray(),
+      // Only a new response changes a model's totals. A tool-only append can
+      // still change coverage, but need not invalidate every detail row.
+      var models = _snapshot.Requests == _responses.Count ? _snapshot.ByModel : _modelCosts.Values.ToArray();
+      return _snapshot = new(_responses.Count, models,
         _assumedStandard, _recordedTier, caughtUp, uncovered, _missingPrice, _missingUsage) { RequestLimitReached = _requestLimit };
     }
     catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)

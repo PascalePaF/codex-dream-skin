@@ -180,6 +180,15 @@ internal static class ManagerA16PerformanceSelfTest
       (_, _, _) => throw new InvalidOperationException("Unexpected client call."), nativeDataRoot: Path.Combine(root, "native"), clientRunningProbe: () => false);
     using var model = new ManagerViewModel(service, store, enableStartupIntegration: false, thumbnailCache: cache,
       loadLibrary: (_, _, _) => Task.FromResult<IReadOnlyList<WallpaperItem>>(items));
+    model.SetLibraryThumbnailVisibility(false);
+    Wait(model.ReloadLibraryAsync());
+    model.PrioritizeWallpaperThumbnails(model.Wallpapers.Take(5).ToArray());
+    Wait(model.ThumbnailsReady);
+    Require(model.Wallpapers.Count == 100 && model.ThumbnailStatistics.Decodes == 0,
+      "The tray must index wallpapers without decoding gallery thumbnails.");
+    Require(model.SetLibraryThumbnailVisibility(true), "Restoring the library must request its viewport.");
+    Wait(model.ThumbnailsReady);
+    Require(model.ThumbnailStatistics.Decodes == 12, "Restoring did not warm the original viewport.");
     Wait(model.ReloadLibraryAsync());
     Wait(model.ThumbnailsReady);
     Require(model.Wallpapers.Count == 100 && model.ThumbnailStatistics.Decodes == 12, "Opening a large library decoded distant rows.");

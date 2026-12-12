@@ -73,6 +73,25 @@ internal sealed class StatusbarForeground
     if (target.Handle == _owner && target.ProcessId == _ownerProcess) _selected = true;
   }
 
+  // A persisted route is global. Unlike discovery, count covered, minimized
+  // and cloaked main windows too. A second window makes it unsafe to assign.
+  internal static bool IsOnlyClient(StatusbarWindowTarget target)
+  {
+    bool found = false;
+    int visited = 0;
+    bool complete = EnumWindows((hwnd, _) =>
+    {
+      if (++visited > 2048) return false;
+      if (!NativeWallpaperWindows.IsWindowVisible(hwnd) ||
+          NativeWallpaperWindows.GetWindowThreadProcessId(hwnd, out var pid) == 0 ||
+          !IsOfficialMainWindow(hwnd, pid)) return true;
+      if (hwnd != target.Handle || pid != target.ProcessId || NativeWallpaperWindows.IsIconic(hwnd)) return false;
+      found = true;
+      return true;
+    }, IntPtr.Zero);
+    return complete && found;
+  }
+
   internal static StatusbarWindowTarget? DiscoverUnique(Func<IntPtr, uint, bool> isOfficial)
   {
     StatusbarWindowTarget? result = null;
