@@ -12,6 +12,80 @@
       <ResourceDictionary>
         <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="ManagerStyles.xaml" /></ResourceDictionary.MergedDictionaries>
         <local:BooleanVisibilityConverter x:Key="BoolVisibility" />
+        <Style x:Key="MediaModeChoice" TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+          <Setter Property="Margin" Value="0" />
+          <Setter Property="Cursor" Value="Hand" />
+          <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
+          <Setter Property="ToolTip" Value="{Binding Label}" />
+          <Setter Property="Template"><Setter.Value>
+            <ControlTemplate TargetType="ListBoxItem">
+              <Border x:Name="Segment" CornerRadius="6" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
+                <Viewbox StretchDirection="DownOnly">
+                  <TextBlock x:Name="Caption" Text="{Binding Label}" FontSize="13" />
+                </Viewbox>
+              </Border>
+              <ControlTemplate.Triggers>
+                <DataTrigger Binding="{Binding Value}" Value="Auto"><Setter TargetName="Caption" Property="Text" Value="自动" /></DataTrigger>
+                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Segment" Property="Background" Value="{DynamicResource HoverBrush}" /></Trigger>
+                <MultiTrigger>
+                  <MultiTrigger.Conditions>
+                    <Condition Property="IsSelected" Value="True" />
+                    <Condition Property="IsEnabled" Value="True" />
+                  </MultiTrigger.Conditions>
+                  <Setter TargetName="Segment" Property="Background" Value="{DynamicResource SelectionBrush}" />
+                  <Setter TargetName="Segment" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                  <Setter Property="Foreground" Value="{DynamicResource BrandTextBrush}" />
+                  <Setter Property="FontWeight" Value="SemiBold" />
+                </MultiTrigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Setter.Value></Setter>
+          <Style.Triggers>
+            <DataTrigger Binding="{Binding Value}" Value="Still"><Setter Property="Grid.Column" Value="1" /></DataTrigger>
+            <DataTrigger Binding="{Binding Value}" Value="Motion"><Setter Property="Grid.Column" Value="2" /></DataTrigger>
+          </Style.Triggers>
+        </Style>
+        <Style x:Key="MediaModeSwitch" TargetType="ListBox" BasedOn="{StaticResource {x:Type ListBox}}">
+          <Setter Property="AutomationProperties.Name" Value="壁纸形式" />
+          <Setter Property="AutomationProperties.HelpText" Value="{Binding MediaModeHint}" />
+          <Setter Property="ItemsSource" Value="{Binding MediaModeChoices}" />
+          <Setter Property="SelectedValuePath" Value="Value" />
+          <Setter Property="IsSynchronizedWithCurrentItem" Value="False" />
+          <Setter Property="IsEnabled" Value="{Binding MediaModeAvailable}" />
+          <Setter Property="MinHeight" Value="34" />
+          <Setter Property="ItemContainerStyle" Value="{StaticResource MediaModeChoice}" />
+          <Setter Property="Template"><Setter.Value>
+            <ControlTemplate TargetType="ListBox">
+              <Border Background="{DynamicResource RaisedBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Padding="2" CornerRadius="8">
+                <Grid IsItemsHost="True">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="1.3*" /><ColumnDefinition Width="2*" /><ColumnDefinition Width="2*" />
+                  </Grid.ColumnDefinitions>
+                </Grid>
+              </Border>
+            </ControlTemplate>
+          </Setter.Value></Setter>
+          <Style.Triggers>
+            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.6" /></Trigger>
+          </Style.Triggers>
+        </Style>
+        <Style x:Key="MediaModeExplanation" TargetType="TextBlock" BasedOn="{StaticResource FieldLabel}">
+          <Setter Property="Margin" Value="0,5,0,0" />
+          <Setter Property="Text" Value="{Binding MediaModeHint}" />
+          <Setter Property="TextWrapping" Value="Wrap" />
+          <Style.Triggers>
+            <DataTrigger Binding="{Binding MediaModeHint}" Value=""><Setter Property="Visibility" Value="Collapsed" /></DataTrigger>
+            <MultiDataTrigger>
+              <MultiDataTrigger.Conditions>
+                <Condition Binding="{Binding MediaModeAvailable}" Value="False" />
+                <Condition Binding="{Binding MediaModeHint}" Value="" />
+              </MultiDataTrigger.Conditions>
+              <Setter Property="Visibility" Value="Visible" />
+              <Setter Property="Text" Value="这张壁纸仅支持静态图片。" />
+            </MultiDataTrigger>
+            <DataTrigger Binding="{Binding SelectedWallpaper}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed" /></DataTrigger>
+          </Style.Triggers>
+        </Style>
         <Style x:Key="WallpaperTile" TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
           <Setter Property="Template"><Setter.Value>
             <ControlTemplate TargetType="ListBoxItem">
@@ -337,7 +411,35 @@
         <ListBox.ItemTemplate><DataTemplate>
           <Grid>
             <StackPanel>
-              <local:WallpaperAspectFrame><Border Background="{DynamicResource PreviewCanvasBrush}"><Image Source="{Binding Thumbnail}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" /></Border></local:WallpaperAspectFrame>
+              <local:WallpaperAspectFrame>
+                <Grid Background="{DynamicResource PreviewCanvasBrush}">
+                  <Image Source="{Binding Thumbnail}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" />
+                  <Border Background="{DynamicResource RaisedBrush}">
+                    <Border.Style>
+                      <Style TargetType="Border">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                          <DataTrigger Binding="{Binding Thumbnail}" Value="{x:Null}"><Setter Property="Visibility" Value="Visible" /></DataTrigger>
+                        </Style.Triggers>
+                      </Style>
+                    </Border.Style>
+                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                      <TextBlock Text="&#xEB9F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" HorizontalAlignment="Center"
+                                 FontSize="21" Foreground="{DynamicResource BrandTextBrush}" />
+                      <TextBlock Margin="0,6,0,0" FontSize="12">
+                        <TextBlock.Style>
+                          <Style TargetType="TextBlock" BasedOn="{StaticResource FieldLabel}">
+                            <Setter Property="Text" Value="加载中…" />
+                            <Style.Triggers>
+                              <DataTrigger Binding="{Binding ThumbnailUnavailable}" Value="True"><Setter Property="Text" Value="暂无预览" /></DataTrigger>
+                            </Style.Triggers>
+                          </Style>
+                        </TextBlock.Style>
+                      </TextBlock>
+                    </StackPanel>
+                  </Border>
+                </Grid>
+              </local:WallpaperAspectFrame>
               <Button x:Name="CopyCardNameButton" Focusable="False" Click="OnCopyCardName" Cursor="Hand"
                       Padding="12,9,10,10" HorizontalContentAlignment="Stretch" Background="Transparent"
                       ToolTipService.InitialShowDelay="450" ToolTipService.ShowDuration="8000"
@@ -436,8 +538,8 @@
     <Border x:Name="SmallPreviewPage" Grid.Row="1" Grid.Column="4" Background="{DynamicResource SurfaceBrush}"
             BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0">
       <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="18,20,18,20">
-          <Grid Margin="0,0,0,14"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+        <StackPanel Margin="18,16,18,14">
+          <Grid Margin="0,0,0,12"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
             <TextBlock Text="预览" Style="{StaticResource PanelHeading}" />
             <Button x:Name="AdvancedToggleButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE9E9;" Grid.Column="1" Content="高级" Style="{StaticResource PanelCommand}" Click="OnToggleAdvanced" />
           </Grid>
@@ -485,18 +587,21 @@
               </Border>
             </Grid>
           </local:ArtworkFrame></local:WallpaperAspectFrame>
-          <StackPanel Margin="0,14,0,16">
+          <StackPanel Margin="0,12,0,0">
             <StackPanel.Style>
               <Style TargetType="StackPanel"><Style.Triggers>
-                <DataTrigger Binding="{Binding SelectedWallpaper}" Value="{x:Null}"><Setter Property="Height" Value="0" /></DataTrigger>
+                <DataTrigger Binding="{Binding SelectedWallpaper}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed" /></DataTrigger>
               </Style.Triggers></Style>
             </StackPanel.Style>
             <TextBlock Text="{Binding SelectedWallpaper.Name}" FontSize="15" FontWeight="SemiBold"
                        TextTrimming="CharacterEllipsis" ToolTip="{Binding SelectedWallpaper.Name}" />
             <TextBlock Text="{Binding SelectedWallpaper.Item, Converter={StaticResource CardCaption}}" FontSize="12" Margin="0,4,0,0"
                        TextTrimming="CharacterEllipsis" ToolTip="{Binding SelectedWallpaper.Detail}" Foreground="{DynamicResource MutedBrush}" />
+            <ListBox x:Name="MediaModeSelector" Margin="0,10,0,0" Style="{StaticResource MediaModeSwitch}"
+                     SelectedValue="{Binding MediaMode, Mode=TwoWay}" />
+            <TextBlock x:Name="MediaModeReason" Style="{StaticResource MediaModeExplanation}" />
           </StackPanel>
-          <StackPanel x:Name="AppButtons">
+          <StackPanel x:Name="AppButtons" Margin="0,12,0,0">
             <Button x:Name="ApplyButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE73E;" Content="应用" Style="{StaticResource PrimaryButton}" Height="47" FontSize="14" IsEnabled="{Binding CanApply}" Click="OnApply" />
             <Button x:Name="PauseButton" ContentTemplate="{StaticResource ActionWithIcon}" Height="41" Margin="0,9,0,0" FontSize="14" IsEnabled="{Binding CanPause}" Click="OnTogglePause">
               <Button.Style><Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
@@ -510,7 +615,7 @@
               <Button x:Name="RestoreButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE72C;" Grid.Column="1" Content="恢复原样" Style="{StaticResource SuccessButton}" Height="39" Padding="4,6" Margin="5,0,0,0" Click="OnRestore" />
             </Grid>
           </StackPanel>
-          <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,18,0,14" />
+          <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,14,0,10" />
           <Grid Margin="0,0,0,6"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="72" /></Grid.ColumnDefinitions>
             <TextBlock Text="壁纸透出" FontWeight="SemiBold" />
             <Border Grid.Column="1" HorizontalAlignment="Right" Background="{DynamicResource SelectionBrush}" CornerRadius="7" Width="64" IsHitTestVisible="False" />
@@ -526,13 +631,17 @@
               <DataTrigger Binding="{Binding RevealWarning}" Value=""><Setter Property="Visibility" Value="Collapsed" /></DataTrigger>
             </Style.Triggers></Style></TextBlock.Style>
           </TextBlock>
-          <TextBlock Text="壁纸适配" Style="{StaticResource FieldLabel}" Margin="0,18,0,6" />
-          <ComboBox x:Name="FitSelector" AutomationProperties.Name="壁纸适配" DisplayMemberPath="Label" SelectedValuePath="Value"
-                    SelectedValue="{Binding FitMode, Mode=TwoWay}" />
-          <TextBlock Text="显示优化" Style="{StaticResource FieldLabel}" Margin="0,14,0,6" />
-          <ComboBox x:Name="DisplayModeSelector" AutomationProperties.Name="显示优化" DisplayMemberPath="Label" SelectedValuePath="Value"
-                    SelectedValue="{Binding DisplayMode, Mode=TwoWay}" />
-          <TextBlock Text="{Binding DisplayExplanation}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" FontSize="12" Margin="0,12,0,8" />
+          <DockPanel Margin="0,12,0,0">
+            <TextBlock Text="壁纸适配" Style="{StaticResource FieldLabel}" Margin="0,0,12,0" />
+            <ComboBox x:Name="FitSelector" AutomationProperties.Name="壁纸适配" DisplayMemberPath="Label" SelectedValuePath="Value"
+                      SelectedValue="{Binding FitMode, Mode=TwoWay}" />
+          </DockPanel>
+          <DockPanel Margin="0,10,0,0">
+            <TextBlock Text="显示优化" Style="{StaticResource FieldLabel}" Margin="0,0,12,0" />
+            <ComboBox x:Name="DisplayModeSelector" AutomationProperties.Name="显示优化" DisplayMemberPath="Label" SelectedValuePath="Value"
+                      SelectedValue="{Binding DisplayMode, Mode=TwoWay}" />
+          </DockPanel>
+          <TextBlock Text="{Binding DisplayExplanation}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" FontSize="12" Margin="0,8,0,0" />
         </StackPanel>
       </ScrollViewer>
     </Border>
@@ -587,7 +696,12 @@
               </Style.Triggers></Style></TextBlock.Style>
             </TextBlock>
           </StackPanel>
-          <local:WrappingActionBar x:Name="PreviewActionBar" Grid.Row="1" Grid.ColumnSpan="3" LeadingCount="2">
+          <local:WrappingActionBar x:Name="PreviewActionBar" Grid.Row="1" Grid.ColumnSpan="3" LeadingCount="3">
+            <StackPanel MaxWidth="220" Margin="0,0,8,4" VerticalAlignment="Bottom">
+              <TextBlock Text="壁纸形式" Style="{StaticResource FieldLabel}" />
+              <ListBox x:Name="ExpandedMediaModeSelector" Style="{StaticResource MediaModeSwitch}"
+                       SelectedValue="{Binding MediaMode, Mode=TwoWay}" />
+            </StackPanel>
             <StackPanel MaxWidth="124" Margin="0,0,8,4" VerticalAlignment="Bottom">
               <TextBlock Text="壁纸适配" Style="{StaticResource FieldLabel}" />
               <ComboBox x:Name="ExpandedFitSelector" AutomationProperties.Name="壁纸适配" DisplayMemberPath="Label" SelectedValuePath="Value"
@@ -603,8 +717,11 @@
             <Button x:Name="ExpandedApplyButton" Content="应用" Style="{StaticResource PrimaryButton}" Click="OnApply" IsEnabled="{Binding CanApply}"
                     Height="34" MinWidth="76" Margin="0,0,0,4" VerticalAlignment="Bottom" />
           </local:WrappingActionBar>
-          <TextBlock Grid.Row="2" Grid.ColumnSpan="3" Text="{Binding DisplayExplanation}" Foreground="{DynamicResource MutedBrush}"
-                     TextWrapping="Wrap" FontSize="12" Margin="0,4,0,0" />
+          <StackPanel Grid.Row="2" Grid.ColumnSpan="3">
+            <TextBlock x:Name="ExpandedMediaModeReason" Style="{StaticResource MediaModeExplanation}" />
+            <TextBlock Text="{Binding DisplayExplanation}" Foreground="{DynamicResource MutedBrush}"
+                       TextWrapping="Wrap" FontSize="12" Margin="0,4,0,0" />
+          </StackPanel>
         </Grid>
         <ContentControl x:Name="ExpandedProgressHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
         </local:PreviewWorkspacePanel>

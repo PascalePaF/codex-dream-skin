@@ -24,6 +24,9 @@ internal abstract class ObservableState : INotifyPropertyChanged
 
 internal readonly record struct WallpaperThumbnailSource(string Path, long Length, DateTime LastWriteTimeUtc, string? ContentIdentity = null)
 {
+  internal WallpaperItem? Media { get; init; }
+  internal string? MovieIdentity => Media?.WallpaperEngineReference?.RenderedVideoSha256;
+  internal int DecodeLimit { get; init; } = WallpaperThumbnailCache.PixelLimit;
   public static WallpaperThumbnailSource Read(WallpaperItem item)
   {
     if (WorkshopProjectedCover.IsProject(item) && item.ProjectCoverPath is null) return new(item.Path, -1, default);
@@ -31,9 +34,11 @@ internal readonly record struct WallpaperThumbnailSource(string Path, long Lengt
     try
     {
       var file = new FileInfo(path);
-      return file.Exists ? new(path, file.Length, file.LastWriteTimeUtc,
+      return file.Exists ? new WallpaperThumbnailSource(path, file.Length, file.LastWriteTimeUtc,
         string.Equals(path, item.WallpaperEngineReference?.RenderedImagePath, StringComparison.OrdinalIgnoreCase)
-          ? item.WallpaperEngineReference?.RenderedImageSha256 : null) : new(path, -1, DateTime.MinValue);
+          ? item.WallpaperEngineReference?.RenderedImageSha256 : null)
+        { Media = item.Kind == WallpaperKind.Video || item.WallpaperEngineReference?.RenderedVideoPath != null ? item : null }
+        : new(path, -1, DateTime.MinValue);
     }
     catch (Exception error) when (error is IOException or UnauthorizedAccessException)
     { return new(path, -1, DateTime.MinValue); }
@@ -42,7 +47,8 @@ internal readonly record struct WallpaperThumbnailSource(string Path, long Lengt
   public bool SameAs(WallpaperThumbnailSource other) =>
     string.Equals(Path, other.Path, StringComparison.OrdinalIgnoreCase) &&
     Length == other.Length && LastWriteTimeUtc == other.LastWriteTimeUtc &&
-    string.Equals(ContentIdentity, other.ContentIdentity, StringComparison.OrdinalIgnoreCase);
+    string.Equals(ContentIdentity, other.ContentIdentity, StringComparison.OrdinalIgnoreCase) &&
+    string.Equals(MovieIdentity, other.MovieIdentity, StringComparison.OrdinalIgnoreCase);
 
   internal bool MatchesFile()
   {
@@ -55,6 +61,7 @@ internal sealed class WallpaperCard : ObservableState
 {
   private WallpaperItem _item;
   private ImageSource? _thumbnail;
+  private bool _unavailable;
   private bool _isSelected;
   private bool _isMarked;
   public WallpaperCard(WallpaperItem item) : this(item, WallpaperThumbnailSource.Read(item)) { }
@@ -71,7 +78,12 @@ internal sealed class WallpaperCard : ObservableState
     ? $"Wallpaper Engine · 场景静态图 · {reference.RenderedWidth} × {reference.RenderedHeight}"
     : Item.Kind == WallpaperKind.Scene ? "Wallpaper Engine · 封面 · 完整预览待生成"
     : $"{Item.SourceLabel} · {Item.SizeLabel}";
-  public ImageSource? Thumbnail { get => _thumbnail; internal set => Set(ref _thumbnail, value); }
+  public ImageSource? Thumbnail
+  {
+    get => _thumbnail;
+    internal set { if (value != null) ThumbnailUnavailable = false; Set(ref _thumbnail, value); }
+  }
+  public bool ThumbnailUnavailable { get => _unavailable; internal set => Set(ref _unavailable, value); }
   public bool IsSelected { get => _isSelected; set => Set(ref _isSelected, value); }
   public bool IsMarked { get => _isMarked; set => Set(ref _isMarked, value); }
   internal WallpaperThumbnailSource ThumbnailSource { get; private set; }
@@ -103,7 +115,7 @@ internal sealed class WallpaperCard : ObservableState
     }
     if (mediaChanged)
     {
-      ThumbnailSource = source; ThumbnailRevision++; Thumbnail = null;
+      ThumbnailSource = source; ThumbnailRevision++; Thumbnail = null; ThumbnailUnavailable = false;
     }
     return mediaChanged || before.WallpaperEngineReference?.RenderedVideoSha256 != item.WallpaperEngineReference?.RenderedVideoSha256;
   }
@@ -194,7 +206,8 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     _enableAutoRender = enableAutoRender; _enableImportQueue = enableImportQueue; _uiContext = SynchronizationContext.Current;
     _loadLibrary = loadLibrary ?? new WallpaperCatalog().LoadAsync;
     _loadPlaylistLibrary = loadLibrary ?? new WallpaperCatalog().LoadForPlaylistAsync;
-    _thumbnailCache = thumbnailCache ?? new WallpaperThumbnailCache();
+    _thumbnailCache = thumbnailCache ?? new WallpaperThumbnailCache(
+      recover: (item, token) => service.GetPreviewWallpaperAsync(item, token, WallpaperMediaMode.Still));
     _fileRemoval = fileRemoval ?? new WallpaperFileRemoval(Path.Combine(service.NativeDataRoot, "file-removal-journal"));
     _settings = store.Load();
     _service.SetLowGpuPlayback(_settings.LowGpuPlayback);
@@ -383,7 +396,8 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   }
   public void ResetAdvancedSettings()
   {
-    var next = WallpaperPresentation.Default with { RevealPercent = _draft.RevealPercent, Fit = _draft.Fit, DisplayMode = _draft.DisplayMode };
+    var next = WallpaperPresentation.Default with { RevealPercent = _draft.RevealPercent, Fit = _draft.Fit,
+      DisplayMode = _draft.DisplayMode, MediaMode = _draft.MediaMode };
     FinishSettingsEdit();
     SetDraft(next, notifyAll: true);
   }
@@ -911,11 +925,14 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     var refreshPreview = false;
     foreach (var entry in items)
     {
+      // A 352px landscape thumbnail fits the card and lets a 140-item library
+      // stay warm in the existing 48 MiB budget. Preview and Apply use originals.
+      var source = items.Count > WarmLibraryLimit ? entry.Source with { DecodeLimit = 352 } : entry.Source;
       if (existing.TryGetValue(WallpaperLibraryState.KeyFor(entry.Item), out var card))
       {
-        if (card.Refresh(entry.Item, entry.Source) && ReferenceEquals(card, SelectedWallpaper)) refreshPreview = true;
+        if (card.Refresh(entry.Item, source) && ReferenceEquals(card, SelectedWallpaper)) refreshPreview = true;
       }
-      else card = new WallpaperCard(entry.Item, entry.Source);
+      else card = new WallpaperCard(entry.Item, source);
       if (items.Count <= WarmLibraryLimit && card.Thumbnail is null && _thumbnailCache.TryGet(entry.Source, out var cached)) card.Thumbnail = cached;
       card.IsSelected = SameItem(card.Item, SelectedWallpaper?.Item);
       next.Add(card);
@@ -1071,12 +1088,14 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
         if (_disposed || revision != card.ThumbnailRevision || (UsesViewportThumbnailBudget &&
             !_thumbnailViewport.Contains(card) && !ReferenceEquals(SelectedWallpaper, card))) return;
         card.Thumbnail = thumbnail;
+        card.ThumbnailUnavailable = thumbnail == null;
         if (SelectedWallpaper is { Thumbnail: null } selected && SameItem(selected.Item, item) &&
             selected.ThumbnailSource.SameAs(card.ThumbnailSource)) selected.Thumbnail = thumbnail;
       }
       catch (OperationCanceledException) { }
-      catch (Exception error) when (error is IOException or ArgumentException or System.Runtime.InteropServices.ExternalException)
+      catch (Exception error) when (WallpaperStill.Unavailable(error) || error is ArgumentException or InvalidOperationException)
       {
+        if (revision == card.ThumbnailRevision) card.ThumbnailUnavailable = true;
         if (!_disposed && revision == card.ThumbnailRevision &&
             (Wallpapers.Contains(card) || ReferenceEquals(card, SelectedWallpaper)))
           SetMessage("部分缩略图暂时无法读取。", true);

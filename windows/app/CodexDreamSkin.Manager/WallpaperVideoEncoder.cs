@@ -290,7 +290,35 @@ internal static partial class WallpaperVideoEncoder
         Math.Abs((long)stride) < width * 4L || Math.Abs((long)stride) * height > WallpaperWindowCapture.MaximumPixels * 4)
       throw new InvalidDataException("视频静帧像素布局超出支持范围。");
     var visible = VisibleOriginalArea(actual, width, height, new Size(width, height));
-    return DecodeFrame(reader, width, height, stride, 0, token, out _, visible);
+    var first = DecodeFrame(reader, width, height, stride, 0, token, out _, visible);
+    if (!WallpaperStill.Blank(first)) return first;
+
+    // A fade-in is common. Reuse this reader and the declared visible area.
+    // Bound extra work even for a long original with infrequent keyframes.
+    var key = Duration;
+    double seconds = 0;
+    if (Call<GetPresentation>(reader, 12)(reader.Handle, 0xffffffff, ref key, out var duration) >= 0)
+    {
+      try { if (duration.Kind == 21 && duration.Integer > 0) seconds = duration.Integer / 10_000_000d; }
+      finally { Native.PropVariantClear(ref duration); }
+    }
+    var candidates = seconds > 0
+      ? new[] { Math.Min(seconds * .32, 3), seconds * .55, seconds * .82, seconds * .14 }
+      : new[] { 1.5, .25, 4, 8 };
+    var retry = Stopwatch.StartNew();
+    foreach (var time in candidates)
+    {
+      token.ThrowIfCancellationRequested();
+      if (retry.Elapsed >= TimeSpan.FromSeconds(5)) break;
+      try
+      {
+        var next = DecodeFrame(reader, width, height, stride, time, token, out _, visible, retry);
+        if (!WallpaperStill.Blank(next)) return next;
+      }
+      catch (Exception error) when (error is InvalidDataException or COMException) { /* A short or non-seekable clip. */ }
+    }
+    token.ThrowIfCancellationRequested();
+    return first; // An intentionally black video is valid.
   }
 
   private static Rectangle VisibleOriginalArea(Com type, int width, int height, Size preferred)
@@ -311,14 +339,14 @@ internal static partial class WallpaperVideoEncoder
   }
 
   private static WallpaperCaptureFrame DecodeFrame(Com reader, int width, int height, int stride, double seconds,
-    CancellationToken token, out double decodedSeconds, Rectangle? originalArea = null)
+    CancellationToken token, out double decodedSeconds, Rectangle? originalArea = null, Stopwatch? retry = null)
   {
     decodedSeconds = 0;
     var picture = originalArea ?? new Rectangle(0, 0, width, height);
     var format = Guid.Empty; var position = new Variant { Kind = 20, Integer = (long)(seconds * 10_000_000) };
     Check(Call<SetPosition>(reader, 8)(reader.Handle, ref format, ref position), "定位场景视频帧");
     var timer = Stopwatch.StartNew();
-    while (timer.Elapsed < TimeSpan.FromSeconds(15))
+    while (timer.Elapsed < TimeSpan.FromSeconds(15) && (retry == null || retry.Elapsed < TimeSpan.FromSeconds(5)))
     {
       token.ThrowIfCancellationRequested();
       Check(Call<ReadSample>(reader, 9)(reader.Handle, VideoStream, 0, out _, out var flags, out var stamp, out var samplePointer), "解码场景视频帧");

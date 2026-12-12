@@ -16,6 +16,7 @@ internal sealed class WallpaperThumbnailCache : IDisposable
   private readonly CancellationTokenSource _lifetime = new();
   private readonly CancellationToken _token;
   private readonly Func<WallpaperThumbnailSource, CancellationToken, BitmapSource?> _decode;
+  private readonly Func<WallpaperItem, CancellationToken, Task<WallpaperItem>>? _recover;
   private readonly long _byteLimit;
   private readonly int _entryLimit, _workerLimit, _queueLimit;
   private int _workers, _peakWorkers, _peakPending, _decodes, _hits;
@@ -23,11 +24,13 @@ internal sealed class WallpaperThumbnailCache : IDisposable
   private bool _disposed;
 
   internal WallpaperThumbnailCache(Func<WallpaperThumbnailSource, CancellationToken, BitmapSource?>? decode = null,
-    long byteLimit = 48L * 1024 * 1024, int entryLimit = 512, int workers = 2, int queued = 512)
+    long byteLimit = 48L * 1024 * 1024, int entryLimit = 512, int workers = 2, int queued = 512,
+    Func<WallpaperItem, CancellationToken, Task<WallpaperItem>>? recover = null)
   {
     if (byteLimit < 1 || entryLimit < 1 || workers is < 1 or > 4 || queued < 1) throw new ArgumentOutOfRangeException(nameof(byteLimit));
     _byteLimit = byteLimit; _entryLimit = entryLimit; _workerLimit = workers; _queueLimit = queued; _token = _lifetime.Token;
     _decode = decode ?? Decode;
+    _recover = recover;
   }
   internal (long Bytes, int Entries, int Decodes, int Hits, int PeakWorkers, int PeakPending) Statistics
   { get { lock (_sync) return (_bytes, _entries.Count, _decodes, _hits, _peakWorkers, _peakPending); } }
@@ -78,7 +81,7 @@ internal sealed class WallpaperThumbnailCache : IDisposable
       if (_pending.TryGetValue(Key.For(source), out var job) && job.Node is not null)
       { _queue.Remove(job.Node); job.Node = _queue.AddFirst(job); }
   }
-  private void Work()
+  private async Task Work()
   {
     while (true)
     {
@@ -91,7 +94,22 @@ internal sealed class WallpaperThumbnailCache : IDisposable
       try
       {
         _token.ThrowIfCancellationRequested();
-        var image = _decode(job.Source, _token);
+        var source = job.Source;
+        var image = _decode(source, _token);
+        if (_recover is not null && source.Media is { } item && (image is null || WallpaperStill.Blank(image, _token)))
+        {
+          // Shell thumbnails may be missing or represent a black lead-in.
+          // Only the same verified media resolver used for Apply may substitute a full frame.
+          try
+          {
+            var still = await _recover(item, _token).ConfigureAwait(false);
+            if (still.Kind == WallpaperKind.Image && !string.Equals(still.Path, source.Path, StringComparison.OrdinalIgnoreCase))
+              image = _decode(WallpaperThumbnailSource.Read(still) with { DecodeLimit = source.DecodeLimit }, _token) ?? image;
+          }
+          catch (Exception error) when (WallpaperStill.Unavailable(error) || error is InvalidOperationException or ArgumentException)
+          { /* A deliberately black picture with no alternate remains a valid thumbnail. */ }
+          if (!source.MatchesFile()) image = null;
+        }
         _token.ThrowIfCancellationRequested();
         if (image is not null && (!image.IsFrozen || image.PixelWidth > PixelLimit || image.PixelHeight > PixelLimit))
           throw new InvalidDataException("缩略图超出显示缓存的边界。");
@@ -123,7 +141,8 @@ internal sealed class WallpaperThumbnailCache : IDisposable
     if (source.Length < 0) return null;
     cancellation.ThrowIfCancellationRequested();
     if (!source.MatchesFile()) return null;
-    var image = ShellThumbnail.GetSource(source.Path, PixelLimit, PixelLimit);
+    var limit = Math.Clamp(source.DecodeLimit, 1, PixelLimit);
+    var image = ShellThumbnail.GetSource(source.Path, limit, limit);
     cancellation.ThrowIfCancellationRequested();
     return source.MatchesFile() ? image : null;
   }
@@ -138,10 +157,10 @@ internal sealed class WallpaperThumbnailCache : IDisposable
       if (_workers == 0) _lifetime.Dispose();
     }
   }
-  private readonly record struct Key(string Path, long Length, long Modified, string Content)
+  private readonly record struct Key(string Path, long Length, long Modified, string Content, string? Movie)
   {
     internal static Key For(WallpaperThumbnailSource value) => new(System.IO.Path.GetFullPath(value.Path).ToUpperInvariant(),
-      value.Length, value.LastWriteTimeUtc.Ticks, value.ContentIdentity?.ToUpperInvariant() ?? "");
+      value.Length, value.LastWriteTimeUtc.Ticks, value.ContentIdentity?.ToUpperInvariant() ?? "", value.MovieIdentity);
   }
   private sealed record Entry(BitmapSource Image, long Bytes, LinkedListNode<Key> Node);
   private sealed class Job(Key key, WallpaperThumbnailSource source)

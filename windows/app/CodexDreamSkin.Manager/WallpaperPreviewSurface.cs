@@ -304,6 +304,18 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
     Play();
   }
 
+  // Updating only the drawing keeps an in-flight full image or video request alive.
+  // A thumbnail must never report IsReady or replace the media supplied to the host.
+  internal void ShowLoadingCover(WpfMedia.ImageSource? source)
+  {
+    VerifyAccess();
+    if (_disposed || _content != null || source is not WpfImaging.BitmapSource { IsFrozen: true } bitmap) return;
+    var size = new Size(bitmap.PixelWidth, bitmap.PixelHeight);
+    var drawing = new WpfMedia.ImageDrawing(bitmap, new Wpf.Rect(0, 0, size.Width, size.Height));
+    drawing.Freeze();
+    _visual.SetSource(drawing, size);
+  }
+
   public bool TrySetStaticPreview(WpfMedia.ImageSource? source)
   {
     VerifyAccess();

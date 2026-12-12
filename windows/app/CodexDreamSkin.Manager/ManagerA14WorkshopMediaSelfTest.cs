@@ -70,7 +70,7 @@ internal static class ManagerA14WorkshopMediaSelfTest
     report.Add("PASS offline validated package imports without launching WE, Workshop cover stays preview-only in automatic mode");
 
     var temporaryPng = Path.Combine(cache, "input.png");
-    new WallpaperCaptureFrame(width, height, new byte[width * height * 4]).SavePng(temporaryPng);
+    new WallpaperCaptureFrame(width, height, Enumerable.Repeat((byte)255, width * height * 4).ToArray()).SavePng(temporaryPng);
     var pngHash = Hash(temporaryPng); var png = Path.Combine(cache, pngHash + ".png"); File.Move(temporaryPng, png);
     still = new WallpaperRenderedScene(png, width, height, pngHash);
     const int videoWidth = 3840, videoHeight = 2160, seconds = 5;
@@ -148,7 +148,75 @@ internal static class ManagerA14WorkshopMediaSelfTest
       Require(preview.Path == expected && host.Path == expected, "Saved source unavailable / WE closed: media selection did not reach preview and host.");
     }
     report.Add("PASS closed engine and missing source: manual/playlist common Apply resolver and preview select verified full movie or original static PNG");
+    await CheckStillFrames(service, host, cache, row.Item, root, report);
     await model.StopAutoRenderAsync();
+  }
+
+  private static async Task CheckStillFrames(DreamSkinService service, TestHost host, string cache, WallpaperItem scene,
+    string root, List<string> report)
+  {
+    const int w = 320, h = 180;
+    var empty = new byte[w * h * 4];
+    var color = new byte[empty.Length];
+    for (int i = 0; i < empty.Length; i += 4)
+    {
+      color[i + 3] = empty[i + 3] = 255;
+      color[i < empty.Length / 2 ? i + 2 : i] = 186;
+    }
+    var video = Path.Combine(root, "lead-in.mp4");
+    // A center-only sample is black too. The first later visible frame must keep the full source size.
+    WallpaperVideoEncoder.EncodeFixture(video, w, h,
+      Enumerable.Range(0, 60).Select(i => i >= 42 ? color : empty).ToArray());
+    var best = WallpaperVideoEncoder.ReadStillFrame(video, default);
+    Require(!WallpaperStill.Blank(best) && best.Width == w && best.Height == h &&
+      best.BgraPixels[2] > 128 && best.BgraPixels[^4] > 128, "A video with a long black lead-in lost its full visible still.");
+    var blackVideo = Path.Combine(root, "black.mp4");
+    WallpaperVideoEncoder.EncodeFixture(blackVideo, w, h, Enumerable.Repeat(empty, 6).ToArray());
+    Require(WallpaperStill.Blank(WallpaperVideoEncoder.ReadStillFrame(blackVideo, default)), "A valid all-black clip was rejected.");
+    using var canceled = new CancellationTokenSource();
+    canceled.Cancel();
+    try { WallpaperVideoEncoder.ReadStillFrame(video, canceled.Token); throw new InvalidOperationException("Ignored cancellation."); }
+    catch (OperationCanceledException) { }
+    var digest = Hash(video);
+    var recording = Path.Combine(cache, digest + ".mp4");
+    File.Move(video, recording);
+    WallpaperItem Pair(byte[] pixels)
+    {
+      var temp = Path.Combine(root, "still.png");
+      new WallpaperCaptureFrame(w, h, pixels).SavePng(temp);
+      var hash = Hash(temp); var path = Path.Combine(cache, hash + ".png");
+      File.Move(temp, path);
+      var source = RenderedSceneFiles.Attach(scene.WallpaperEngineReference!, new(path, w, h, hash));
+      source.RenderedVideoPath = recording; source.RenderedVideoSha256 = digest;
+      return scene with { WallpaperEngineReference = source };
+    }
+    using var thumbs = new WallpaperThumbnailCache(recover: (item, token) =>
+      service.GetPreviewWallpaperAsync(item, token, WallpaperMediaMode.Still));
+    var still = WallpaperPresentation.Default with { MediaMode = WallpaperMediaMode.Still };
+    foreach (var values in new[] { empty, new byte[empty.Length] })
+    {
+      var pair = Pair(values);
+      var source = WallpaperThumbnailSource.Read(pair);
+      var thumb = await thumbs.GetAsync(source, default);
+      var preview = await service.GetPreviewWallpaperAsync(pair, mode: WallpaperMediaMode.Still);
+      await service.ApplySelectionAsync(pair, still);
+      Require(thumb != null && !WallpaperStill.Blank(thumb, default) &&
+        host.Path == preview.Path && host.Kind == WallpaperKind.Image && preview.Path != source.Path &&
+        !WallpaperStill.Blank(RenderedSceneFiles.Read(preview.WallpaperEngineReference!), default) &&
+        Hash(source.Path) == source.ContentIdentity, "Blank PNG recovery, cache preservation or preview/apply parity failed.");
+    }
+    var night = (byte[])empty.Clone();
+    night[^4] = 24;
+    var dark = Pair(night);
+    var correct = dark.WallpaperEngineReference!.RenderedImagePath!;
+    Require((await service.GetPreviewWallpaperAsync(dark, mode: WallpaperMediaMode.Still)).Path == correct,
+      "Valid dark artwork was replaced by a movie.");
+    File.WriteAllBytes(correct, new byte[] { 1, 2, 3, 4 });
+    var repaired = await service.GetPreviewWallpaperAsync(dark, mode: WallpaperMediaMode.Still);
+    Require(repaired.Kind == WallpaperKind.Image && repaired.Path != correct &&
+      !WallpaperStill.Blank(RenderedSceneFiles.Read(repaired.WallpaperEngineReference!), default),
+      "A damaged cache hid a verified recording.");
+    report.Add("PASS black intro, opaque and transparent posters, damaged PNG, legitimate night scene, all-black clip, cancellation and grid/preview/apply parity");
   }
 
   private static string Hash(string path)

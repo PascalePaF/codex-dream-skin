@@ -131,10 +131,6 @@
         <StackPanel>
           <local:DraftNumberSlider x:Name="SpeedEditor" Label="播放速度" Minimum="0.25" Maximum="3" Step="0.01" DecimalPlaces="2" Suffix="×"
                                   Value="{Binding PlaybackSpeed, Mode=TwoWay}" />
-          <TextBlock Text="壁纸形式" Margin="0,0,0,6" />
-          <ComboBox x:Name="MediaModeSelector" IsEnabled="{Binding MediaModeAvailable}" ItemsSource="{Binding MediaModeChoices}"
-                    SelectedValuePath="Value" DisplayMemberPath="Label" SelectedValue="{Binding MediaMode, Mode=TwoWay}" />
-          <TextBlock Text="{Binding MediaModeHint}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,4,0,12" />
           <CheckBox Content="静音" IsChecked="{Binding IsMuted, Mode=TwoWay}" Margin="0,4,0,16" />
           <CheckBox Content="其他应用全屏时暂停" IsChecked="{Binding PauseWhenFullscreen, Mode=TwoWay}" Margin="0,0,0,16" />
           <CheckBox Content="使用电池时暂停" IsChecked="{Binding PauseOnBattery, Mode=TwoWay}" Margin="0,0,0,8" />

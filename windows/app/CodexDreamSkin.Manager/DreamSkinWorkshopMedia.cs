@@ -36,7 +36,10 @@ internal sealed partial class DreamSkinService
         if (mode == WallpaperMediaMode.Motion)
           throw new InvalidOperationException(type == WorkshopProjectType.Web
             ? "网页视频尚未生成。请打开 Wallpaper Engine，并在设置中启用网页录制。" : "程序壁纸仅支持显示工坊封面。");
-        if (WorkshopProjectedCover.ReadSavedCover(source, _nativeDataRoot, cancellation) is { } savedCover)
+        var savedCover = WorkshopProjectedCover.ReadSavedCover(source, _nativeDataRoot, cancellation);
+        if (type == WorkshopProjectType.Web)
+          savedCover = RecoverStill(savedCover, source, null, cancellation);
+        if (savedCover is not null)
           return RenderedSceneFiles.AsWallpaper(savedCover, item.Name, RenderedSceneFiles.Attach(source, savedCover));
         var project = ReadWorkshopProject(source.WorkshopRoot, source.WorkshopId);
         if (project.CoverPath is not { } coverPath)
@@ -51,6 +54,10 @@ internal sealed partial class DreamSkinService
       }
       if (item.Kind == WallpaperKind.Video)
       {
+        if (mode == WallpaperMediaMode.Still && item.WallpaperEngineReference is { } saved &&
+            WorkshopProjectedCover.ReadSavedCover(saved, _nativeDataRoot, cancellation) is { } poster &&
+            !WallpaperStill.Blank(poster, cancellation))
+          return RenderedSceneFiles.AsWallpaper(poster, item.Name, saved);
         var original = WorkshopOriginalStream.IsLargeVideo(item) ? WorkshopOriginalStream.Bind(item, IsTrustedVideoWorkshop) : null;
         var movie = original is null && WorkshopMediaFiles.HasVideo(item.WallpaperEngineReference)
           ? WorkshopMediaFiles.ReadVideo(_nativeDataRoot, item.Kind, item.WallpaperEngineReference!, cancellation) : item.Path;
@@ -79,8 +86,16 @@ internal sealed partial class DreamSkinService
       }
       if (mode == WallpaperMediaMode.Motion && forApply)
         throw new InvalidOperationException("动态视频尚未生成。请打开 Wallpaper Engine 并在设置中启用视频生成。");
-      var still = RenderedSceneFiles.HasReference(reference) ? RenderedSceneFiles.Read(reference, cancellation)
-        : _sceneRenderer.TryReadCached(item.Path, requireCurrentSource: File.Exists(item.Path), token: cancellation);
+      WallpaperRenderedScene? still = null;
+      if (RenderedSceneFiles.HasReference(reference))
+      {
+        try { still = RenderedSceneFiles.Read(reference, cancellation); }
+        catch (Exception error) when (WallpaperStill.Unavailable(error) && WorkshopMediaFiles.HasVideo(reference))
+        { /* A damaged PNG must not hide a separately verified recording. */ }
+      }
+      still ??= _sceneRenderer.TryReadCached(item.Path, requireCurrentSource: File.Exists(item.Path), token: cancellation);
+      if (mode == WallpaperMediaMode.Still)
+        still = RecoverStill(still, reference, item.Path, cancellation);
       if (still is null && forApply && File.Exists(item.Path) && _sceneRenderer.IsEngineRunning())
       {
         try { still = _sceneRenderer.RenderAsync(item.Path, cancellation).GetAwaiter().GetResult(); }
@@ -88,19 +103,6 @@ internal sealed partial class DreamSkinService
       }
       if (still is not null)
         return RenderedSceneFiles.AsWallpaper(still, item.Name, RenderedSceneFiles.Attach(reference, still));
-      if (mode == WallpaperMediaMode.Still)
-      {
-        // A preserved video also contains a full, composed still frame.
-        // Keep its actual canvas dimensions; never scale up the Workshop cover.
-        var movie = WorkshopMediaFiles.HasVideo(reference)
-          ? WorkshopMediaFiles.ReadVideo(_nativeDataRoot, item.Kind, reference, cancellation)
-          : ExistingSceneMovies(item.Path, 10, cancellation).FirstOrDefault()?.Path;
-        if (movie is not null)
-        {
-          still = ReadVideoFrame(movie, cancellation);
-          return RenderedSceneFiles.AsWallpaper(still, item.Name, RenderedSceneFiles.Attach(reference, still));
-        }
-      }
       if (!forApply) return item;
       if (mode == WallpaperMediaMode.Still && WallpaperEngineReferenceCatalog.FindScenePreviewPath(item.Path) is { } cover)
       {
@@ -114,6 +116,29 @@ internal sealed partial class DreamSkinService
   {
     var file = new FileInfo(path);
     return new(file.FullName, name, file.Extension.ToUpperInvariant(), WallpaperKind.Video, file.Length, file.LastWriteTime);
+  }
+
+  // A recording may be letterboxed or resized. Use it as a fallback for this
+  // selection only. Never replace the scene manifest or its original canvas.
+  private WallpaperRenderedScene? RecoverStill(WallpaperRenderedScene? saved, WallpaperEngineReference reference,
+    string? scenePath, CancellationToken token)
+  {
+    var hasVideo = WorkshopMediaFiles.HasVideo(reference);
+    if (!hasVideo && scenePath == null) return saved;
+    if (saved is not null)
+    {
+      try { if (!WallpaperStill.Blank(saved, token)) return saved; }
+      catch (Exception error) when (WallpaperStill.Unavailable(error)) { saved = null; }
+    }
+    try
+    {
+      var path = hasVideo ? WorkshopMediaFiles.ReadVideo(_nativeDataRoot, WallpaperKind.Scene, reference, token)
+        : ExistingSceneMovies(scenePath!, 10, token).FirstOrDefault()?.Path;
+      if (path == null) return saved;
+      var replacement = ReadVideoFrame(path, token);
+      return saved is not null && WallpaperStill.Blank(replacement, token) ? saved : replacement;
+    }
+    catch (Exception error) when (WallpaperStill.Unavailable(error)) { return saved; }
   }
 
   internal Task<WallpaperRenderedScene> ReadWorkshopOriginalFrameAsync(WallpaperEngineItem item, CancellationToken token) =>
@@ -149,8 +174,8 @@ internal sealed partial class DreamSkinService
     if (_videoFrames.TryGetValue(path, out var previous) && previous.Length == lease.Length &&
         previous.Modified == file.LastWriteTimeUtc.Ticks && File.Exists(previous.Image.Path))
     {
-      RenderedSceneFiles.Validate(previous.Image, token);
-      return previous.Image;
+      try { RenderedSceneFiles.Validate(previous.Image, token); return previous.Image; }
+      catch (Exception error) when (WallpaperStill.Unavailable(error)) { _videoFrames.Remove(path); }
     }
     var frame = SaveFrame(WallpaperVideoEncoder.ReadStillFrame(file.FullName, token), token);
     if (_videoFrames.Count >= 256) _videoFrames.Remove(_videoFrames.Keys.First());
@@ -166,6 +191,12 @@ internal sealed partial class DreamSkinService
     var decoder = BitmapDecoder.Create(input, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnDemand);
     var first = decoder.Frames[0];
     WallpaperWindowCapture.ValidateDimensions(first.PixelWidth, first.PixelHeight);
+    // Animated covers can start with a blank canvas. Only take full frames,
+    // never a partial GIF update positioned relative to an earlier frame.
+    if (decoder is GifBitmapDecoder && WallpaperStill.Blank(first, token))
+      foreach (var next in decoder.Frames.Skip(1).Take(12))
+        if (next.PixelWidth == first.PixelWidth && next.PixelHeight == first.PixelHeight && !WallpaperStill.Blank(next, token))
+        { first = next; break; }
     var bitmap = new FormatConvertedBitmap(first, PixelFormats.Bgra32, null, 0);
     var pixels = new byte[checked(bitmap.PixelWidth * bitmap.PixelHeight * 4)];
     token.ThrowIfCancellationRequested();
