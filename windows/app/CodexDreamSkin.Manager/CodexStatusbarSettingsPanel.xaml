@@ -200,7 +200,7 @@
             <ColumnDefinition Width="*" />
             <ColumnDefinition Width="Auto" />
           </Grid.ColumnDefinitions>
-          <TextBlock Text="图标与配色" Style="{StaticResource CardHeadingText}" TextTrimming="CharacterEllipsis" />
+          <TextBlock Text="图标与字体颜色" Style="{StaticResource CardHeadingText}" TextTrimming="CharacterEllipsis" />
           <Button x:Name="ResetAppearanceButton" Grid.Column="1" Content="恢复默认" FontSize="12"
                   Padding="9,3" MinHeight="26" Click="OnResetAppearance"
                   ToolTip="将当前指标的图标与四项颜色恢复为主题默认"

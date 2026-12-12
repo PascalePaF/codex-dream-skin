@@ -153,7 +153,7 @@
               </Grid>
             </Grid>
           </Border>
-          <TextBlock Text="数字与单位" FontSize="12" VerticalAlignment="Center" />
+          <TextBlock Text="数字与单位" FontSize="12" VerticalAlignment="Center" ToolTip="设置状态栏数字和单位的字体颜色" />
         </StackPanel>
       </RadioButton>
 
