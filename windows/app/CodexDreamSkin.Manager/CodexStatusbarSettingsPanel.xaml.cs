@@ -55,6 +55,8 @@ public partial class CodexStatusbarSettingsPanel : Controls.UserControl
 
   private ManagerViewModel? ViewModel => DataContext as ManagerViewModel;
 
+  private void OnRefreshPrices(object sender, RoutedEventArgs args) => ViewModel?.RefreshStatusbarPrices();
+
   private StatusbarAppearance CurrentAppearance =>
     ViewModel?.StatusbarAppearance ?? StatusbarAppearance.Default;
 

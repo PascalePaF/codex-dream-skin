@@ -4,6 +4,7 @@
              xmlns:local="clr-namespace:CodexDreamSkin.Manager">
   <UserControl.Resources>
     <local:StatusbarFillChoiceConverter x:Key="FillChoice" />
+    <BooleanToVisibilityConverter x:Key="SwitchVisibility" />
     <Style x:Key="NonemptyStatus" TargetType="TextBlock">
       <Setter Property="FontSize" Value="13" />
       <Style.Triggers><Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed" /></Trigger></Style.Triggers>
@@ -144,11 +145,56 @@
     </Style>
   </UserControl.Resources>
   <StackPanel>
-    <CheckBox x:Name="EnableStatusbar" Content="在 Codex 输入框显示会话指标" IsChecked="{Binding StatusbarEnabled}"
-              FontWeight="SemiBold" Margin="0,0,0,6" />
-    <TextBlock Text="点 tok/s 看输出速度和 API 参考费用。右侧百分比显示最近一次可测请求的输入缓存命中率。两个详情页都可对照「最近一次请求」与「整段会话累计」。"
+    <local:StatusbarSwitch x:Name="EnableStatusbar" IsChecked="{Binding StatusbarEnabled, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+              AutomationProperties.Name="在 Codex 输入框显示会话指标" ToolTip="点击这一行或拖动开关，立即开启或关闭"
+              Cursor="Hand" Margin="0,0,0,9" HorizontalAlignment="Stretch" FocusVisualStyle="{DynamicResource KeyboardFocusRing}">
+      <CheckBox.Template>
+        <ControlTemplate TargetType="CheckBox">
+          <Border x:Name="Frame" CornerRadius="10" MinHeight="60" Padding="12,10" BorderThickness="1"
+                  Background="{DynamicResource RaisedBrush}" BorderBrush="{DynamicResource CardBorderBrush}">
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+              <TextBlock x:Name="Label" Text="显示会话指标" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"
+                         TextWrapping="Wrap" Foreground="{DynamicResource TextBrush}" />
+              <TextBlock x:Name="State" Text="已关闭" Grid.Column="1" VerticalAlignment="Center" FontWeight="SemiBold"
+                         Margin="6,0,10,0" Foreground="{DynamicResource MutedBrush}" />
+              <Border x:Name="Track" Grid.Column="2" Width="54" Height="30" CornerRadius="15"
+                      VerticalAlignment="Center" Background="{DynamicResource MutedBrush}" Padding="4">
+                <Ellipse x:Name="Knob" Width="22" Height="22" Fill="{DynamicResource SurfaceBrush}" HorizontalAlignment="Left" />
+              </Border>
+            </Grid>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter TargetName="Frame" Property="Background" Value="{DynamicResource SelectionBrush}" />
+              <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource ImportLocalBorderBrush}" />
+              <Setter TargetName="Track" Property="Background" Value="{DynamicResource AccentBrush}" />
+              <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right" />
+              <Setter TargetName="State" Property="Text" Value="已开启" />
+              <Setter TargetName="State" Property="Foreground" Value="{DynamicResource BrandTextBrush}" />
+            </Trigger>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource FocusBrush}" />
+            </Trigger>
+            <DataTrigger Binding="{Binding Path=(SystemParameters.HighContrast)}" Value="True">
+              <Setter TargetName="Frame" Property="Background" Value="{DynamicResource {x:Static SystemColors.WindowBrushKey}}" />
+              <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}" />
+              <Setter TargetName="Track" Property="Background" Value="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}" />
+              <Setter TargetName="Knob" Property="Fill" Value="{DynamicResource {x:Static SystemColors.WindowBrushKey}}" />
+              <Setter TargetName="State" Property="Foreground" Value="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}" />
+              <Setter TargetName="Label" Property="Foreground" Value="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}" />
+            </DataTrigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".6" /></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </CheckBox.Template>
+    </local:StatusbarSwitch>
+    <TextBlock Text="在 Codex 输入框旁显示输出速度和缓存命中率。点击 tok/s 查看会话统计和 API 参考费用，点击百分比查看上下文用量。"
                TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" />
-    <TextBlock Text="{Binding StatusbarState}" Style="{StaticResource NonemptyStatus}" Margin="0,12,0,2"
+    <TextBlock Text="{Binding StatusbarState}" Visibility="{Binding IsChecked, ElementName=EnableStatusbar, Converter={StaticResource SwitchVisibility}}" Margin="0,10,0,2"
                Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" />
     <TextBlock Text="{Binding StatusbarSummary}" Style="{StaticResource NonemptyStatus}" TextWrapping="Wrap"
                Foreground="{DynamicResource MutedBrush}" Typography.NumeralAlignment="Tabular" />
@@ -192,6 +238,19 @@
       </StackPanel>
     </Border>
 
+    <Border Margin="0,12,0,0" Padding="11,10" Style="{StaticResource SettingsCard}">
+      <StackPanel>
+        <DockPanel>
+          <Button DockPanel.Dock="Right" x:Name="RefreshPricesButton" Content="立即更新" Click="OnRefreshPrices"
+                  IsEnabled="{Binding CanRefreshStatusbarPrices}" Padding="9,4" AutomationProperties.Name="立即更新 OpenAI API 参考价格" />
+          <TextBlock Text="API 参考价格" Style="{StaticResource CardHeadingText}" TextWrapping="Wrap" />
+        </DockPanel>
+        <TextBlock Text="{Binding StatusbarPriceLabel}" TextWrapping="Wrap" Margin="0,7,0,0" AutomationProperties.LiveSetting="Polite"
+                   Foreground="{DynamicResource MutedBrush}" />
+        <TextBlock Text="费用按当前 OpenAI 公开文本价估算，实际扣费以账单为准。" TextWrapping="Wrap"
+                   FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,4,0,0" />
+      </StackPanel>
+    </Border>
     <Border x:Name="AppearanceSection" Margin="0,12,0,0" Padding="11,10" Style="{StaticResource SettingsCard}"
             AutomationProperties.Name="状态栏图标与配色">
       <StackPanel>

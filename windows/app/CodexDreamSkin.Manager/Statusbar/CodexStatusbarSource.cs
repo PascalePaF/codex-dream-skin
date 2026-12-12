@@ -19,6 +19,7 @@ internal sealed class CodexStatusbarSource : IDisposable
   private readonly CancellationToken _stop;
   private readonly StatusbarConversationResolver _resolver;
   private readonly StatusbarReaderCache _recent = new();
+  internal StatusbarPriceCatalog Prices { get; set; } = StatusbarPriceCatalog.Bundled;
   private readonly StatusbarChildContextReader _childContexts;
   private StatusbarRollout? _reader;
   private StatusbarCostReader? _cost;
@@ -138,7 +139,7 @@ internal sealed class CodexStatusbarSource : IDisposable
           (child, index) => _childContexts.Read(_thread!, child, index));
       }
       var reading = CodexStatusbarReading.From(_reader.State, _total) with
-        { Children = _children, ApiCost = active != null ? _cost?.ReadForDisplay() : null };
+        { Children = _children, ApiCost = active != null ? _cost?.ReadForDisplay(Prices) : null };
       return new(reading, active == null ? "最近的桌面会话" : "当前会话") { ConfirmedThreadId = active };
     }
     _cost?.Pause();

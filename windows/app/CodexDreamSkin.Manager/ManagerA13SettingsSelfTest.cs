@@ -22,6 +22,7 @@ internal static class ManagerA13SettingsSelfTest
       CheckNavigation(fixture, report);
       CheckPendingEdits(fixture, report);
       CheckSidebarReturn(fixture, report);
+      CheckStatusbarChoice(runtime, root, report);
       Require(fixture.Commands == 0 && fixture.Host.Applies == 0 && !fixture.Window.IsVisible &&
         new System.Windows.Interop.WindowInteropHelper(fixture.Window).Handle == IntPtr.Zero,
         "Settings navigation invoked a runtime command, applied wallpaper or created a desktop window.");
@@ -39,6 +40,56 @@ internal static class ManagerA13SettingsSelfTest
       foreach (var path in Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories)) SettingsStore.EnsureNoReparsePoints(path);
       Directory.Delete(root, recursive: true);
     }
+  }
+
+  private static void CheckStatusbarChoice(RuntimeProvisioner runtime, string root, List<string> report)
+  {
+    var size = new Wpf.Size(1040, 680);
+    foreach (var accept in new[] { false, true })
+    {
+      using var fresh = new Fixture(runtime, Path.Combine(root, accept ? "enable" : "decline"), firstRun: true);
+      var window = fresh.Window;
+      var model = fresh.Model;
+      model.IsLightTheme = accept;
+      Layout(fresh, size);
+      var offer = Bounds(window.StatusbarOffer, fresh.View);
+      Require(model.ShowStatusbarOffer && !model.StatusbarEnabled && window.StatusbarOffer.Visibility == Wpf.Visibility.Visible &&
+        offer.Contains(Bounds(window.EnableStatusbarOffer, fresh.View)) &&
+        offer.Contains(Bounds(window.DeclineStatusbarOffer, fresh.View)) &&
+        offer.Bottom <= Bounds(window.LibraryToolbar, fresh.View).Top && window.WallpaperItems.ActualHeight > 50,
+        "An undecided new profile must offer both choices without covering the library.");
+      Render(fresh.View, size, 96, accept ? "a6-welcome-light.png" : "a6-welcome-dark.png");
+      using (File.Open(fresh.Store.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.None))
+        Click(window.EnableStatusbarOffer);
+      Require(model.ShowStatusbarOffer && !model.StatusbarEnabled && model.IsErrorMessage, "Saving failed but enabled monitoring.");
+      model.ClearMessage();
+      Click(accept ? window.EnableStatusbarOffer : window.DeclineStatusbarOffer);
+      Layout(fresh, size);
+      var saved = new SettingsStore(fresh.Store.SettingsPath).Load();
+      Require(!model.ShowStatusbarOffer && !saved.StatusbarPromptPending && model.StatusbarEnabled == accept &&
+        saved.CodexStatusbar.Enabled == accept && window.StatusbarOffer.Visibility == Wpf.Visibility.Collapsed,
+        "A first-use decision was lost after reloading settings.");
+      Click(window.StatusbarTabButton);
+      Layout(fresh, size);
+      var button = Descendants<CodexStatusbarSettingsPanel>(window.SettingsPage).Single().EnableStatusbar;
+      var peer = new System.Windows.Automation.Peers.CheckBoxAutomationPeer(button);
+      var toggle = (System.Windows.Automation.Provider.IToggleProvider)peer;
+      Require(button.IsChecked == accept && button.ActualHeight >= 54 && button.Focusable &&
+        peer.GetName().Contains("会话指标") && (toggle.ToggleState == System.Windows.Automation.ToggleState.On) == accept,
+        "The switch and its screen reader state must match the saved choice.");
+      Render(fresh.View, size, 96, accept ? "a6-switch-light.png" : "a6-switch-dark.png");
+      toggle.Toggle(); Layout(fresh, size);
+      Require(button.IsChecked != accept && fresh.Store.Load().CodexStatusbar.Enabled != accept, "Toggle did not persist.");
+      toggle.Toggle(); Layout(fresh, size);
+      Require(button.IsChecked == accept && fresh.Store.Load().CodexStatusbar.Enabled == accept && fresh.Commands == 0 &&
+        !window.IsVisible && fresh.Host.Applies == 0, "Toggling twice lost the binding or invoked a wallpaper command.");
+      using (File.Open(fresh.Store.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.None))
+        toggle.Toggle();
+      Layout(fresh, size);
+      Require(model.IsErrorMessage && button.IsChecked == accept && model.StatusbarEnabled == accept &&
+        fresh.Store.Load().CodexStatusbar.Enabled == accept, "A failed save left the switch in the wrong position.");
+    }
+    report.Add("PASS statusbar welcome / both decisions / failed save / small window / accessibility / persisted toggles");
   }
 
   private static void CheckNavigation(Fixture fixture, List<string> report)
@@ -169,7 +220,7 @@ internal static class ManagerA13SettingsSelfTest
       window.AdvancedPage.Visibility == Wpf.Visibility.Collapsed && window.AdvancedColumn.ActualWidth < 1,
       "The statusbar tab did not show its settings over the full work area.");
     var enable = Descendants<CodexStatusbarSettingsPanel>(window.SettingsPage).Single().EnableStatusbar;
-    Require(enable.IsChecked == false, "Local session monitoring must be opt-in on upgrade.");
+    Require(enable.IsChecked == false && !model.ShowStatusbarOffer, "Upgrades stay opt-in without another prompt.");
     Render(fixture.View, size, 96, "codex-a16-statusbar-settings.png");
     enable.SetCurrentValue(Controls.Primitives.ToggleButton.IsCheckedProperty, true);
     Require(model.StatusbarEnabled && fixture.Store.Load().CodexStatusbar.Enabled, "The statusbar switch did not save its preference.");
@@ -222,14 +273,22 @@ internal static class ManagerA13SettingsSelfTest
     internal Wpf.FrameworkElement View => Window.RootView;
     internal EmptyHost Host { get; } = new();
     internal int Commands { get; private set; }
-    internal Fixture(RuntimeProvisioner runtime, string root)
+    internal Fixture(RuntimeProvisioner runtime, string root, bool firstRun = false)
     {
       var library = Path.Combine(root, "media"); Directory.CreateDirectory(library);
       Store = new SettingsStore(Path.Combine(root, "settings.json"));
-      Store.Save(new AppSettings { LibraryPath = library, AutoCheckUpdates = false, AutoDownloadUpdates = false });
+      var settings = firstRun ? Store.Load() : new AppSettings();
+      settings.LibraryPath = library;
+      settings.AutoCheckUpdates = settings.AutoDownloadUpdates = false;
+      Store.Save(settings); // A tray launch may save unrelated options before the first visible window.
       Task<ProcessResult> Execute(string _, IReadOnlyList<string> __, CancellationToken token)
       { Commands++; throw new InvalidOperationException("Settings fixture attempted a runtime command."); }
       Model = new ManagerViewModel(new DreamSkinService(runtime, Execute, Host, Path.Combine(root, "native"), () => false), Store, enableStartupIntegration: false);
+      if (firstRun)
+      {
+        Window = new ManagerWindow(Model, enableTray: false, previewCacheRoot: Path.Combine(root, "preview"));
+        return;
+      }
       var bitmap = Imaging.BitmapSource.Create(2, 2, 96, 96, Media.PixelFormats.Bgra32, null,
         new byte[] { 80, 120, 180, 255, 180, 120, 80, 255, 120, 180, 80, 255, 80, 180, 120, 255 }, 8);
       bitmap.Freeze();
