@@ -127,8 +127,45 @@ internal static class ManagerA14LibrarySelfTest
       Require(writes.SequenceEqual(new[] { activeTitle }) && !notice.IsHitTestVisible && notice.Visibility == Wpf.Visibility.Visible &&
         noticeText.Text.Contains("已复制") && !model.HasMessage && Math.Abs(center.X - size.Width / 2) <= 1 &&
         Math.Abs(center.Y - size.Height / 2) <= 1, "Copy omitted the real title, misplaced feedback or used a second notice.");
-      clipboardBusy = true; Click();
-      Require(noticeText.Text.Contains("重试") && writes.Count == 1, "Clipboard failure was presented as a success.");
+      var selected = model.SelectedWallpaper;
+      var list = (Controls.ListBox)window.FindName("WallpaperItems");
+      var other = model.Wallpapers.Single(card => card.Name == "river");
+      var tile = (Controls.ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(other);
+      var footer = Descendants(tile).OfType<Controls.Button>().Single(button => button.Name == "CopyCardNameButton");
+      Render(view, size, "codex-a14-name-copy.png");
+      var picture = Descendants(tile).OfType<WallpaperAspectFrame>().Single();
+      Wpf.DependencyObject? TargetAt(Wpf.Point point)
+      {
+        // This visual is deliberately detached from a desktop window. Test its rendered
+        // geometry directly and skip decorative overlays just like WPF input routing.
+        Wpf.DependencyObject? target = null;
+        Media.VisualTreeHelper.HitTest(tile,
+          node => node is Wpf.UIElement { IsHitTestVisible: false } or Wpf.UIElement { Visibility: not Wpf.Visibility.Visible }
+            ? Media.HitTestFilterBehavior.ContinueSkipSelfAndChildren : Media.HitTestFilterBehavior.Continue,
+          result => { target = result.VisualHit; return Media.HitTestResultBehavior.Stop; },
+          new Media.PointHitTestParameters(point));
+        return target;
+      }
+      bool CopiesAt(Wpf.Point point) => TargetAt(point) is { } target && (target == footer || footer.IsAncestorOf(target));
+      Require(TargetAt(picture.TranslatePoint(new Wpf.Point(12, 12), tile)) is { } imageTarget && picture.IsAncestorOf(imageTarget) &&
+        CopiesAt(footer.TranslatePoint(new Wpf.Point(16, 15), tile)) &&
+        CopiesAt(footer.TranslatePoint(new Wpf.Point(16, footer.ActualHeight - 13), tile)) &&
+        CopiesAt(footer.TranslatePoint(new Wpf.Point(footer.ActualWidth - 15, footer.ActualHeight / 2), tile)),
+        "The thumbnail, caption, metadata and copy icon have incorrect hit targets.");
+      void ClickFooter() => footer.RaiseEvent(new Wpf.RoutedEventArgs(Controls.Primitives.ButtonBase.ClickEvent));
+      ClickFooter();
+      model.IsBatchMode = true;
+      model.MarkWallpaper(selected!, true);
+      ClickFooter();
+      Require(writes.SequenceEqual(new[] { activeTitle, other.Name, other.Name }) &&
+        selected == model.SelectedWallpaper && selected!.IsMarked && !other.IsMarked &&
+        model.ActiveWallpaperName == activeTitle && host.Applies == 2, "Copy selected, marked or applied a different wallpaper.");
+      model.IsBatchMode = false;
+      clipboardBusy = true; ClickFooter();
+      Require(noticeText.Text.Contains("重试") && writes.Count == 3, "Clipboard failure was presented as a success.");
+      Click();
+      Require(noticeText.Text.Contains("重试") && writes.Count == 3, "Active wallpaper copy failure was hidden.");
+      report.Add("PASS independent picture selection and caption copy target / batch and clipboard failure");
       Pump(Task.Delay(1900)); Drain();
       Require(notice.Visibility == Wpf.Visibility.Collapsed, "Copy feedback did not dismiss.");
       report.Add("PASS active, empty, paused and failed status chips / exact applied clipboard title independent of selection / centered transient feedback / clipboard-busy handling");

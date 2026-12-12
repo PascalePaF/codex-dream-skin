@@ -13,10 +13,28 @@ public partial class ManagerWindow
 
   private void OnCopyWallpaperName(object sender, RoutedEventArgs args)
   {
-    if (!_viewModel.CanCopyActiveWallpaperName) return;
+    if (_viewModel.CanCopyActiveWallpaperName) CopyWallpaperName(_viewModel.ActiveWallpaperName);
+  }
+
+  private void OnCopyCardName(object sender, RoutedEventArgs args)
+  {
+    if (sender is Controls.Button { DataContext: WallpaperCard card }) CopyWallpaperName(card.Name);
+    args.Handled = true;
+  }
+
+  private void OnWallpaperKeyDown(object sender, Input.KeyEventArgs args)
+  {
+    if (args.Key != Input.Key.C || Input.Keyboard.Modifiers != Input.ModifierKeys.Control ||
+        WallpaperItems.SelectedItem is not WallpaperCard card) return;
+    CopyWallpaperName(card.Name);
+    args.Handled = true;
+  }
+
+  private void CopyWallpaperName(string name)
+  {
     try
     {
-      _writeClipboardText(_viewModel.ActiveWallpaperName);
+      _writeClipboardText(name);
       ShowCopyNotice("已复制壁纸名称");
     }
     catch (System.Runtime.InteropServices.ExternalException)
@@ -74,7 +92,7 @@ public partial class ManagerWindow
   }
   private void OnWallpaperBatchPointer(object sender, Input.MouseButtonEventArgs args)
   {
-    if (FindAncestor<Controls.CheckBox>(args.OriginalSource as DependencyObject) is not null) return;
+    if (FindAncestor<Controls.Primitives.ButtonBase>(args.OriginalSource as DependencyObject) is not null) return;
     if (FindAncestor<Controls.ListBoxItem>(args.OriginalSource as DependencyObject)?.DataContext is not WallpaperCard card) return;
     var modifiers = Input.Keyboard.Modifiers;
     if (!_viewModel.IsBatchMode && (modifiers & (Input.ModifierKeys.Control | Input.ModifierKeys.Shift)) == 0) return;
