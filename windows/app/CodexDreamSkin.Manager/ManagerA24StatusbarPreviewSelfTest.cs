@@ -74,6 +74,11 @@ internal static class ManagerA24StatusbarPreviewSelfTest
     Layout();
     VerifyPixels(image, model.StatusbarPreview, StatusbarPalette.ForTheme(true), false);
     Save("light-opaque-example");
+    model.StatusbarEnabled = true;
+    model.Update(new("52.4 tok/s", "99.5%", 99.5, true, StatusbarPalette.ForTheme(true)), true);
+    Layout();
+    Require(panel.EnableStatusbar.IsChecked == true && panel.RefreshPricesButton.IsEnabled, "The enabled preview exposes manual pricing refresh");
+    Save("a6-live-switch");
     panel.TransparentFill.SetCurrentValue(Controls.Primitives.ToggleButton.IsCheckedProperty, true);
     model.Update(new("— tok/s", "78.6%", 78.6, true, StatusbarPalette.Dark), true);
     Layout();
@@ -146,7 +151,9 @@ internal static class ManagerA24StatusbarPreviewSelfTest
     public bool StatusbarCache { get; set; }
     public bool StatusbarTotal { get; set; } = true;
     public StatusbarAppearance StatusbarAppearance => StatusbarAppearance.Default;
-    public string StatusbarState => "";
+    public string StatusbarState => StatusbarEnabled ? "当前会话" : "";
+    public string StatusbarPriceLabel => StatusbarEnabled ? "每天自动更新" : "开启状态栏后，每天自动核对一次 OpenAI 公开价格。";
+    public bool CanRefreshStatusbarPrices => StatusbarEnabled;
     public string StatusbarSummary => "";
     public bool IsLightTheme { get; private set; }
     public StatusbarPreviewReading StatusbarPreview { get; private set; } = StatusbarPreviewReading.Example;

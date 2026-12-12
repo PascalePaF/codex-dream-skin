@@ -26,6 +26,7 @@ internal sealed class CodexStatusbarRuntime : IDisposable
   private CodexStatusbarPreferences _options = new();
   private StatusbarFrame _last = Idle("已关闭");
   private readonly StatusbarDashboardCache _dashboard = new();
+  internal volatile StatusbarPriceCatalog Prices = StatusbarPriceCatalog.Bundled;
   private int _shownRoute;
   private bool _disposed;
 
@@ -126,6 +127,7 @@ internal sealed class CodexStatusbarRuntime : IDisposable
             try
             {
               source ??= new CodexStatusbarSource(token, windows);
+              source.Prices = Prices;
               return source.ReadForHeader(currentTitle, currentWindow);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or

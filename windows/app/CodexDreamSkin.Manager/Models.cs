@@ -135,6 +135,10 @@ internal sealed record DreamSkinStatus(
 internal sealed class AppSettings
 {
   public CodexStatusbarPreferences CodexStatusbar { get; set; } = new();
+  // Only a new profile has a pending choice. Existing profiles, including explicit opt-outs,
+  // predate this property and must never be prompted just because the app was updated.
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+  public bool StatusbarPromptPending { get; set; }
   public string LibraryPath { get; set; } = SettingsStore.DefaultLibraryPath;
   public bool StartWithWindows { get; set; }
   public bool MinimizeToTrayOnClose { get; set; } = true;
@@ -218,7 +222,7 @@ internal sealed class SettingsStore
     lock (StorageLock)
     {
       var bytes = ReadExisting();
-      var settings = bytes is null ? new AppSettings() : Deserialize(bytes);
+      var settings = bytes is null ? new AppSettings { StatusbarPromptPending = true } : Deserialize(bytes);
       WallpaperLibraryState.Normalize(settings);
       RememberBaseline(bytes);
       return settings;

@@ -20,6 +20,7 @@ internal sealed class StatusbarCostReader(string path, string thread)
   private string? _provider;
   private bool _verified, _skipLine, _waitingForAppend, _partial, _requestLimit, _missingUsage, _missingPrice, _assumedStandard, _recordedTier;
   private StatusbarApiCost _snapshot = StatusbarApiCost.Empty;
+  private StatusbarPriceCatalog _prices = StatusbarPriceCatalog.Bundled;
   private volatile StatusbarApiCost _display = StatusbarApiCost.Empty;
   private CancellationTokenSource? _stop;
   private Task? _catchUp;
@@ -27,8 +28,20 @@ internal sealed class StatusbarCostReader(string path, string thread)
 
   // The single source worker owns scheduling. A backlog gets a small, paced read independent
   // of the visual status timer. Only one worker can advance this file's cursor at a time.
-  internal StatusbarApiCost ReadForDisplay()
+  internal StatusbarApiCost ReadForDisplay(StatusbarPriceCatalog? prices = null)
   {
+    // Keep every subtotal on one price sheet, including sessions restored from the reader cache.
+    // A worker still reading the old rates must finish before its cursor can be reset.
+    if (prices != null && !ReferenceEquals(prices, _prices))
+    {
+      if (!Idle)
+      {
+        Pause();
+        return StatusbarApiCost.Empty with { CaughtUp = false };
+      }
+      if (!_prices.SameRates(prices)) Reset();
+      _prices = prices;
+    }
     if (_catchUp is { IsCompleted: false }) return _display;
     _stop?.Dispose();
     _stop = null;
@@ -239,7 +252,7 @@ internal sealed class StatusbarCostReader(string path, string thread)
       if (provider != null && !provider.Equals("openai", StringComparison.OrdinalIgnoreCase)) { CountRequest(model, null); return; }
       DateTimeOffset? when = root.TryGetProperty("timestamp", out var stamp) && stamp.ValueKind == JsonValueKind.String &&
         stamp.TryGetDateTimeOffset(out var time) ? time : null;
-      var quote = StatusbarApiPricing.Quote(model, tier, retention, when, input, cached, writes, output);
+      var quote = _prices.Quote(model, tier, retention, when, input, cached, writes, output);
       CountRequest(model, quote);
       if (quote == null) return;
       if (tier is null or "auto") _assumedStandard = true; else _recordedTier = true;

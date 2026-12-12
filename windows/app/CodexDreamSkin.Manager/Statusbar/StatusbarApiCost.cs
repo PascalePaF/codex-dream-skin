@@ -4,59 +4,6 @@ namespace CodexDreamSkin.Manager;
 
 internal readonly record struct StatusbarCostRange(decimal Low, decimal High);
 
-internal static class StatusbarApiPricing
-{
-  // USD per million text tokens, verified 2026-12-04 at developers.openai.com/api/docs/pricing
-  // and the matching /models pages. Cache reads, writes and fresh input are disjoint.
-  private readonly record struct Rates(decimal Input, decimal Cached, decimal Output, bool Flex, bool UltraPromo, bool Ultra);
-
-  internal static StatusbarCostRange? Quote(string? model, string? tier, string? retention, DateTimeOffset? when,
-    long? input, long? cached, long? written, long? output)
-  {
-    if (input is not >= 0 || cached is not >= 0 || output is not >= 0 || cached > input ||
-        written < 0 || written > input - cached) return null;
-    if (written == null && input != cached) return null;
-    long writes = written ?? 0;
-    var rates = model switch
-    {
-      "gpt-6.2-astra" => new Rates(8m, .40m, 40m, false, true, true),
-      "gpt-6.2-sol" => new Rates(2m, .10m, 10m, false, true, true),
-      "gpt-6-astra" => new Rates(10m, 1m, 50m, true, false, true),
-      "gpt-6.1-sol" => new Rates(2m, .10m, 10m, true, false, true),
-      "gpt-6.1-terra" => new Rates(1m, .05m, 5m, true, false, false),
-      _ => default
-    };
-    if (rates.Input == 0) return null;
-    var speed = tier switch
-    {
-      null or "auto" or "default" or "standard" => new StatusbarCostRange(1, 1),
-      "priority" or "fast" => new(2, 2),
-      "batch" => new(.5m, .5m),
-      "flex" when rates.Flex => new(.5m, .5m),
-      "ultrafast" when rates.Ultra && !rates.UltraPromo => new(6, 6),
-      "ultrafast" when rates.UltraPromo && when.HasValue => when.Value < new DateTimeOffset(2027, 3, 1, 8, 0, 0, TimeSpan.Zero)
-        ? new(3, 3) : new(6, 6),
-      "ultrafast" when rates.UltraPromo => new(3, 6),
-      _ => default
-    };
-    if (speed.Low == 0) return null;
-    // All tokens on one long-context request take that rate, including cache hits and writes.
-    decimal inputFactor = input > 272000 ? 2 : 1;
-    decimal outputFactor = input > 272000 ? 1.5m : 1;
-    var writeMultiplier = retention switch
-    {
-      "30m" => new StatusbarCostRange(1.25m, 1.25m),
-      "12h" => new(2.5m, 2.5m),
-      _ => new(1.25m, 2.5m)
-    };
-    decimal basePrice = ((input.Value - cached.Value - writes) * rates.Input + cached.Value * rates.Cached) * inputFactor
-      + output.Value * rates.Output * outputFactor;
-    decimal writeBase = writes * rates.Input * inputFactor;
-    return new((basePrice + writeBase * writeMultiplier.Low) * speed.Low / 1000000m,
-      (basePrice + writeBase * writeMultiplier.High) * speed.High / 1000000m);
-  }
-}
-
 internal readonly record struct StatusbarModelCost(string Model, int Requests, decimal Low, decimal High,
   int NoRate = 0, int MissingUsage = 0)
 {

@@ -240,8 +240,29 @@
 
     <Grid x:Name="LibraryPage" Grid.Row="1" Grid.Column="2" Margin="20,24,14,18" AllowDrop="True" IsEnabled="{Binding CanEditLibrary}"
           DragEnter="OnLibraryDragOver" DragOver="OnLibraryDragOver" DragLeave="OnLibraryDragLeave" Drop="OnLibraryDrop">
-      <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-      <Grid x:Name="LibraryToolbar" Margin="0,0,0,12">
+      <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+      <Border x:Name="StatusbarOffer" Margin="0,0,0,18" CornerRadius="12" Padding="16,14"
+              Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource ImportLocalBorderBrush}" BorderThickness="1"
+              Visibility="{Binding ShowStatusbarOffer, Converter={StaticResource BoolVisibility}, FallbackValue=Collapsed}">
+        <StackPanel>
+          <DockPanel>
+            <Border CornerRadius="8" Width="32" Height="32" Margin="0,0,10,0" Background="{DynamicResource SelectionBrush}">
+              <TextBlock Text="&#xE9D9;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="17" HorizontalAlignment="Center"
+                         Foreground="{DynamicResource BrandTextBrush}" />
+            </Border>
+            <TextBlock Text="开启 Codex 状态栏？" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
+          </DockPanel>
+          <TextBlock Margin="0,8,0,12" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}"
+                     Text="在输入框旁显示输出速度和缓存命中率。开启后会读取本机会话记录，联网更新 OpenAI 公开价格时不会上传对话。" />
+          <WrapPanel>
+            <Button x:Name="EnableStatusbarOffer" Style="{StaticResource PrimaryButton}" Content="开启状态栏"
+                    Padding="12,8" Margin="0,0,8,2" Click="OnStatusbarChoice" />
+            <Button x:Name="DeclineStatusbarOffer" Content="暂不开启" Padding="10,8" Margin="0,0,0,2" Click="OnStatusbarChoice"
+                    ToolTip="随时可在左侧「Codex 状态栏」中开启" />
+          </WrapPanel>
+        </StackPanel>
+      </Border>
+      <Grid x:Name="LibraryToolbar" Grid.Row="1" Margin="0,0,0,12">
         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="54" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
         <local:WrappingActionBar LeadingCount="1">
           <TextBlock x:Name="LibraryGroupHeading" Style="{StaticResource PageHeading}" MaxWidth="204" Margin="0,0,0,5"
@@ -303,7 +324,7 @@
           </Button>
         </Grid>
       </Grid>
-      <ListBox x:Name="WallpaperItems" Grid.Row="1" ItemsSource="{Binding Wallpapers}" SelectedItem="{Binding SelectedWallpaper, Mode=TwoWay}"
+      <ListBox x:Name="WallpaperItems" Grid.Row="2" ItemsSource="{Binding Wallpapers}" SelectedItem="{Binding SelectedWallpaper, Mode=TwoWay}"
                ScrollViewer.CanContentScroll="False" VirtualizingPanel.IsVirtualizing="False" ContextMenuOpening="OnWallpaperContextMenuOpening" PreviewMouseLeftButtonDown="OnWallpaperBatchPointer" PreviewKeyDown="OnWallpaperKeyDown">
         <ListBox.ContextMenu><ContextMenu><MenuItem Header="选择并预览" /></ContextMenu></ListBox.ContextMenu>
         <ListBox.ItemsPanel><ItemsPanelTemplate>
@@ -366,7 +387,7 @@
           </Grid>
         </DataTemplate></ListBox.ItemTemplate>
       </ListBox>
-      <StackPanel x:Name="LibraryEmptyState" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center"
+      <StackPanel x:Name="LibraryEmptyState" Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Center"
                   Margin="20,20,20,40" Visibility="Collapsed">
         <TextBlock x:Name="EmptyLibraryTitle" Text="还没有壁纸" FontSize="18" FontWeight="SemiBold" HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" />
         <TextBlock x:Name="EmptyLibraryDescription" Text="拖入图片或视频，开始你的壁纸库" Foreground="{DynamicResource MutedBrush}"
@@ -374,12 +395,12 @@
         <Button x:Name="EmptyClearSearchButton" Content="清空搜索" HorizontalAlignment="Center" Margin="0,18,0,0"
                 Style="{StaticResource QuietButton}" Click="OnClearSearch" Visibility="Collapsed" />
       </StackPanel>
-      <Border x:Name="LibraryDropOverlay" Grid.Row="1" Panel.ZIndex="5" Visibility="Collapsed" IsHitTestVisible="False"
+      <Border x:Name="LibraryDropOverlay" Grid.Row="2" Panel.ZIndex="5" Visibility="Collapsed" IsHitTestVisible="False"
               Background="{DynamicResource SelectionBrush}" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1.5" CornerRadius="12">
         <TextBlock Text="添加到壁纸库" FontSize="19" FontWeight="SemiBold" Foreground="{DynamicResource BrandTextBrush}"
                    HorizontalAlignment="Center" VerticalAlignment="Center" />
       </Border>
-      <ContentControl x:Name="LibraryProgressHost" Grid.Row="2" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+      <ContentControl x:Name="LibraryProgressHost" Grid.Row="3" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
       <Border x:Name="ApplyProgressArea" Background="{DynamicResource SurfaceBrush}" CornerRadius="8" Padding="16,13" Margin="0,16,0,0">
         <Border.Style><Style TargetType="Border"><Setter Property="Visibility" Value="Visible" /><Style.Triggers>
           <DataTrigger Binding="{Binding ApplyState}" Value="{x:Static local:WallpaperApplyState.Idle}"><Setter Property="Visibility" Value="Collapsed" /></DataTrigger>

@@ -282,7 +282,7 @@ internal static class ManagerA17MetricsSelfTest
     const string sol = "gpt-6.2-sol", astra = "gpt-6.2-astra";
     var now = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
     StatusbarCostRange? Quote(string? tier = null, string? retention = "30m", string? model = sol) =>
-      StatusbarApiPricing.Quote(model, tier, retention, now, 1000, 200, 100, 50);
+      StatusbarPriceCatalog.Bundled.Quote(model, tier, retention, now, 1000, 200, 100, 50);
     Require(Quote() == new StatusbarCostRange(.00217m, .00217m) && Quote("fast")?.Low == .00434m &&
       Quote("priority") == Quote("fast") && Quote("batch")?.Low == .001085m &&
       Quote(null, null) == new StatusbarCostRange(.00217m, .00242m) && Quote(model: astra)?.Low == .00868m,
@@ -290,14 +290,14 @@ internal static class ManagerA17MetricsSelfTest
     Require(Quote(model:"gpt-6-astra")?.Low == .01095m && Quote("flex",model:"gpt-6-astra")?.Low == .005475m &&
       Quote("ultrafast",model:"gpt-6.1-sol")?.Low == .01302m && Quote("ultrafast",model:"gpt-6.1-terra") == null,
       "Earlier Astra uses its own 10% cache-read price; eligible older models retain their own service tiers");
-    Require(StatusbarApiPricing.Quote(sol, null, null, now, 272000, 272000, 0, 1000)?.Low == .0372m &&
-      StatusbarApiPricing.Quote(sol, null, null, now, 272001, 272001, 0, 1000)?.Low == .0694002m &&
+    Require(StatusbarPriceCatalog.Bundled.Quote(sol, null, null, now, 272000, 272000, 0, 1000)?.Low == .0372m &&
+      StatusbarPriceCatalog.Bundled.Quote(sol, null, null, now, 272001, 272001, 0, 1000)?.Low == .0694002m &&
       Quote("ultrafast")?.Low == .00651m &&
-      StatusbarApiPricing.Quote(sol, "ultrafast", "30m", new(2027,3,1,8,0,0,TimeSpan.Zero),
+      StatusbarPriceCatalog.Bundled.Quote(sol, "ultrafast", "30m", new(2027,3,1,8,0,0,TimeSpan.Zero),
         1000, 200, 100, 50)?.Low == .01302m &&
       Quote("flex") == null && Quote(model:"gpt-reserve") == null &&
-      StatusbarApiPricing.Quote(sol, null, null, now, 1000, 950, 60, 2) == null &&
-      StatusbarApiPricing.Quote(sol, null, null, now, 1000, 0, null, 2) == null,
+      StatusbarPriceCatalog.Bundled.Quote(sol, null, null, now, 1000, 950, 60, 2) == null &&
+      StatusbarPriceCatalog.Bundled.Quote(sol, null, null, now, 1000, 0, null, 2) == null,
       "Long context is per request, Ultrafast switches on Pacific midnight, unsupported or invalid usage has no price");
     var root = Directory.CreateTempSubdirectory("codex-a21-pricing-");
     var file = Path.Combine(root.FullName, "rollout.jsonl");
@@ -352,9 +352,18 @@ internal static class ManagerA17MetricsSelfTest
         missing.Any(r => r is { Label:"unlisted-model", RequestCountText:"1 次", Value:"未定价" }) &&
         missing.Single(r => r.IsModelTotal) is { RequestCountText:"1 次", Value:"未定价" },
         "A replaced file clears old charges but keeps the new model count without implying a zero price");
-      var unlisted = Request("r-new", "t1", 2100, responseModel: "gpt-6.3-astra");
+      var unlisted = Request("r-new", "t1", 2100, responseModel: "gpt-unknown-unlisted");
+      // An updated rate must reprice already-read rows even with no new log bytes.
+      File.WriteAllText(file, Header() + Turn("t1", "gpt-6.3-astra") + first);
+      var originalPrice = reader.ReadForDisplay();
+      var revised = StatusbarPriceCatalog.Parse(StatusbarPriceCatalog.Snapshot.Replace(
+        "| gpt-6.3-astra | $8.00 |", "| gpt-6.3-astra | $9.00 |", StringComparison.Ordinal));
+      Require(originalPrice is { Priced:1, Low:.00868m, High:.00968m } &&
+        reader.ReadForDisplay(revised) is { Requests:1, Priced:1, Low:.00938m, High:.01038m } &&
+        reader.ReadForDisplay(StatusbarPriceCatalog.Bundled) is { Priced:1, Low:.00868m, High:.00968m },
+        "A confirmed new price replaces the previous subtotal for unchanged history without double-counting");
       File.WriteAllText(file, Header() + Turn("t1", sol) + first + unlisted + unlisted +
-        Turn("t2", "gpt-6.3-astra") + Request("r-new-2", "t2", 3150) +
+        Turn("t2", "gpt-unknown-unlisted") + Request("r-new-2", "t2", 3150) +
         Row("token_usage_record", new { response_id = "no-usage", turn_id = "t1" }) +
         Request("outside", "t2", 4200, "another"));
       var coverage = reader.Poll();
@@ -362,7 +371,7 @@ internal static class ManagerA17MetricsSelfTest
       coverage.AddRows(details);
       Require(coverage is { Requests:4, Priced:1, MissingModel:true, MissingUsage:true } &&
         coverage.ByModel.Sum(m => m.Requests) == coverage.Requests &&
-        details.Single(r => r.Label == "gpt-6.3-astra") is { RequestCountText:"2 次", Value:"未定价" } &&
+        details.Single(r => r.Label == "gpt-unknown-unlisted") is { RequestCountText:"2 次", Value:"未定价" } &&
         details.Single(r => r.Label == sol) is { RequestCountText:"2 次", Value:"0.00217–0.00242 美元（部分）" } &&
         details.Single(r => r.IsModelTotal) is { RequestCountText:"4 次", Value:"0.00217–0.00242 美元" },
         "Unpriced responses, partially measured models, duplicates and unrelated requests reconcile with the total");
@@ -438,9 +447,9 @@ internal static class ManagerA17MetricsSelfTest
       ordinary.Single(r => r.Label == "model-a").Value == "1,000.12 美元" &&
       ordinary.Single(r => r.Label == "model-b").Value == "72.34 美元", "Ordinary totals and model rows use cents and digit grouping");
     var partial = Rows(new("gpt-6-astra", 2000, 401.81m, 401.81m), new("gpt-6.2-astra", 3400, 312.10m, 312.10m),
-      new("gpt-6.3-astra", 700, 0, 0, NoRate:700));
+      new("gpt-unknown-unlisted", 700, 0, 0, NoRate:700));
     Require(partial.Single(r => r.IsModelTotal) is { Label:"合计", RequestCountText:"6,100 次", Value:"713.91 美元" } &&
-      partial.Single(r => r.Label == "gpt-6.3-astra") is { RequestCountText:"700 次", Value:"未定价" } &&
+      partial.Single(r => r.Label == "gpt-unknown-unlisted") is { RequestCountText:"700 次", Value:"未定价" } &&
       partial.Any(r => r.Label == "已核算 / 已读" && r.Value.Contains("5,400 / 6,100")) &&
       partial.Any(r => r.Label == "未计入小计" && r.Value.Contains("700 次")),
       "The summary counts every request and sums only verified charges");

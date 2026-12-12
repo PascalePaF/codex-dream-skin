@@ -153,6 +153,9 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     if (enableTray) _viewModel.InitializeCodexStatusbar();
   }
 
+  private void OnStatusbarChoice(object sender, RoutedEventArgs args) =>
+    _viewModel.AnswerStatusbarOffer(ReferenceEquals(sender, EnableStatusbarOffer));
+
   private async void OnLoaded(object sender, RoutedEventArgs args)
   {
     RestoreWindowPlacement();
