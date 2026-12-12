@@ -127,6 +127,30 @@ internal static class SetupSelfTest
     Require(!Directory.Exists(clean) || !Directory.EnumerateFileSystemEntries(clean).Any(), "Empty uninstall left files or directories.");
     pass("clean install / uninstall / reinstall / uninstall in the same directory");
 
+    var changing = Path.Combine(root, "reinstall-changing", "App");
+    Install(changing);
+    var temporary = Path.Combine(changing, "payload", "editor.tmp");
+    File.WriteAllText(temporary, "in progress");
+    var observed = false;
+    engine.Fault = point =>
+    {
+      if (point != "checking-retained" || observed) return;
+      observed = true;
+      File.Delete(temporary);
+    };
+    Uninstall(changing);
+    engine.Fault = null;
+    Require(observed && (!Directory.Exists(changing) || !Directory.EnumerateFileSystemEntries(changing).Any()),
+      "A transient file caused an empty installation to keep a receipt.");
+    Install(changing);
+    File.WriteAllText(temporary, "keep");
+    Uninstall(changing);
+    Require(File.Exists(InstallFiles.At(changing, InstallFiles.ReinstallReceipt)), "Persistent data lost its reinstall proof.");
+    Install(changing);
+    Require(File.ReadAllText(temporary) == "keep", "A persistent .tmp file was changed on reinstall.");
+    Uninstall(changing);
+    pass("transient files settle before uninstall commits / persistent .tmp data survives reinstall");
+
     var old = Path.Combine(root, "reinstall-a2", "App");
     var payload = Path.Combine(old, "payload");
     Directory.CreateDirectory(payload);
@@ -255,8 +279,25 @@ internal static class SetupSelfTest
     }
     Require(System.Windows.Application.Current is null, "Headless tests constructed an Application.");
   }
-  private static Dictionary<string, string> Snapshot(string root) => Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
-    .ToDictionary(path => Path.GetRelativePath(root, path), InstallFiles.Hash, StringComparer.OrdinalIgnoreCase);
+  private static Dictionary<string, string> Snapshot(string root)
+  {
+    // Compare complete, stable directory snapshots. A disappearing file between
+    // enumeration and hashing invalidates the whole read, not just that file.
+    Dictionary<string, string>? previous = null;
+    for (var attempt = 0; attempt < 12; attempt++)
+    {
+      if (attempt > 0) Thread.Sleep(30);
+      try
+      {
+        var files = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+          .ToDictionary(path => Path.GetRelativePath(root, path), InstallFiles.Hash, StringComparer.OrdinalIgnoreCase);
+        if (previous is not null && Equal(previous, files)) return files;
+        previous = files;
+      }
+      catch (FileNotFoundException) { previous = null; }
+    }
+    throw new IOException("Installation files did not stabilize for snapshot verification.");
+  }
   private static bool Equal(Dictionary<string, string> left, Dictionary<string, string> right) => left.Count == right.Count && left.All(pair => right.TryGetValue(pair.Key, out var hash) && hash == pair.Value);
   private static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
   private static void Reject(Action action)
