@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using CodexStatusbar;
+using ControlType = System.Windows.Automation.ControlType;
 
 namespace CodexDreamSkin.Manager;
 
@@ -42,6 +43,64 @@ internal static class ManagerA17ConversationRouteSelfTest
     }
   }
 
+  private sealed class Node(ControlType type, string css = "", string? name = null, bool hidden = false)
+  {
+    internal readonly ControlType Type = type;
+    internal readonly string Classes = css;
+    internal readonly bool Hidden = hidden;
+    internal string? Name = name;
+    internal Node? First, Next;
+  }
+
+  private static void CheckTitleBar(CodexStatusbarSource source)
+  {
+    var tree = new StatusbarVisibleConversation.TitleTree<Node>(
+      n => n.Type, n => n.Classes, n => n.Hidden, n => n.First, n => n.Next);
+    const string marker = "text-conversation-title";
+    var toolbar = new Node(ControlType.ToolBar);
+    var root = new Node(ControlType.Group) { First = new Node(ControlType.Group) { First = toolbar } };
+    Node? Read() => StatusbarVisibleConversation.ReadTitleBranch(root, tree, out _);
+    StatusbarDashboard Dashboard()
+    {
+      var name = Read()?.Name;
+      var header = name == null ? null : StatusbarVisibleConversation.Classify(name).Title;
+      return StatusbarDashboard.From(source.ReadForHeader(header), new());
+    }
+
+    // No IPC broadcast. The current client has a named button and no child text node.
+    var title = new Node(ControlType.Button, $"px-conversation-title-inline {marker} conversation-header-control", "Known");
+    var action = new Node(ControlType.Button, "conversation-header-control", "Other");
+    toolbar.First = title;
+    title.Next = new Node(ControlType.Group) { First = action };
+    Check(Read() == title && Dashboard() is { SpeedValue: "30 tok/s", CachedInputValue: "90%" });
+    title.Name = "Other";
+    var switched = Dashboard();
+    Check(switched is { SpeedValue: "90 tok/s", CachedInputValue: "20%" } &&
+      switched.ReadoutSummary.Contains("90 tok/s") && switched.ReadoutSummary.Contains("20%"));
+    title.Name = "新聊天";
+    Check(Dashboard() is { SpeedValue: "— tok/s", CachedInputValue: "—%" });
+    title.Name = "Known";
+    title.Next = new Node(ControlType.Button, marker, "Other");
+    Check(Read() == null && Dashboard() is { SpeedValue: "— tok/s", CachedInputValue: "—%" });
+    title.Next = new Node(ControlType.Button, marker, "Other", hidden: true);
+    Check(Read() == title);
+    toolbar.First = action;
+    Check(Read() == null);
+    toolbar.First = new Node(ControlType.Button, marker + "-secondary", "Other");
+    Check(Read() == null);
+    root.First = title;
+    Check(Read() == null); // Outside the conversation toolbar.
+
+    // Compact layout with a text child. A second child makes this ambiguous.
+    var label = new Node(ControlType.Text, name: "Known");
+    root.First = new Node(ControlType.Group,
+      "me-[anchor-size(--titlebar-end-controls_inline)] top-[var(--app-shell-page-header-offset,0px)]")
+      { First = new Node(ControlType.Group, marker) { First = label } };
+    Check(Read() == label && Dashboard() is { SpeedValue: "30 tok/s", CachedInputValue: "90%" });
+    label.Next = new Node(ControlType.Text, name: "Other");
+    Check(Read() == null);
+  }
+
   private static void CheckChangingTitles(DirectoryInfo root, IntPtr database, string alpha, string beta)
   {
     var sessions = root.CreateSubdirectory("sessions");
@@ -62,6 +121,7 @@ internal static class ManagerA17ConversationRouteSelfTest
     {
       var ipc = new CodexIpcActiveThreadMonitor();
       using var source = new CodexStatusbarSource(root.FullName, ipc);
+      CheckTitleBar(source);
       void Follow(string id, string window = "one") => ipc.ProcessFrame(JsonSerializer.SerializeToUtf8Bytes(new {
         type = "broadcast", method = "thread-stream-following-changed", sourceClientId = window,
         @params = new { conversationId = id, hostId = "local", following = true } }));

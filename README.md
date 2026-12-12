@@ -6,7 +6,7 @@
 
 [English](README.en.md) · [下载安装包](https://github.com/PascalePaF/codex-dream-skin/releases) · [版本记录](CUSTOM_CHANGELOG.md) · [问题反馈](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.1.A3**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
+这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.1.A4**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
 
 ## 效果图
 
