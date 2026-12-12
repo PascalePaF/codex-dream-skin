@@ -16,6 +16,7 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
   internal double? CachedInputPercent { get; init; }
   internal bool HasMeasuredSpeed { get; init; }
   internal string CachedInputValue => FormatPercent(CachedInputPercent);
+  internal string ReadoutSummary => $"输出速度 {SpeedValue} · 最近可测请求的输入缓存命中率 {CachedInputValue}";
 
   internal static StatusbarDashboard From(StatusbarSample sample, CodexStatusbarPreferences options)
   {

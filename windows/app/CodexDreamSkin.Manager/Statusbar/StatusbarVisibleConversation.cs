@@ -7,7 +7,7 @@ namespace CodexDreamSkin.Manager;
 /// <summary>Looks only at the conversation title in the desktop window's own toolbar.</summary>
 internal sealed class StatusbarVisibleConversation
 {
-  private sealed class HeaderElement { internal Automation.AutomationElement? Text; internal long Expires; }
+  private sealed class HeaderElement { internal Automation.AutomationElement? Element; internal long Expires; }
   internal readonly record struct HeaderReading(string? Title, bool Untitled = false, bool NoConversation = false);
   private static readonly ConditionalWeakTable<Automation.AutomationElement, HeaderElement> Headers = new();
   private readonly string _database;
@@ -30,29 +30,32 @@ internal sealed class StatusbarVisibleConversation
     // UIA can change the node or its name when the user switches chats. Cache the node, never its text.
     var entry = Headers.GetValue(composer, static _ => new HeaderElement());
     var now = Environment.TickCount64;
-    if (entry.Text != null && now < entry.Expires)
+    if (entry.Element != null && now < entry.Expires)
     {
       try
       {
-        var name = NameOf(entry.Text);
+        var name = NameOf(entry.Element);
         if (name != null) return Classify(name);
       }
       catch (Exception ex) when (StatusbarComposerLocator.ElementDetached(ex)) { }
     }
-    entry.Text = LocateTitle(composer, out var emptyTitlebar);
+    entry.Element = LocateTitle(composer, out var emptyTitlebar);
     entry.Expires = now + 8000;
-    if (entry.Text == null) return new(null, Untitled: emptyTitlebar);
-    var current = NameOf(entry.Text);
-    return current == null ? default : Classify(current);
+    if (entry.Element == null) return new(null, Untitled: emptyTitlebar);
+    var current = NameOf(entry.Element);
+    return current == null ? new(null, Untitled: true) : Classify(current);
   }
 
   internal static HeaderReading Classify(string name) => StatusbarComposerLocator.IsNamedConversation(name) ? new(name) :
     name.Trim().ToLowerInvariant() is "设置" or "設定" or "settings" ? new(null, NoConversation: true) : new(null, Untitled: true);
 
-  private static string? NameOf(Automation.AutomationElement text)
+  private static string? NameOf(Automation.AutomationElement element)
   {
-    var current = text.Current;
+    var current = element.Current;
     if (current.IsOffscreen) return null;
+    var type = current.ControlType;
+    if (type != Automation.ControlType.Text &&
+        (type != Automation.ControlType.Button || !HasTitleClass(current.ClassName))) return null;
     var name = current.Name;
     return string.IsNullOrWhiteSpace(name) || name.Length > 256 ? null : name;
   }
@@ -73,51 +76,69 @@ internal sealed class StatusbarVisibleConversation
       for (var sibling = 0; branch != null && sibling < 9; sibling++, branch = walker.GetNextSibling(branch))
       {
         if (branch.Current.ClassName?.Contains("anchor-scope:--titlebar-end-controls", StringComparison.Ordinal) == true)
-          return ReadTitleBranch(branch, walker, out emptyTitlebar);
+          return ReadTitleBranch(branch, DesktopTree, out emptyTitlebar);
       }
       if (ancestor.Current.ControlType == Automation.ControlType.Document) break;
     }
     return null;
   }
 
-  private static Automation.AutomationElement? ReadTitleBranch(Automation.AutomationElement header, Automation.TreeWalker walker,
-      out bool emptyTitlebar)
+  // Keep traversal identical for live UI Automation and the recorded toolbar shapes in tests.
+  internal sealed record TitleTree<T>(Func<T, Automation.ControlType> Type, Func<T, string> Classes,
+      Func<T, bool> Hidden, Func<T, T?> First, Func<T, T?> Next) where T : class;
+
+  private static readonly TitleTree<Automation.AutomationElement> DesktopTree = new(
+    e => e.Current.ControlType, e => e.Current.ClassName ?? "", e => e.Current.IsOffscreen,
+    e => Automation.TreeWalker.RawViewWalker.GetFirstChild(e), e => Automation.TreeWalker.RawViewWalker.GetNextSibling(e));
+
+  private static bool HasTitleClass(string? css) =>
+    css?.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains("text-conversation-title", StringComparer.Ordinal) == true;
+
+  internal static T? ReadTitleBranch<T>(T header, TitleTree<T> tree, out bool emptyTitlebar) where T : class
   {
-    emptyTitlebar = false;
-    bool populatedTitlebar = false, sawTitle = false, truncated = false;
-    var pending = new Queue<(Automation.AutomationElement Element, int Depth, bool InToolbar)>();
+    // Ambiguous or incomplete title bars must clear the old conversation, even if the editor is reused.
+    emptyTitlebar = true;
+    bool populatedTitlebar = false;
+    var pending = new Queue<(T Element, int Depth, bool InToolbar)>();
     pending.Enqueue((header, 0, false));
-    Automation.AutomationElement? title = null;
+    T? title = null;
     for (int visited = 0; pending.Count > 0 && visited < 48; visited++)
     {
       var (element, depth, inToolbar) = pending.Dequeue();
-      var current = element.Current;
-      var css = current.ClassName ?? "";
-      bool inTitleToolbar = inToolbar || IsTitleToolbar(current.ControlType, css);
-      if (inTitleToolbar && css.Split(' ', StringSplitOptions.RemoveEmptyEntries)
-          .Contains("text-conversation-title", StringComparer.Ordinal))
+      var css = tree.Classes(element);
+      bool inTitleToolbar = inToolbar || IsTitleToolbar(tree.Type(element), css);
+      if (inTitleToolbar && HasTitleClass(css))
       {
-        sawTitle = true;
-        var text = walker.GetFirstChild(element);
-        if (text?.Current.ControlType != Automation.ControlType.Text || text.Current.IsOffscreen ||
-            walker.GetNextSibling(text) != null || title != null) return null;
+        // Older clients wrap the title in a group with one static text child.
+        var text = tree.First(element);
+        if (text == null || tree.Type(text) != Automation.ControlType.Text || tree.Next(text) != null) return null;
+        if (tree.Hidden(text)) continue;
+        if (title != null) return null;
         title = text;
         continue;
       }
-      if (depth >= 7 || (current.ControlType != Automation.ControlType.ToolBar &&
-          current.ControlType != Automation.ControlType.Group)) continue;
-      var child = walker.GetFirstChild(element);
+      if (depth >= 7) continue;
+      var child = tree.First(element);
       if (inTitleToolbar && child != null) populatedTitlebar = true;
-      for (int i = 0; child != null && i < 12; i++, child = walker.GetNextSibling(child))
+      for (int i = 0; child != null && i < 12; i++, child = tree.Next(child))
       {
-        var type = child.Current.ControlType;
+        var type = tree.Type(child);
         if (type == Automation.ControlType.Group || type == Automation.ControlType.ToolBar)
           pending.Enqueue((child, depth + 1, inTitleToolbar));
+        // Newer clients expose the title as the button's own accessible name, with no text child.
+        // Never read labels from ordinary toolbar actions or search inside their menus.
+        else if (inTitleToolbar && type == Automation.ControlType.Button &&
+                 HasTitleClass(tree.Classes(child)) && !tree.Hidden(child))
+        {
+          if (title != null) return null;
+          title = child;
+        }
       }
-      if (child != null) truncated = true;
+      if (child != null) return null;
     }
-    emptyTitlebar = pending.Count == 0 && !truncated && populatedTitlebar && !sawTitle;
-    return pending.Count == 0 ? title : null;
+    if (pending.Count != 0) return null;
+    emptyTitlebar = populatedTitlebar && title == null;
+    return title;
   }
 
   internal static bool IsTitleToolbar(Automation.ControlType type, string css)

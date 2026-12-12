@@ -67,6 +67,8 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
         return;
       }
       if (dpiChanged) { _type?.Dispose(); _type = type; }
+      if (_data?.SpeedValue != dashboard.SpeedValue || _data?.CachedInputValue != dashboard.CachedInputValue)
+        AccessibleDescription = dashboard.ReadoutSummary;
       _target = target; _slot = slot; _data = dashboard; _pills = next; _palette = palette;
       _transparentBackground = transparentBackground;
       // UpdateLayeredWindow moves/resizes the HWND directly. Synchronize WinForms without issuing a second native resize.

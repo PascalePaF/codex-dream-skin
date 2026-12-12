@@ -197,7 +197,7 @@ internal sealed class CodexStatusbarRuntime : IDisposable
       if (_shownRoute != frame.Route && _overlay.Visible) _overlay.DismissConversationDetails();
       _shownRoute = frame.Route;
       _overlay.Present(target.Value, slot, dashboard, _options.TransparentBackground, palette);
-      summary = "输出速度 " + dashboard.SpeedValue + " · 最近可测请求的输入缓存命中率 " + dashboard.CachedInputValue;
+      summary = dashboard.ReadoutSummary;
     }
     else if (_overlay?.Visible == true) _overlay.Hide();
     _changed(frame.Status, summary, StatusbarPreviewReading.From(frame.HasConversation ? dashboard : null, palette));
