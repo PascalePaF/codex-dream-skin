@@ -14,13 +14,26 @@ public partial class ManagerWindow
 
   private void ResetLibraryScroll()
   {
+    LibraryPageEditor.CancelEdit();
     _pageOffsets.Clear();
     EnumerateVisuals(WallpaperItems).OfType<Controls.ScrollViewer>().FirstOrDefault()?.ScrollToTop();
   }
   private void OnPreviousLibraryPage(object sender, RoutedEventArgs args) => NavigateLibraryPage(-1);
   private void OnNextLibraryPage(object sender, RoutedEventArgs args) => NavigateLibraryPage(1);
+  private void OnLibraryPageCommitted(object? sender, InlineTextCommittedEventArgs args)
+  {
+    if (!int.TryParse(args.NewText, out var page) || page < 1 || page > _viewModel.LibraryPageCount)
+    {
+      // A rejected page is navigation, not a draft. Let the editor return to
+      // the actual page so a mistyped number never blocks a future update.
+      _viewModel.ReportError(new ArgumentException($"请输入 1 到 {_viewModel.LibraryPageCount} 之间的页码。"));
+      return;
+    }
+    NavigateLibraryPage(page - _viewModel.CurrentLibraryPage);
+  }
   private void NavigateLibraryPage(int direction)
   {
+    if (direction == 0) return;
     var scroll = EnumerateVisuals(WallpaperItems).OfType<Controls.ScrollViewer>().FirstOrDefault();
     var current = _viewModel.CurrentLibraryPage;
     if (scroll is not null) _pageOffsets[current] = scroll.VerticalOffset;

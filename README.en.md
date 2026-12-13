@@ -6,7 +6,7 @@ Image and video wallpapers for a normally launched official Codex desktop window
 
 [简体中文](README.md) · [Downloads](https://github.com/PascalePaF/codex-dream-skin/releases) · [Changes](CUSTOM_CHANGELOG.md) · [Issues](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.1.A8**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
+This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.1.A9**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
 
 ## Features
 
@@ -19,7 +19,7 @@ This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-D
 
 - Minimal custom title bar, light/dark themes, consistent dialogs, installer and uninstaller, and a suit-inspired taskbar/tray icon.
 - Local images, videos and downloaded Wallpaper Engine projects, with groups, reordering, rename and search.
-- Filter by type, source and favorites; sort, mark ranges with Ctrl/Shift, assign groups and remove library references in batches.
+- Filter the complete catalog by type, source or favorites. Pages of 160 support direct jumps, Ctrl/Shift ranges, selecting a page or all results and moving between groups. Workshop media preparation is shared across groups. Failed jobs can be reviewed and retried separately.
 - Removing a library item preserves the other cards, decoded thumbnails, scroll position and unaffected preview.
 - Enable session metrics under **Codex 状态栏** to show two green readings in the composer. Each adjusts to its own text. Click the output speed in tok/s to inspect the measurement, or click the latest request’s input cache hit percentage to see context usage. Click outside to dismiss the panel. This feature is off by default.
 - Choose whether to enable metrics on each PC. New installations offer a choice above the wallpaper library. In **Codex status bar → Show session metrics**, click the row, drag the switch or press Space to change your choice. Upgrades preserve it.

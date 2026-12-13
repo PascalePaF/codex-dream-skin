@@ -407,7 +407,15 @@
                    Visibility="{Binding HasLibraryPages, Converter={StaticResource BoolVisibility}}" IsEnabled="{Binding CanSelectLibraryItems}">
           <Button x:Name="PreviousLibraryPageButton" Click="OnPreviousLibraryPage" IsEnabled="{Binding CanGoBackPage}"
                   Content="上一页" Padding="9,5" />
-          <TextBlock Text="{Binding LibraryPageLabel}" VerticalAlignment="Center" Margin="12,0" FontWeight="SemiBold" />
+          <Border CornerRadius="6" Margin="8,0,4,0" Background="{DynamicResource SelectionBrush}" VerticalAlignment="Center"
+                  ToolTip="点击输入页码，按 Enter 跳转">
+            <local:InlineEditText x:Name="LibraryPageEditor" Text="{Binding CurrentLibraryPage, Mode=OneWay}"
+                  Width="38" Height="28" TextAlignment="Center" IsDoubleClickRequired="False" Cursor="Hand"
+                  AutomationProperties.Name="跳转页码" TextCommitted="OnLibraryPageCommitted" />
+          </Border>
+          <TextBlock VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{DynamicResource MutedBrush}">
+            <Run Text="/ " /><Run Text="{Binding LibraryPageCount, Mode=OneWay}" /><Run Text=" 页" />
+          </TextBlock>
           <Button x:Name="NextLibraryPageButton" Click="OnNextLibraryPage" IsEnabled="{Binding CanGoForwardPage}"
                   Content="下一页" Padding="9,5" />
         </WrapPanel>

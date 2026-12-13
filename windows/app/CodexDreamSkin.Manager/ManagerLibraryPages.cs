@@ -14,7 +14,6 @@ internal sealed partial class ManagerViewModel
   public bool HasLibraryPages => LibraryPageCount > 1;
   public bool CanGoBackPage => CurrentLibraryPage > 1;
   public bool CanGoForwardPage => CurrentLibraryPage < LibraryPageCount;
-  public string LibraryPageLabel => $"{CurrentLibraryPage} / {LibraryPageCount} 页";
   public bool CanSelectLibraryItems => !_libraryScopePending;
   internal int LibraryScopeVersion { get; private set; }
 
@@ -56,7 +55,7 @@ internal sealed partial class ManagerViewModel
       Changed(nameof(LibraryScopeVersion));
       Changed(nameof(CanSelectLibraryItems));
     }
-    Changed(nameof(CurrentLibraryPage)); Changed(nameof(LibraryPageCount)); Changed(nameof(LibraryPageLabel));
+    Changed(nameof(CurrentLibraryPage)); Changed(nameof(LibraryPageCount));
     Changed(nameof(HasLibraryPages)); Changed(nameof(CanGoBackPage)); Changed(nameof(CanGoForwardPage));
     Changed(nameof(BatchSelectionLabel)); Changed(nameof(SelectAllResultsLabel));
   }

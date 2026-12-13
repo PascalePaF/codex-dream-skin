@@ -93,7 +93,12 @@ internal static class ManagerA9LibrarySelfTest
       model.RevealPercent == 42 && ReferenceEquals(list.SelectedItem, selected), "Page navigation lost the scroll offset or draft.");
     Click("BatchSelectAllButton");
     Require(model.BatchSelectionCount == 1005 && model.BatchSelection().Length == 1005, "Select-all only selected the current page.");
-    model.ClearBatchSelection(); model.MoveLibraryPage(7); Layout(fixture.View);
+    model.ClearBatchSelection();
+    var pageEditor = Named<InlineEditText>(fixture.View, "LibraryPageEditor");
+    pageEditor.BeginEdit(); pageEditor.Editor.Text = "8"; pageEditor.CommitEdit(); Layout(fixture.View);
+    Require(model.CurrentLibraryPage == 1 && !pageEditor.IsEditing, "Invalid page changed the list or trapped the editor.");
+    pageEditor.BeginEdit(); pageEditor.Editor.Text = "7"; pageEditor.CommitEdit(); Layout(fixture.View);
+    Require(model.CurrentLibraryPage == 7, "Direct page navigation did not reach the requested page.");
     Require(model.LibraryPageCards.Count == 45 && model.LibraryPageCards[^1] == oldest && !model.CanGoForwardPage,
       "The final incomplete page lost its last entry.");
     var survivor = model.LibraryPageCards[6];
