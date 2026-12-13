@@ -21,10 +21,13 @@ internal static class WallpaperStill
   internal static bool Blank(WallpaperCaptureFrame frame) =>
     frame.IsFullyTransparent || frame.IsOpaqueBlack || Blank(frame.BgraPixels);
 
-  private static bool Blank(ReadOnlySpan<byte> data)
+  // MF RGB32 uses the fourth byte for padding. WIC BGRA uses it as alpha.
+  internal static bool BlankRgb32(ReadOnlySpan<byte> row) => Blank(row, ignoreAlpha: true);
+
+  private static bool Blank(ReadOnlySpan<byte> data, bool ignoreAlpha = false)
   {
     for (int i = 0; i < data.Length; i += 4)
-      if (data[i + 3] > 0 && (data[i] > 8 || data[i + 1] > 8 || data[i + 2] > 8)) return false;
+      if ((ignoreAlpha || data[i + 3] > 0) && (data[i] > 8 || data[i + 1] > 8 || data[i + 2] > 8)) return false;
     return true;
   }
 

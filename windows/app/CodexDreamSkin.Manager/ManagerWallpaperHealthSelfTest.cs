@@ -17,6 +17,7 @@ internal static class ManagerWallpaperHealthSelfTest
     {
       SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
       Exercise(runtime, root);
+      Task.Run(() => CheckStreamingProbe(root)).GetAwaiter().GetResult();
     }
     finally
     {
@@ -202,6 +203,31 @@ internal static class ManagerWallpaperHealthSelfTest
     Pump(held.StopAutoRenderAsync());
     Require(pending.IsCompleted && !held.IsCacheBusy && !held.Health.Busy, "Shutdown abandoned an active scan.");
     panel.DataContext = null;
+  }
+
+  private static void CheckStreamingProbe(string root)
+  {
+    Require(WallpaperStill.BlankRgb32([8, 8, 8, 255, 0, 0, 0, 43]) &&
+      !WallpaperStill.BlankRgb32([0, 0, 0, 255, 0, 9, 0, 0]), "RGB padding was treated as opacity or the black threshold changed.");
+    const int width = 1280, height = 720;
+    var empty = new byte[width * height * 4];
+    var lit = (byte[])empty.Clone();
+    Array.Fill(lit, (byte)235, lit.Length - width * 16 * 4, width * 16 * 4);
+    foreach (var fade in new[] { false, true })
+    {
+      var file = Path.Combine(root, fade ? "fade.mp4" : "black.mp4");
+      WallpaperVideoEncoder.EncodeFixture(file, width, height, Enumerable.Range(0, 30).Select(i => fade && i >= 6 ? lit : empty).ToArray());
+      var before = GC.GetAllocatedBytesForCurrentThread();
+      var probe = WallpaperVideoEncoder.InspectStillFrame(file, default);
+      var cost = GC.GetAllocatedBytesForCurrentThread() - before;
+      var full = WallpaperVideoEncoder.ReadStillFrame(file, default);
+      Require(probe == (width, height, !fade) && probe.Blank == WallpaperStill.Blank(full) && cost < empty.Length,
+        $"Video probe disagreed with the full frame or allocated an entire frame ({cost} bytes).");
+      using var cancelled = new CancellationTokenSource();
+      cancelled.Cancel();
+      try { WallpaperVideoEncoder.InspectStillFrame(file, cancelled.Token); throw new InvalidOperationException("Cancelled video probe ran."); }
+      catch (OperationCanceledException) when (cancelled.IsCancellationRequested) { }
+    }
   }
 
   private static (string Path, string Hash) Image(string dir, Color color)

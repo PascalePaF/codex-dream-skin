@@ -256,7 +256,7 @@ internal static partial class WallpaperVideoEncoder
   {
     topRgb = bottomRgb = 0;
     decodedSeconds = 0;
-    var frame = DecodeFrame(reader, width, height, stride, seconds, token, out decodedSeconds);
+    var frame = DecodeFrame(reader, width, height, stride, seconds, token, out decodedSeconds).Image!;
     var pixels = frame.BgraPixels;
     var topOffset = ((height / 4) * width + width / 2) * 4;
     var bottomOffset = ((height * 3 / 4) * width + width / 2) * 4;
@@ -267,14 +267,42 @@ internal static partial class WallpaperVideoEncoder
 
   // Read an actual frame at its negotiated source dimensions. Input may use
   // any locally supported video codec, duration or frame rate.
-  internal static WallpaperCaptureFrame ReadStillFrame(string path, CancellationToken token)
+  internal static WallpaperCaptureFrame ReadStillFrame(string path, CancellationToken token) =>
+    ReadStill(path, token, inspectOnly: false).Image!;
+
+  // The library scan only needs the aperture and whether any pixel is visible.
+  // Keep exactly the same decoder, frame choices and fade-in retries as import,
+  // but never retain a full managed copy of a 4K/8K decoder buffer for a probe.
+  internal static (int Width, int Height, bool Blank) InspectStillFrame(string path, CancellationToken token)
+  {
+    DecodedStill frame;
+    try { frame = ReadStill(path, token, inspectOnly: true, lowLatency: true); }
+    catch (COMException) when (!token.IsCancellationRequested)
+    {
+      // Some codecs do not implement the low-latency or stream-selection
+      // request. Retry with the same checks and the normal import reader.
+      frame = ReadStill(path, token, inspectOnly: true);
+    }
+    return (frame.Width, frame.Height, frame.Blank);
+  }
+
+  private readonly record struct DecodedStill(int Width, int Height, bool Blank, WallpaperCaptureFrame? Image);
+
+  private static DecodedStill ReadStill(string path, CancellationToken token, bool inspectOnly, bool lowLatency = false)
   {
     token.ThrowIfCancellationRequested(); SettingsStore.EnsureNoReparsePoints(path);
     using var runtime = new MediaRuntime();
     using var attributes = Attributes();
     Set32(attributes, new Guid("fb394f3d-ccf1-42ee-bbb3-f9b845d5681d"), 1);
+    if (lowLatency) Set32(attributes, LowLatency, 1);
     Check(Native.MFCreateSourceReaderFromURL(path, attributes.Handle, out var pointer), "读取本地视频");
     using var reader = new Com(pointer);
+    if (lowLatency)
+    {
+      // The scan consumes video only. Do not buffer unused audio samples.
+      Check(Call<SelectStream>(reader, 4)(reader.Handle, 0xfffffffe, 0), "暂停非视频轨道");
+      Check(Call<SelectStream>(reader, 4)(reader.Handle, VideoStream, 1), "选择视频轨道");
+    }
     Check(Call<GetNativeType>(reader, 5)(reader.Handle, VideoStream, 0, out var nativePointer), "读取视频原始尺寸");
     using var native = new Com(nativePointer);
     var dimensions = Get64(native, FrameSize);
@@ -290,8 +318,8 @@ internal static partial class WallpaperVideoEncoder
         Math.Abs((long)stride) < width * 4L || Math.Abs((long)stride) * height > WallpaperWindowCapture.MaximumPixels * 4)
       throw new InvalidDataException("视频静帧像素布局超出支持范围。");
     var visible = VisibleOriginalArea(actual, width, height, new Size(width, height));
-    var first = DecodeFrame(reader, width, height, stride, 0, token, out _, visible);
-    if (!WallpaperStill.Blank(first)) return first;
+    var first = DecodeFrame(reader, width, height, stride, 0, token, out _, visible, inspectOnly: inspectOnly);
+    if (!first.Blank) return first;
 
     // A fade-in is common. Reuse this reader and the declared visible area.
     // Bound extra work even for a long original with infrequent keyframes.
@@ -312,8 +340,8 @@ internal static partial class WallpaperVideoEncoder
       if (retry.Elapsed >= TimeSpan.FromSeconds(5)) break;
       try
       {
-        var next = DecodeFrame(reader, width, height, stride, time, token, out _, visible, retry);
-        if (!WallpaperStill.Blank(next)) return next;
+        var next = DecodeFrame(reader, width, height, stride, time, token, out _, visible, retry, inspectOnly);
+        if (!next.Blank) return next;
       }
       catch (Exception error) when (error is InvalidDataException or COMException) { /* A short or non-seekable clip. */ }
     }
@@ -338,8 +366,8 @@ internal static partial class WallpaperVideoEncoder
       ? new Rectangle(Point.Empty, preferred) : new Rectangle(0, 0, width, height);
   }
 
-  private static WallpaperCaptureFrame DecodeFrame(Com reader, int width, int height, int stride, double seconds,
-    CancellationToken token, out double decodedSeconds, Rectangle? originalArea = null, Stopwatch? retry = null)
+  private static DecodedStill DecodeFrame(Com reader, int width, int height, int stride, double seconds,
+    CancellationToken token, out double decodedSeconds, Rectangle? originalArea = null, Stopwatch? retry = null, bool inspectOnly = false)
   {
     decodedSeconds = 0;
     var picture = originalArea ?? new Rectangle(0, 0, width, height);
@@ -380,19 +408,23 @@ internal static partial class WallpaperVideoEncoder
         var expected = checked((int)Math.Abs((long)stride) * height);
         if (data == IntPtr.Zero || length < expected || length > maximum || length > WallpaperWindowCapture.MaximumPixels * 4)
           throw new InvalidDataException("场景视频解码像素长度无效。");
-        var pixels = new byte[checked(picture.Width * picture.Height * 4)];
         var rowBytes = checked(picture.Width * 4);
+        var pixels = new byte[inspectOnly ? rowBytes : checked(rowBytes * picture.Height)];
         for (var row = 0; row < picture.Height; row++)
         {
           token.ThrowIfCancellationRequested();
           var y = picture.Y + row;
           var sourceRow = stride > 0 ? y : height - y - 1;
-          Marshal.Copy(IntPtr.Add(data, checked(sourceRow * Math.Abs(stride) + picture.X * 4)), pixels, row * rowBytes, rowBytes);
+          Marshal.Copy(IntPtr.Add(data, checked(sourceRow * Math.Abs(stride) + picture.X * 4)), pixels,
+            inspectOnly ? 0 : row * rowBytes, rowBytes);
+          if (inspectOnly && !WallpaperStill.BlankRgb32(pixels)) return new(picture.Width, picture.Height, false, null);
         }
+        if (inspectOnly) return new(picture.Width, picture.Height, true, null);
         // RGB32's fourth byte is unused rather than an alpha contract.
         // Normalize it so differences prove RGB motion, not padding noise.
         for (var offset = 3; offset < pixels.Length; offset += 4) pixels[offset] = 255;
-        return new WallpaperCaptureFrame(picture.Width, picture.Height, pixels);
+        var frame = new WallpaperCaptureFrame(picture.Width, picture.Height, pixels);
+        return new(frame.Width, frame.Height, WallpaperStill.Blank(frame), frame);
       }
       finally { Check(Call<Simple>(buffer, 4)(buffer.Handle), "释放场景解码像素"); }
     }
