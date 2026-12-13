@@ -22,7 +22,7 @@ internal sealed partial class ManagerViewModel : IWallpaperImportQueue
     if (_disposed || _stoppingGeneration) throw new InvalidOperationException("管理器正在退出，无法添加导入任务。");
     if (_importQueue is null)
     {
-      _importQueue = new ManagerImportQueue(Path.Combine(_service.NativeDataRoot, "import-queue-state.json"), ProcessQueuedImportAsync);
+      _importQueue = new ManagerImportQueue(PrepareQueuedImportAsync, Path.Combine(_service.NativeDataRoot, "import-queue-state.json"));
       _importQueue.StatusChanged += OnImportQueueChanged;
     }
     await _importQueue.InitializeAsync();
@@ -75,31 +75,51 @@ internal sealed partial class ManagerViewModel : IWallpaperImportQueue
       try { return await submission.Completion.WaitAsync(cancellationToken); }
       catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
       {
-        await queue.CancelAsync(request => keys.Contains(ManagerImportQueue.KeyFor(request.Item)));
+        await queue.CancelAsync(request => request.TargetGroupId == groupId && keys.Contains(ManagerImportQueue.KeyFor(request.Item)));
         return await submission.Completion;
       }
     }
     finally { queue.StatusChanged -= Report; }
   }
 
-  private async Task ProcessQueuedImportAsync(WallpaperImportRequest request, IProgress<string> progress, CancellationToken queueToken)
+  private async Task<ManagerImportQueue.Commit> PrepareQueuedImportAsync(WallpaperEngineItem source, IProgress<string> progress, CancellationToken queueToken)
   {
     using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(queueToken, _lifetime.Token);
     var token = cancellation.Token;
     if (IsCacheBusy) progress.Report("等待缓存整理完成");
     await WaitForCacheMaintenanceAsync(token).ConfigureAwait(false);
-    var item = await _service.PrepareWallpaperEngineImportAsync(request.Item, token, progress, AutoGenerateVideoSeconds).ConfigureAwait(false);
+    var item = await _service.PrepareWallpaperEngineImportAsync(source, token, progress, AutoGenerateVideoSeconds).ConfigureAwait(false);
     token.ThrowIfCancellationRequested();
+    return (request, updates, cancel) => CommitQueuedImportAsync(request, item, updates, cancel);
+  }
+
+  private async Task<string> CommitQueuedImportAsync(WallpaperImportRequest request, WallpaperItem item,
+    IProgress<string> progress, CancellationToken queueToken)
+  {
+    using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(queueToken, _lifetime.Token);
+    var token = cancellation.Token;
+    var destination = "壁纸库";
     await CommitImportOnUiAsync(() =>
     {
       if (_disposed || _stoppingGeneration) throw new OperationCanceledException(token);
       if (_recyclingProjects.Contains(request.Item.ProjectDirectory)) throw new OperationCanceledException("这个工坊项目正在移入回收站。", token);
       SaveSettings(settings =>
       {
-        if (settings.AutoGroupWallpaperEngine) WallpaperLibraryState.AddToGroup(settings, FindEngineGroup(settings).Id, item);
+        if (request.TargetGroupId is { } requested && requested != WallpaperLibraryState.FavoritesGroupId &&
+            !settings.LibraryGroups.Any(candidate => candidate.Id == requested))
+          throw new InvalidOperationException("原目标分组已删除，请在其他分组重新导入。");
+        if (settings.AutoGroupWallpaperEngine)
+        {
+          var automatic = FindEngineGroup(settings);
+          WallpaperLibraryState.AddToGroup(settings, automatic.Id, item);
+          destination = automatic.Name;
+        }
         else WallpaperLibraryState.RestoreToLibrary(settings, item);
-        if (request.TargetGroupId is { } groupId && (groupId == WallpaperLibraryState.FavoritesGroupId || settings.LibraryGroups.Any(candidate => candidate.Id == groupId)))
+        if (request.TargetGroupId is { } groupId)
+        {
           WallpaperLibraryState.AddToGroup(settings, groupId, item);
+          destination = WallpaperLibraryState.DisplayName(settings, groupId);
+        }
       });
       // Add a newly created import group without replacing the selected group
       // object or notifying a page switch. Existing cards are reconciled by
@@ -108,7 +128,8 @@ internal sealed partial class ManagerViewModel : IWallpaperImportQueue
       _ = ReloadLibraryAsync();
       AttachPreviouslyCompletedDownload(request.Item);
     }, token).ConfigureAwait(false);
-    progress.Report("已保存到壁纸库");
+    progress.Report($"已保存到「{destination}」");
+    return destination;
   }
 
   // Cancellation wins until the callback begins. Once its synchronous library
@@ -137,6 +158,22 @@ internal sealed partial class ManagerViewModel : IWallpaperImportQueue
   public async Task CancelWallpaperImportsAsync()
   {
     if (_importQueue is not null) await _importQueue.CancelAsync();
+  }
+  public string DescribeImportTarget(string? groupId) =>
+    groupId is null ? "壁纸库" : Groups.FirstOrDefault(group => group.Id == groupId)?.Name ?? "原分组已删除";
+
+  public async Task RetryFailedImportsAsync()
+  {
+    var queue = await GetImportQueueAsync();
+    if (!CanEnqueueImports) throw new InvalidOperationException("正在准备更新或退出，暂时无法重试。");
+    await queue.RetryFailedAsync();
+  }
+
+  public async Task ClearFailedImportsAsync()
+  {
+    var queue = await GetImportQueueAsync();
+    if (!CanEnqueueImports) throw new InvalidOperationException("正在准备更新或退出，暂时无法清空失败记录。");
+    await queue.ClearFailedAsync();
   }
   public async Task CancelQueuedImportAsync(WallpaperItem item)
   {

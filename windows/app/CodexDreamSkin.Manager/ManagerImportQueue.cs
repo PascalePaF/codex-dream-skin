@@ -14,11 +14,17 @@ internal sealed class ManagerImportQueue : IAsyncDisposable
   private static readonly JsonSerializerOptions JsonOptions = new()
   { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, MaxDepth = 12 };
   private readonly string _path, _directory;
-  private readonly Func<WallpaperImportRequest, IProgress<string>, CancellationToken, Task> _process;
+  // Preparing media can be expensive. One preparation yields a short-lived
+  // commit operation, invoked separately for every requested destination.
+  internal delegate Task<string> Commit(WallpaperImportRequest request, IProgress<string> progress, CancellationToken token);
+  private readonly Func<WallpaperEngineItem, IProgress<string>, CancellationToken, Task<Commit>> _prepare;
   private readonly SemaphoreSlim _gate = new(1, 1), _wake = new(0, 1);
   private readonly CancellationTokenSource _lifetime = new();
   private readonly object _startGate = new();
   private readonly List<Job> _jobs = new();
+  private readonly HashSet<string> _targets = new(StringComparer.Ordinal);
+  private IReadOnlyList<string> _completedTargets = Array.Empty<string>();
+  private IReadOnlyList<WallpaperImportFailure>? _failures;
   private Task? _initialization, _worker, _stop;
   private FileStream? _lease;
   private string? _baselineHash;
@@ -33,10 +39,17 @@ internal sealed class ManagerImportQueue : IAsyncDisposable
   internal event EventHandler<WallpaperImportQueueSnapshot>? StatusChanged;
 
   internal ManagerImportQueue(string path, Func<WallpaperImportRequest, IProgress<string>, CancellationToken, Task> process)
+    : this((_, _, _) => Task.FromResult<Commit>(async (request, progress, token) =>
+    {
+      await process(request, progress, token).ConfigureAwait(false);
+      return request.TargetGroupId ?? "壁纸库";
+    }), path) { }
+
+  internal ManagerImportQueue(Func<WallpaperEngineItem, IProgress<string>, CancellationToken, Task<Commit>> prepare, string path)
   {
     _path = Path.GetFullPath(path);
     _directory = Path.GetDirectoryName(_path) ?? throw new ArgumentException("导入队列目录无效。", nameof(path));
-    _process = process;
+    _prepare = prepare;
   }
 
   internal Task InitializeAsync()
@@ -77,49 +90,86 @@ internal sealed class ManagerImportQueue : IAsyncDisposable
     token.ThrowIfCancellationRequested();
     var requests = items.Take(MaximumJobs + 1).Select(item => new WallpaperImportRequest(ValidateItem(item), ValidateGroup(targetGroupId))).ToArray();
     if (requests.Length > MaximumJobs) throw new InvalidDataException($"一次最多添加 {MaximumJobs} 个导入任务。");
+    return await SubmitAsync(requests, token).ConfigureAwait(false);
+  }
+
+  internal Task<WallpaperImportSubmission> RetryFailedAsync() => SubmitAsync(null, CancellationToken.None);
+
+  private void EnsureAccepting()
+  {
+    if (_stopping || _stopped || _disposed) throw new InvalidOperationException("导入队列正在停止，暂时无法添加任务。");
+  }
+
+  internal async Task ClearFailedAsync()
+  {
+    await InitializeAsync().ConfigureAwait(false);
+    await _gate.WaitAsync().ConfigureAwait(false);
+    try
+    {
+      EnsureAccepting();
+      if (!_jobs.Any(job => job.Error is not null)) return;
+      await PersistAsync(includeFailures: false).ConfigureAwait(false);
+      _jobs.RemoveAll(job => job.Error is not null);
+      _failures = null; Publish();
+    }
+    finally { _gate.Release(); }
+  }
+
+  private async Task<WallpaperImportSubmission> SubmitAsync(WallpaperImportRequest[]? requests, CancellationToken token)
+  {
     await InitializeAsync().WaitAsync(token).ConfigureAwait(false);
     await _gate.WaitAsync(token).ConfigureAwait(false);
-    var pending = new List<Job>(); var changes = new List<(Job Job, bool Added, string? OldError, WallpaperImportRequest OldRequest)>();
+    var pending = new List<Task<WallpaperImportResult>>();
+    var changes = new List<(Job Job, bool Added, string? OldError, WallpaperImportRequest OldRequest)>();
     var duplicate = 0;
     try
     {
-      if (_stopping || _stopped || _disposed) throw new InvalidOperationException("导入队列正在停止，暂时无法添加任务。");
-      var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+      EnsureAccepting();
+      // Capture retry candidates under the same lock as the mutation. A change
+      // in the selected library group never redirects a previous request.
+      requests ??= _jobs.Where(job => job.Error is not null).Select(job => job.Request).ToArray();
+      var seen = new HashSet<Destination>();
+      var existingJobs = _jobs.Where(job => !job.CancelRequested).ToDictionary(job => job.Destination);
+      var wasIdle = !Snapshot.IsBusy;
       foreach (var request in requests)
       {
-        var key = KeyFor(request.Item);
+        var key = Destination.For(request);
         if (!seen.Add(key)) { duplicate++; continue; }
-        var existing = _jobs.FirstOrDefault(job => !job.CancelRequested && job.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
+        existingJobs.TryGetValue(key, out var existing);
         if (existing is not null && existing.Error is null)
-        { duplicate++; pending.Add(existing); continue; }
+        { duplicate++; pending.Add(existing.Completion.Task); continue; }
         if (existing is not null)
         {
           changes.Add((existing, false, existing.Error, existing.Request));
-          existing.Error = null; existing.Request = request; existing.NewCompletion(); pending.Add(existing);
+          existing.Error = null; existing.Request = request; existing.NewCompletion(); pending.Add(existing.Completion.Task);
         }
         else
         {
           if (_jobs.Count >= MaximumJobs) throw new InvalidDataException("未完成的导入任务太多，请先处理或取消现有任务。");
-          var job = new Job(request); _jobs.Add(job); changes.Add((job, true, null, request)); pending.Add(job);
+          var job = new Job(request); _jobs.Add(job); changes.Add((job, true, null, request)); pending.Add(job.Completion.Task);
         }
       }
       token.ThrowIfCancellationRequested();
-      Publish();
-      await PersistAsync().ConfigureAwait(false);
-      Publish();
+      if (changes.Count > 0)
+      {
+        _failures = null; Publish();
+        await PersistAsync().ConfigureAwait(false);
+        if (wasIdle) { _targets.Clear(); _completedTargets = Array.Empty<string>(); }
+        Publish();
+      }
     }
     catch
     {
       foreach (var change in changes)
       {
         if (change.Added) _jobs.Remove(change.Job);
-        else { change.Job.Error = change.OldError; change.Job.Request = change.OldRequest; change.Job.Finish(new(0, new[] { new WallpaperImportFailure(change.Job.Request.Item.Name, change.OldError!) }, false)); }
+        else { change.Job.Request = change.OldRequest; change.Job.Error = change.OldError; change.Job.Finish(change.Job.Failed()); }
       }
-      Publish(); throw;
+      _failures = null; Publish(); throw;
     }
     finally { _gate.Release(); }
     Wake();
-    return new(new(changes.Count, duplicate), AggregateAsync(pending.Distinct().Select(job => job.Completion.Task).ToArray()));
+    return new(new(changes.Count, duplicate), AggregateAsync(pending.ToArray()));
   }
 
   internal async Task CancelAsync(Func<WallpaperImportRequest, bool>? predicate = null)
@@ -129,7 +179,7 @@ internal sealed class ManagerImportQueue : IAsyncDisposable
     await _gate.WaitAsync().ConfigureAwait(false);
     try
     {
-      var remove = _jobs.Where(job => predicate?.Invoke(job.Request) ?? true).ToArray();
+      var remove = _jobs.Where(job => predicate?.Invoke(job.Request) ?? job.Error is null).ToArray();
       if (remove.Length == 0) return;
       foreach (var job in remove)
       {
@@ -141,7 +191,7 @@ internal sealed class ManagerImportQueue : IAsyncDisposable
         }
         else { _jobs.Remove(job); job.Finish(new(0, Array.Empty<WallpaperImportFailure>(), true)); _cancelled++; }
       }
-      await PersistAsync().ConfigureAwait(false); Publish();
+      _failures = null; await PersistAsync().ConfigureAwait(false); Publish();
     }
     finally { _gate.Release(); }
     if (cleanup is not null) await cleanup.ConfigureAwait(false);
@@ -170,6 +220,8 @@ internal sealed class ManagerImportQueue : IAsyncDisposable
 
   private async Task RunAsync()
   {
+    string? preparedFor = null;
+    Commit? commit = null;
     try
     {
       while (!_lifetime.IsCancellationRequested)
@@ -179,7 +231,15 @@ internal sealed class ManagerImportQueue : IAsyncDisposable
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
-          job = _jobs.FirstOrDefault(candidate => candidate.Error is null && !candidate.CancelRequested);
+          // Drain every target for this source before dropping its media. This
+          // includes requests added while rendering or saving the first group.
+          static bool Pending(Job candidate) => candidate.Error is null && !candidate.CancelRequested;
+          job = preparedFor is null ? null : _jobs.FirstOrDefault(candidate => Pending(candidate) && candidate.Destination.Source == preparedFor);
+          if (job is null)
+          {
+            preparedFor = null; commit = null;
+            job = _jobs.FirstOrDefault(Pending);
+          }
           if (job is not null && !_stopping)
           {
             _active = job; _stage = "正在准备";
@@ -190,50 +250,70 @@ internal sealed class ManagerImportQueue : IAsyncDisposable
         }
         finally { _gate.Release(); }
         if (job is null) { await _wake.WaitAsync(_lifetime.Token).ConfigureAwait(false); continue; }
-        Exception? failure = null; var cancelled = false;
+        string? failure = null, target = null; var cancelled = false;
+        var preparing = true;
         try
         {
-          var updates = new InlineProgress<string>(stage => UpdateStage(job, stage));
+          var updates = new InlineProgress<string>(stage => UpdateStage(cancellation!, stage));
           await Task.Run(() =>
           {
             cancellation!.Token.ThrowIfCancellationRequested();
             SettingsStore.EnsureNoReparsePoints(job.Request.Item.MediaPath);
             if (!File.Exists(job.Request.Item.MediaPath)) throw new FileNotFoundException("工坊源文件暂时不可用。", job.Request.Item.MediaPath);
           }, cancellation!.Token).ConfigureAwait(false);
-          await _process(job.Request, updates, cancellation!.Token).ConfigureAwait(false);
+          if (commit is null)
+          {
+            commit = await _prepare(job.Request.Item, updates, cancellation!.Token).ConfigureAwait(false);
+            preparedFor = job.Destination.Source;
+          }
+          cancellation!.Token.ThrowIfCancellationRequested();
+          preparing = false;
+          target = await commit(job.Request, updates, cancellation.Token).ConfigureAwait(false);
           // The processor's final operation is the atomic UI library commit.
           // Cancellation after it returns must not relabel that saved result.
         }
         catch (OperationCanceledException) when (cancellation!.IsCancellationRequested) { cancelled = true; }
         catch (Exception) when (cancellation!.IsCancellationRequested) { cancelled = true; }
-        catch (Exception error) { failure = error; }
+        catch (Exception error) { failure = Short(error.Message, 2000); }
+        WallpaperImportResult? result = null;
+        Job[]? failures = null;
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
-          var remains = _jobs.Contains(job);
           if (!cancelled && failure is null)
           {
             _jobs.Remove(job); _completed++;
-            job.Finish(new(1, Array.Empty<WallpaperImportFailure>(), false));
+            if (_targets.Add(target!)) _completedTargets = _targets.ToArray();
+            result = new(1, Array.Empty<WallpaperImportFailure>(), false);
             await PersistAsync().ConfigureAwait(false);
           }
-          else if (failure is not null && remains)
+          else if (failure is not null && !job.CancelRequested)
           {
-            job.Error = Short(failure.Message, 2000);
-            await PersistAsync().ConfigureAwait(false);
-            job.Finish(new(0, new[] { new WallpaperImportFailure(job.Request.Item.Name, job.Error) }, false));
+            // A missing source or failed render affects all current targets.
+            // A library commit failure only affects that particular group.
+            // Do not retain a preparation error for a later explicit retry.
+            failures = preparing ? _jobs.Where(candidate => candidate.Error is null && !candidate.CancelRequested &&
+              candidate.Destination.Source == job.Destination.Source).ToArray() : new[] { job };
+            foreach (var failed in failures) failed.Error = failure;
+            _failures = null;
+            await PersistAsync(newFailures: failures).ConfigureAwait(false);
           }
-          else if (cancelled && (!_stopping || job.CancelRequested) && remains)
+          else if (!_stopping || job.CancelRequested)
           {
             _jobs.Remove(job); _cancelled++;
-            job.Finish(new(0, Array.Empty<WallpaperImportFailure>(), true));
+            result = new(0, Array.Empty<WallpaperImportFailure>(), true);
             await PersistAsync().ConfigureAwait(false);
           }
         }
         finally
         {
           _active = null; _stage = ""; _activeCancellation = null; cancellation!.Dispose();
-          _activeFinished?.TrySetResult(); _activeFinished = null; Publish(); _gate.Release();
+          Publish();
+          // Never strand the waiter of an already committed, detached job
+          // when the subsequent queue write fails.
+          if (result is not null) job.Finish(result);
+          if (failures is not null) foreach (var failed in failures) failed.Finish(failed.Failed());
+          _activeFinished?.TrySetResult(); _activeFinished = null; _gate.Release();
         }
       }
     }
@@ -244,25 +324,25 @@ internal sealed class ManagerImportQueue : IAsyncDisposable
       try
       {
         _fatalError = error.Message; _stopped = true;
-        foreach (var job in _jobs) job.Finish(new(0, new[] { new WallpaperImportFailure(job.Request.Item.Name, _fatalError) }, false));
+        foreach (var job in _jobs) job.Finish(new(0, new[] { new WallpaperImportFailure(job.Request.Item.Name, _fatalError, job.Request.TargetGroupId) }, false));
         Publish();
       }
       finally { _gate.Release(); }
     }
   }
 
-  private void UpdateStage(Job job, string stage)
+  private void UpdateStage(CancellationTokenSource attempt, string stage)
   {
-    _ = UpdateStageAsync(job, stage);
+    _ = UpdateStageAsync(attempt, stage);
   }
-  private async Task UpdateStageAsync(Job job, string stage)
+  private async Task UpdateStageAsync(CancellationTokenSource attempt, string stage)
   {
     try
     {
       await _gate.WaitAsync(_lifetime.Token).ConfigureAwait(false);
       try
       {
-        if (!ReferenceEquals(_active, job) || _stopping) return;
+        if (!ReferenceEquals(_activeCancellation, attempt) || _stopping) return;
         _stage = Short(stage, 512); Publish();
       }
       finally { _gate.Release(); }
@@ -272,12 +352,13 @@ internal sealed class ManagerImportQueue : IAsyncDisposable
   }
   private void Publish()
   {
-    var failures = _jobs.Where(job => job.Error is not null).TakeLast(50)
-      .Select(job => new WallpaperImportFailure(job.Request.Item.Name, job.Error!)).ToList();
-    if (_fatalError.Length > 0) failures.Add(new("导入队列", _fatalError));
+    // UI progress can fire many times per second. A stable array also lets
+    // the picker keep its current page and scroll position while rendering.
+    _failures ??= _jobs.Where(job => job.Error is not null).Select(job => job.Failure!).ToArray();
     Notify(new(_jobs.Count(job => job.Error is null && !job.CancelRequested && !ReferenceEquals(job, _active)), _completed,
-      _jobs.Count(job => job.Error is not null), _cancelled, _active is not null, _stopping, _stopped,
-      _active?.Request.Item.Name ?? "", _fatalError.Length > 0 ? _fatalError : _stage, failures.ToArray()));
+      _failures.Count, _cancelled, _active is not null, _stopping, _stopped,
+      _active?.Request.Item.Name ?? "", _fatalError.Length > 0 ? _fatalError : _stage, _failures)
+      { CompletedTargets = _completedTargets });
   }
   private void Notify(WallpaperImportQueueSnapshot snapshot)
   {
@@ -298,27 +379,53 @@ internal sealed class ManagerImportQueue : IAsyncDisposable
     if (bytes is null) return new();
     using (var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 12 })) CheckDuplicateKeys(document.RootElement);
     var stored = JsonSerializer.Deserialize<StoredState>(bytes, JsonOptions) ?? throw new InvalidDataException("导入队列记录无效。");
-    if (stored.Version != 1 || stored.Jobs is null || stored.Jobs.Count > MaximumJobs) throw new InvalidDataException("导入队列记录版本或大小无效。");
-    var jobs = new List<Job>(); var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    if (stored.Version is not (1 or 2) || stored.Jobs is null || stored.Jobs.Count > MaximumJobs) throw new InvalidDataException("导入队列记录版本或大小无效。");
+    var jobs = new List<Job>(); var keys = new HashSet<Destination>();
     foreach (var entry in stored.Jobs)
     {
-      if (entry.Request is null || entry.Error?.Length > 2000) throw new InvalidDataException("导入队列项目无效。");
+      if (entry?.Request is null || entry.Error?.Length > 2000) throw new InvalidDataException("导入队列项目无效。");
       var request = new WallpaperImportRequest(ValidateItem(entry.Request.Item), ValidateGroup(entry.Request.TargetGroupId));
       var job = new Job(request) { Error = entry.Error };
-      if (!keys.Add(job.Key)) throw new InvalidDataException("导入队列包含重复来源。");
+      if (!keys.Add(stored.Version == 1 ? job.Destination with { GroupId = null } : job.Destination))
+        throw new InvalidDataException("导入队列包含重复任务。");
       jobs.Add(job);
     }
     return jobs;
   }
-  private async Task PersistAsync()
+  private async Task PersistAsync(bool includeFailures = true, Job[]? newFailures = null)
   {
-    var state = new StoredState(1, _jobs.Where(job => !job.CancelRequested).Select(job => new StoredJob(job.Request, job.Error)).ToList());
-    await Task.Run(() => WriteState(state)).ConfigureAwait(false);
+    // The caller holds the queue gate throughout. Bound the write by serializing
+    // one entry at a time, including escaping and the extra bytes for errors.
+    await Task.Run(() =>
+    {
+      var bytes = Encode(includeFailures);
+      if (bytes is null && newFailures is not null)
+      {
+        // Empty string still denotes a failed target and takes less space
+        // than the original null. Never lose a retry because a trace was long.
+        foreach (var failed in newFailures) failed.Error = "";
+        bytes = Encode(includeFailures);
+      }
+      WriteState(bytes ?? throw new InvalidDataException("导入队列记录过大，无法安全保存。"));
+    }).ConfigureAwait(false);
   }
-  private void WriteState(StoredState state)
+  private byte[]? Encode(bool includeFailures)
   {
-    var bytes = JsonSerializer.SerializeToUtf8Bytes(state, JsonOptions);
-    if (bytes.Length > MaximumManifestBytes) throw new InvalidDataException("导入队列记录过大，无法安全保存。");
+    using var output = new MemoryStream();
+    using var writer = new Utf8JsonWriter(output);
+    writer.WriteStartObject(); writer.WriteNumber(nameof(StoredState.Version), 2);
+    writer.WriteStartArray(nameof(StoredState.Jobs));
+    foreach (var job in _jobs)
+    {
+      if (job.CancelRequested || !includeFailures && job.Error is not null) continue;
+      writer.WriteRawValue(job.Encoded, skipInputValidation: true);
+      if (writer.BytesCommitted + writer.BytesPending + 2 > MaximumManifestBytes) return null;
+    }
+    writer.WriteEndArray(); writer.WriteEndObject(); writer.Flush();
+    return output.ToArray();
+  }
+  private void WriteState(byte[] bytes)
+  {
     var current = ReadCurrent();
     if ((current is not null) != _baselineExists || current is not null && Hash(current) != _baselineHash)
       throw new IOException("导入队列记录已被其他程序修改，请重新启动后继续。");
@@ -368,7 +475,7 @@ internal sealed class ManagerImportQueue : IAsyncDisposable
       throw new InvalidDataException("导入来源不是支持的场景包或视频文件。");
     return item with { WorkshopRoot = root, ProjectDirectory = project, MediaPath = media };
   }
-  private static string? ValidateGroup(string? value) => value is null || value.Length is > 0 and <= 128 && !value.Any(char.IsControl)
+  private static string? ValidateGroup(string? value) => value is null || !string.IsNullOrWhiteSpace(value) && value.Length <= 128 && !value.Any(char.IsControl)
     ? value : throw new InvalidDataException("导入分组无效。");
   private static string Short(string? value, int maximum) => (value ?? "").Length <= maximum ? value ?? "" : value![..maximum];
   private static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
@@ -395,11 +502,30 @@ internal sealed class ManagerImportQueue : IAsyncDisposable
   }
   private sealed record StoredState(int Version, List<StoredJob> Jobs);
   private sealed record StoredJob(WallpaperImportRequest Request, string? Error);
+  private readonly record struct Destination(string Source, string? GroupId)
+  {
+    public static Destination For(WallpaperImportRequest request) =>
+      new(KeyFor(request.Item).ToUpperInvariant(), request.TargetGroupId);
+  }
   private sealed class Job(WallpaperImportRequest request)
   {
-    public string Key { get; } = KeyFor(request.Item);
+    public Destination Destination { get; } = Destination.For(request);
     public WallpaperImportRequest Request { get; set; } = request;
-    public string? Error { get; set; }
+    private byte[]? _encoded;
+    public byte[] Encoded => _encoded ??= JsonSerializer.SerializeToUtf8Bytes(new StoredJob(Request, Error), JsonOptions);
+    public WallpaperImportFailure? Failure { get; private set; }
+    private string? _error;
+    public string? Error
+    {
+      get => _error;
+      set
+      {
+        _error = value; _encoded = null;
+        Failure = value is null ? null : new(Request.Item.Name,
+          value.Length > 0 ? value : "导入失败，请重试。", Request.TargetGroupId);
+      }
+    }
+    public WallpaperImportResult Failed() => new(0, new[] { Failure! }, false);
     public bool CancelRequested { get; set; }
     public TaskCompletionSource<WallpaperImportResult> Completion { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public void NewCompletion() => Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
