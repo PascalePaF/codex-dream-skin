@@ -58,7 +58,7 @@ internal static class ManagerWallpaperLooksSelfTest
       model.DisplayMode = WallpaperDisplayMode.DarkReadingPriority;
       var firstLook = model.DraftPresentation;
       Layout(1440, "codex-looks");
-      Check(window.CompareOriginalButton.IsEnabled && !window.AdvancedPanel.PasteLookButton.IsEnabled &&
+      Check(!window.LocateCurrentButton.IsEnabled && window.CompareOriginalButton.IsEnabled && !window.AdvancedPanel.PasteLookButton.IsEnabled &&
         !model.HasPreviousLook, "Unexpected initial commands.");
       window.SetComparingOriginal(true);
       Check(window.IsComparingOriginal && window.PreviewLook == WallpaperPresentation.Default with
@@ -100,6 +100,12 @@ internal static class ManagerWallpaperLooksSelfTest
       {
         Layout(width, "codex-looks-compact");
         Check(window.CompareOriginalButton.ActualWidth >= 33 && window.ReturnLookButton.ActualWidth >= 85, "Compact command clipped.");
+        var locate = window.LocateCurrentButton;
+        var position = locate.TranslatePoint(new Wpf.Point(), window.SmallPreviewContent);
+        var original = window.CompareOriginalButton.TranslatePoint(new Wpf.Point(), window.SmallPreviewContent);
+        Check(locate.IsEnabled && locate.ActualWidth >= 60 && position.X >= 0 && position.Y == original.Y &&
+          position.X + locate.ActualWidth < original.X && original.X + window.CompareOriginalButton.ActualWidth <= window.SmallPreviewContent.ActualWidth + 1,
+          $"Locate button clipped or misplaced at width {width}.");
       }
       model.SelectedGroup = model.Groups.Single(group => group.Id == second.Id);
       Pump(model.ReloadLibraryAsync()); model.SelectedWallpaper = Card("C"); model.Brightness = 17;
@@ -115,12 +121,25 @@ internal static class ManagerWallpaperLooksSelfTest
       Check(host.Played[^1] == paths[1] && host.Presentation == secondLook, "Did not recover exact media preferences.");
       Pump(model.ApplyAsync()); model.Brightness = 24; Pump(model.ApplyAsync()); Pump(model.ReturnToPreviousLookAsync());
       Check(host.Played[^1] == paths[2] && host.Presentation == draft && model.Brightness == 24, "Same-image history was lost.");
+      VerifyLocate(model, window, host, library, paths[2], Layout);
       var count = host.Played.Count;
       File.SetLastWriteTimeUtc(paths[2], DateTime.UtcNow.AddHours(-1));
       Pump(model.ReturnToPreviousLookAsync());
       Check(host.Played.Count == count && host.Presentation == draft && model.Message.Contains("变化"), "Replaced media was replayed.");
+      model.SearchText = "A.png"; Pump(model.ReloadLibraryAsync());
+      model.SelectedWallpaper = model.Wallpapers.Single();
+      var staleLookup = model.LocateCurrentWallpaperAsync();
+      model.SearchText = "B.png"; Pump(model.ReloadLibraryAsync()); Pump(staleLookup);
+      Check(model.SearchText == "B.png" && model.Wallpapers.Single().Key == paths[1] && model.SelectedWallpaper?.Key == paths[0],
+        "A stale lookup overrode subsequent user navigation.");
+      File.Move(paths[2], paths[2] + ".missing");
+      Pump(model.LocateCurrentWallpaperAsync());
+      Check(model.SearchText == "B.png" && model.Wallpapers.Single().Key == paths[1] && model.SelectedWallpaper?.Key == paths[0] &&
+        model.Message.Contains("来源不可用") && host.Played.Count == count, "Missing media changed the current view or matched a namesake.");
+      host.Remove(); model.RefreshStatus(); Drain();
+      Check(!window.LocateCurrentButton.IsEnabled, "Removed wallpaper can still be located.");
       File.WriteAllText(Path.Combine(Path.GetTempPath(), "codex-wallpaper-looks.log"),
-        "PASS comparison, parameter copy/paste, playback isolation, one undo, narrow layouts, two-way return, previous group, failure and replaced source");
+        "PASS comparison, parameter copy/paste, playback isolation, one undo, narrow layouts, two-way return, previous group, failure and replaced source, locate current across filters and pages");
     }
     finally
     {
@@ -129,6 +148,59 @@ internal static class ManagerWallpaperLooksSelfTest
       foreach (var path in Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories)) SettingsStore.EnsureNoReparsePoints(path);
       Directory.Delete(root, recursive: true);
     }
+  }
+  private static void VerifyLocate(ManagerViewModel model, ManagerWindow window, FixtureHost host,
+    string library, string activePath, Action<int, string> layout)
+  {
+    var count = host.Played.Count;
+    var group = model.SelectedGroup;
+    Click(window.LocateCurrentButton); Drain();
+    Check(model.SelectedGroup == group && model.DraftPresentation == host.Presentation && window.PreviewLook == host.Presentation,
+      "Locating the selected image did not show the applied settings.");
+    model.UndoSettings();
+    Check(model.Brightness == 24, "Locate discarded the unapplied draft.");
+
+    var folder = Directory.CreateDirectory(Path.Combine(library, "duplicates")).FullName;
+    var namesake = Path.Combine(folder, Path.GetFileName(activePath));
+    File.Copy(activePath, namesake);
+    for (var i = 0; i < ManagerViewModel.LibraryPageSize + 40; i++)
+      File.Copy(activePath, Path.Combine(folder, $"A{i:D3}.png"));
+    model.SelectedGroup = model.Groups.Single(g => g.Id == WallpaperLibraryState.AllGroupId);
+    model.SortOrder = LibrarySortOrder.Name;
+    Pump(model.ReloadLibraryAsync());
+    model.SelectedWallpaper = model.Wallpapers[0];
+    var other = model.SelectedWallpaper!.Key;
+    model.Brightness = 13;
+    host.Pause(); model.RefreshStatus();
+    window.SetAdvancedOpen(false);
+    layout(1280, "codex-locate-before");
+    Click(window.LocateCurrentButton);
+    layout(1280, "codex-locate-after");
+    var card = model.SelectedWallpaper!;
+    var list = window.WallpaperItems;
+    Check(model.CurrentLibraryPage == 2 && model.Wallpapers.Count(entry => entry.Name == card.Name) == 2 &&
+      card.Key == activePath && ReferenceEquals(list.SelectedItem, card) && card.IsSelected && window.PreviewLook == host.Presentation,
+      "Locate did not select the actual paused item across pages.");
+    var tile = (Wpf.FrameworkElement)list.ItemContainerGenerator.ContainerFromItem(card);
+    var rect = tile.TransformToAncestor(list).TransformBounds(new Wpf.Rect(tile.RenderSize));
+    Check(rect.Top >= -1 && rect.Bottom <= list.ActualHeight + 1 && rect.Height > 0, "Located card is outside the viewport: " + rect);
+    Click(window.PreviousLibraryPageButton); Drain();
+    Check(model.CurrentLibraryPage == 1 && ReferenceEquals(card, model.SelectedWallpaper), "Moving pages lost the active draft.");
+    Click(window.LocateCurrentButton); Drain();
+    Check(model.CurrentLibraryPage == 2 && ReferenceEquals(list.SelectedItem, card), "Locating an already-selected card failed to restore its page.");
+    model.SelectedGroup = model.Groups.Single(g => g.Name == "雪原");
+    model.SearchText = "A.png"; model.KindFilter = LibraryKindFilter.Image;
+    Pump(model.ReloadLibraryAsync());
+    model.SelectedWallpaper = model.Wallpapers.Single();
+    Check(model.SelectedWallpaper.Key == other && model.Brightness == 13, "Another wallpaper's draft was altered.");
+    model.OriginFilter = LibraryOriginFilter.WallpaperEngine; model.FavoritesOnly = true;
+    Pump(model.ReloadLibraryAsync());
+    Pump(model.LocateCurrentWallpaperAsync());
+    Check(model.SelectedGroup?.Id == WallpaperLibraryState.AllGroupId && model.SearchText == "" &&
+      model.KindFilter == LibraryKindFilter.Image && model.SortOrder == LibrarySortOrder.Name &&
+      !model.FavoritesOnly && model.OriginFilter == LibraryOriginFilter.All && model.SelectedWallpaper?.Key == activePath &&
+      host.IsPaused && host.Played.Count == count, "Locate did not relax only conflicting filters or it changed playback.");
+    host.Resume(); model.RefreshStatus();
   }
   private static void Check(bool ok, string text) { if (!ok) throw new InvalidOperationException(text); }
 }

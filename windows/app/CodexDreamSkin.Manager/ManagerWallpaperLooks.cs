@@ -9,6 +9,9 @@ internal sealed partial class ManagerViewModel
   private AppliedLook? _lastLook, _previousLook;
   private bool _recoveringLook;
   private (bool Copy, bool Paste, bool Return, AppliedLook? Target) _lookButtons;
+  private (bool HasWallpaper, bool Enabled) _locateState;
+  public bool HasCurrentWallpaper => _service.CurrentSelection is not null;
+  public bool CanLocateCurrent => !_disposed && CanEditLibrary && !IsBatchEditing && HasCurrentWallpaper;
   public bool CanCopyLook => SelectedWallpaper is not null && CanEditLibrary && !_disposed;
   public bool CanPasteLook => CanCopyLook && _copiedLook is not null;
   internal bool HasCopiedLook => _copiedLook is not null;
@@ -92,6 +95,10 @@ internal sealed partial class ManagerViewModel
     // Sliders and the refresh timer also enter this method. Only update
     // the affected bindings when their availability or the destination changes.
     var old = _lookButtons;
+    var state = _locateState;
+    _locateState = (HasCurrentWallpaper, CanLocateCurrent);
+    if (state.HasWallpaper != _locateState.HasWallpaper) Changed(nameof(HasCurrentWallpaper));
+    if (state.Enabled != _locateState.Enabled) Changed(nameof(CanLocateCurrent));
     _lookButtons = (CanCopyLook, CanPasteLook, CanReturnToLook, ReturnTarget);
     if (old.Copy != _lookButtons.Copy) Changed(nameof(CanCopyLook));
     if (old.Paste != _lookButtons.Paste) Changed(nameof(CanPasteLook));

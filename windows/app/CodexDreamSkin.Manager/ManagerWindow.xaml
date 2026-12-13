@@ -563,12 +563,30 @@
             BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0">
       <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel x:Name="SmallPreviewContent" Margin="18,16,18,14">
-          <Grid Margin="0,0,0,12"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+          <Grid Margin="0,0,0,12" SizeChanged="OnPreviewHeaderSizeChanged">
+            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+            <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
             <TextBlock Text="预览" Style="{StaticResource PanelHeading}" />
-            <local:CompareWallpaperButton x:Name="CompareOriginalButton" Content="原图" Grid.Column="1"
-                     PressedChanged="ComparePressedChanged" Padding="7,0" Margin="0,0,5,0" IsEnabled="{Binding CanCopyLook}"
-                     Style="{StaticResource PanelCommand}" AutomationProperties.Name="按住对比原图"
-                     ToolTip="按住暂时关闭调色和显示优化，松开恢复。构图与透出不变。" />
+            <StackPanel x:Name="PreviewShortcuts" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,5,0">
+              <Button x:Name="LocateCurrentButton" Content="当前应用" Click="OnLocateCurrent" Padding="7,0" Margin="0,0,5,0"
+                      IsEnabled="{Binding CanLocateCurrent}"
+                      ToolTipService.ShowOnDisabled="True" AutomationProperties.Name="定位当前应用的壁纸">
+                <Button.Style>
+                  <Style TargetType="Button" BasedOn="{StaticResource PanelCommand}">
+                    <Setter Property="ToolTip" Value="预览正在使用的壁纸，并在壁纸库中选中它" />
+                    <Style.Triggers>
+                      <DataTrigger Binding="{Binding HasCurrentWallpaper}" Value="False">
+                        <Setter Property="ToolTip" Value="还没有应用壁纸" />
+                      </DataTrigger>
+                    </Style.Triggers>
+                  </Style>
+                </Button.Style>
+              </Button>
+              <local:CompareWallpaperButton x:Name="CompareOriginalButton" Content="原图"
+                       PressedChanged="ComparePressedChanged" Padding="7,0" IsEnabled="{Binding CanCopyLook}"
+                       Style="{StaticResource PanelCommand}" AutomationProperties.Name="按住对比原图"
+                       ToolTip="按住暂时关闭调色和显示优化，松开恢复。构图与透出不变。" />
+            </StackPanel>
             <Button x:Name="AdvancedToggleButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE9E9;" Grid.Column="2" Content="高级" Style="{StaticResource PanelCommand}" Click="OnToggleAdvanced" />
           </Grid>
           <local:WallpaperAspectFrame><local:ArtworkFrame x:Name="SmallPreviewFrame" Background="{DynamicResource PreviewCanvasBrush}" CornerRadius="11"

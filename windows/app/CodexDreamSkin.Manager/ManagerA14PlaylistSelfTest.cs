@@ -158,6 +158,9 @@ internal static class ManagerA14PlaylistSelfTest
     Require(model.PlaylistRunning && model.PlaylistEntries.Count == 2, "Expected a two-item loop.");
     var next = model.PlaylistEntries.Single(row => row.Key != host.Played[^1]).Key;
     clock.Advance(19); Pump(model.TickPlaylistAsync());
+    Pump(model.LocateCurrentWallpaperAsync());
+    Require(model.PlaylistRunning && model.SelectedWallpaper?.Key == host.Played[^1] && host.Played.Count == count,
+      "Locating a playlist member restarted playback or selected the wrong card.");
     // Playlist ticks every second, whereas UI status is refreshed every four.
     // A native pause must take effect even before the next UI refresh.
     host.AutomaticPauseReason = "窗口不可见";
@@ -175,6 +178,9 @@ internal static class ManagerA14PlaylistSelfTest
     host.WindowPending = false;
     Pump(model.TickPlaylistAsync());
     Require(host.Played.Count == count + 1 && host.Played[^1] == next, "Lost or skipped the deferred item.");
+    Pump(model.LocateCurrentWallpaperAsync());
+    Require(model.PlaylistRunning && model.SelectedWallpaper?.Key == next && host.Played.Count == count + 1,
+      "Locate kept the previous playlist item after a transition.");
     host.Hold();
     clock.Advance(30); var switching = model.TickPlaylistAsync(); Pump(host.Entered);
     Pump(model.TogglePauseAsync()); Pump(switching);

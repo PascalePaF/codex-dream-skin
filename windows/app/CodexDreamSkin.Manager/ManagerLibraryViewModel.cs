@@ -6,14 +6,20 @@ internal enum LibrarySortOrder { Newest, Name, Largest }
 
 internal static class LibraryQuery
 {
+  internal static bool MatchesKind(WallpaperItem item, LibraryKindFilter kind) => kind switch
+  {
+    LibraryKindFilter.All => true, LibraryKindFilter.Image => item.Kind == WallpaperKind.Image,
+    LibraryKindFilter.Video => item.Kind == WallpaperKind.Video, LibraryKindFilter.Scene => item.Kind == WallpaperKind.Scene,
+    _ => false
+  };
+  internal static bool MatchesOrigin(WallpaperItem item, LibraryOriginFilter origin) =>
+    origin == LibraryOriginFilter.All || (origin == LibraryOriginFilter.WallpaperEngine) == (item.Source == WallpaperSource.WallpaperEngine);
+
   internal static IEnumerable<WallpaperItem> Apply(IEnumerable<WallpaperItem> items, LibraryKindFilter kind,
     LibraryOriginFilter origin, LibrarySortOrder sort, bool favoritesOnly, IReadOnlyCollection<string> favorites)
   {
     var favoriteKeys = favorites.ToHashSet(StringComparer.OrdinalIgnoreCase);
-    var result = items.Where(item => (kind == LibraryKindFilter.All || (kind switch
-      { LibraryKindFilter.Image => item.Kind == WallpaperKind.Image, LibraryKindFilter.Video => item.Kind == WallpaperKind.Video,
-        LibraryKindFilter.Scene => item.Kind == WallpaperKind.Scene, _ => false })) &&
-      (origin == LibraryOriginFilter.All || (origin == LibraryOriginFilter.WallpaperEngine) == (item.Source == WallpaperSource.WallpaperEngine)) &&
+    var result = items.Where(item => MatchesKind(item, kind) && MatchesOrigin(item, origin) &&
       (!favoritesOnly || favoriteKeys.Contains(WallpaperLibraryState.KeyFor(item))));
     return sort switch
     {

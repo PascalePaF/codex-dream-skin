@@ -895,7 +895,9 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
         _service.WorkshopContentRoots, _service.NativeDataRoot, token)
       .Concat(WallpaperLibraryState.ResolveLocalReferences(settings, search)).ToArray(), token);
 
-  public async Task<bool> ReloadLibraryAsync(bool reportErrors = true)
+  public Task<bool> ReloadLibraryAsync(bool reportErrors = true) => LoadLibraryScopeAsync(reportErrors, null);
+
+  private async Task<bool> LoadLibraryScopeAsync(bool reportErrors, WallpaperItem? locate)
   {
     if (_disposed) return false;
     _searchDelay?.Cancel();
@@ -903,12 +905,29 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     _libraryLoad = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
     var token = _libraryLoad.Token;
     var revision = _libraryRevision;
+    var draftRevision = _draftRevision;
+    var page = CurrentLibraryPage;
     var query = SearchText;
     var groupId = SelectedGroup?.Id ?? WallpaperLibraryState.AllGroupId;
     var kindFilter = KindFilter; var originFilter = OriginFilter; var sortOrder = SortOrder; var favoritesOnly = FavoritesOnly;
     try
     {
       var settings = CloneSettings();
+      if (locate is not null)
+      {
+        // Relax only constraints that hide this identity. Do not change visible
+        // controls or a batch selection until a new result contains the card.
+        if (groupId != WallpaperLibraryState.AllGroupId &&
+            WallpaperLibraryState.Filter(settings, [locate], groupId).Count == 0)
+          groupId = WallpaperLibraryState.AllGroupId;
+        if (!LibraryQuery.MatchesKind(locate, kindFilter)) kindFilter = LibraryKindFilter.All;
+        if (!LibraryQuery.MatchesOrigin(locate, originFilter)) originFilter = LibraryOriginFilter.All;
+        if (!settings.FavoriteWallpaperKeys.Contains(WallpaperLibraryState.KeyFor(locate), StringComparer.OrdinalIgnoreCase))
+          favoritesOnly = false;
+        var term = query.Trim();
+        if (!locate.Name.Contains(term, StringComparison.CurrentCultureIgnoreCase) &&
+            !locate.Path.Contains(term, StringComparison.CurrentCultureIgnoreCase)) query = "";
+      }
       var scanned = _loadLibrary(settings.LibraryPath, query, token);
       var references = ReadLibraryReferencesAsync(settings, query, token);
       await Task.WhenAll(scanned, references);
@@ -922,6 +941,27 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
         }).ToArray(), token);
       token.ThrowIfCancellationRequested();
       if (_disposed || revision != _libraryRevision) return false;
+      if (locate is not null)
+      {
+        if (!CanLocateCurrent || IsSettingsPage || _draftRevision != draftRevision || page != CurrentLibraryPage ||
+            !SameItem(locate, _service.CurrentSelection)) return false;
+        if (!items.Any(entry => SameItem(entry.Item, locate)))
+        {
+          SetMessage("当前壁纸已移出壁纸库或来源不可用，播放保持不变。");
+          return false;
+        }
+        BeginLibraryScope();
+        Set(ref _searchText, query, nameof(SearchText));
+        Set(ref _kindFilter, kindFilter, nameof(KindFilter));
+        Set(ref _originFilter, originFilter, nameof(OriginFilter));
+        Set(ref _favoritesOnly, favoritesOnly, nameof(FavoritesOnly));
+        if (SelectedGroup?.Id != groupId)
+        {
+          _selectedGroup = Groups.Single(group => group.Id == groupId);
+          PlaylistGroupChanged();
+          Changed(nameof(SelectedGroup));
+        }
+      }
       ReconcileWallpapers(items);
       RefreshPlaylistPanelIfNeeded();
       WarmLibraryThumbnails(token);
