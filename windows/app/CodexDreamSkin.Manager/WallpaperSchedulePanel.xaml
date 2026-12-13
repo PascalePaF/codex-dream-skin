@@ -1,0 +1,144 @@
+<UserControl x:Class="CodexDreamSkin.Manager.WallpaperSchedulePanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Foreground="{DynamicResource TextBrush}">
+  <UserControl.Resources>
+    <Style x:Key="ScheduleSwitch" TargetType="CheckBox">
+      <Setter Property="FocusVisualStyle" Value="{DynamicResource KeyboardFocusRing}" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="CheckBox">
+          <Grid Background="Transparent" Width="48" Height="34">
+            <Border Name="Track" Height="24" Width="44" CornerRadius="12" Background="{DynamicResource MutedBrush}"
+                    Padding="3" BorderBrush="{DynamicResource LineBrush}">
+              <Ellipse Name="Handle" Width="18" Height="18" Fill="{DynamicResource SurfaceBrush}" HorizontalAlignment="Left" />
+            </Border>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter TargetName="Track" Property="Background" Value="{DynamicResource AccentBrush}" />
+              <Setter TargetName="Handle" Property="HorizontalAlignment" Value="Right" />
+            </Trigger>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Track" Property="Opacity" Value="0.8" /></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value></Setter>
+    </Style>
+    <Style x:Key="ScheduleDay" TargetType="CheckBox">
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusVisualStyle" Value="{DynamicResource KeyboardFocusRing}" />
+      <Setter Property="Margin" Value="0,0,4,0" />
+      <Setter Property="IsChecked" Value="True" />
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="CheckBox">
+          <Border Name="Chip" Height="32" CornerRadius="7" BorderThickness="1" Background="{DynamicResource RaisedBrush}"
+                  BorderBrush="{DynamicResource LineBrush}">
+            <TextBlock Name="Day" Text="{TemplateBinding Content}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                       Foreground="{DynamicResource MutedBrush}" />
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter TargetName="Chip" Property="Background" Value="{DynamicResource SelectionBrush}" />
+              <Setter TargetName="Chip" Property="BorderBrush" Value="{DynamicResource ImportLocalBorderBrush}" />
+              <Setter TargetName="Day" Property="Foreground" Value="{DynamicResource BrandTextBrush}" />
+              <Setter TargetName="Day" Property="FontWeight" Value="SemiBold" />
+            </Trigger>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chip" Property="BorderBrush" Value="{DynamicResource AccentBrush}" /></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value></Setter>
+    </Style>
+  </UserControl.Resources>
+  <Border Style="{DynamicResource SettingsSection}" IsEnabled="{Binding CanEditLibrary}">
+    <StackPanel>
+      <DockPanel>
+        <CheckBox x:Name="ScheduleSwitch" DockPanel.Dock="Right" Style="{StaticResource ScheduleSwitch}"
+                  IsChecked="{Binding ScheduleEnabled, Mode=OneWay}" Click="OnEnable" AutomationProperties.Name="启用定时切换" />
+        <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+          <TextBlock Text="定时切换" FontSize="16" FontWeight="SemiBold" />
+          <TextBlock x:Name="NextSwitch" Text="{Binding ScheduleSummary}" Margin="0,4,0,0" TextWrapping="Wrap"
+                     FontSize="12" Foreground="{DynamicResource BrandTextBrush}" />
+        </StackPanel>
+      </DockPanel>
+      <TextBlock Text="按电脑本地时间切换。手动操作优先，暂停、休眠或 Codex 未打开时跳过，不补播。"
+                 Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,10,0,14" TextWrapping="Wrap" />
+      <StackPanel x:Name="ScheduleForm">
+        <StackPanel.Style>
+          <Style TargetType="StackPanel"><Style.Triggers>
+            <DataTrigger Binding="{Binding ScheduleSaving}" Value="True"><Setter Property="IsEnabled" Value="False" /></DataTrigger>
+          </Style.Triggers></Style>
+        </StackPanel.Style>
+        <StackPanel x:Name="SourcePanel">
+          <CheckBox x:Name="UseGroup" Content="按分组轮换" Click="OnSourceChanged" Margin="0,0,0,9" />
+          <StackPanel x:Name="SnapshotSource">
+            <TextBlock Text="{Binding SelectedWallpaper.Name, TargetNullValue=请先在壁纸库选择一张壁纸, FallbackValue=请先在壁纸库选择一张壁纸}"
+                       FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding SelectedWallpaper.Name}" />
+            <TextBlock Text="保存当前预览和参数，不影响原有设置。" Style="{DynamicResource FieldLabel}" TextWrapping="Wrap" Margin="0,4,0,0" />
+          </StackPanel>
+          <StackPanel x:Name="GroupSource" Visibility="Collapsed">
+            <ComboBox x:Name="GroupChoice" ItemsSource="{Binding Groups}" SelectedItem="{Binding SelectedGroup, Mode=OneWay}"
+                      DisplayMemberPath="Name" AutomationProperties.Name="轮换分组" />
+            <TextBlock Text="每次按名称顺序切换一张，使用各自已保存的参数。" Style="{DynamicResource FieldLabel}" TextWrapping="Wrap" Margin="0,4,0,0" />
+          </StackPanel>
+        </StackPanel>
+        <TextBlock Name="EditingTitle" Visibility="Collapsed" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+        <WrapPanel Margin="0,13,0,0">
+          <TextBox x:Name="TimeEditor" Text="08:00" Width="82" Height="34" Padding="6,4" VerticalContentAlignment="Center"
+                   FontSize="16" FontWeight="SemiBold" HorizontalContentAlignment="Center" MaxLength="5" Margin="0,0,8,6"
+                   AutomationProperties.Name="24 小时制时间" ToolTip="输入时分，例如 08:30" />
+          <Button Content="早晨 08:00" Tag="08:00" Click="OnPreset" Padding="8,5" Margin="0,0,5,6" />
+          <Button Content="中午 12:00" Tag="12:00" Click="OnPreset" Padding="8,5" Margin="0,0,5,6" />
+          <Button Content="晚上 19:00" Tag="19:00" Click="OnPreset" Padding="8,5" Margin="0,0,0,6" />
+        </WrapPanel>
+        <WrapPanel Margin="0,2,0,0">
+          <Button Content="每天" Tag="127" Click="OnDays" Padding="8,4" Margin="0,0,5,6" />
+          <Button Content="周一至周五" Tag="31" Click="OnDays" Padding="8,4" Margin="0,0,5,6" />
+          <Button Content="周末" Tag="96" Click="OnDays" Padding="8,4" Margin="0,0,0,6" />
+        </WrapPanel>
+        <UniformGrid x:Name="Days" Rows="1" Columns="7" HorizontalAlignment="Left" MaxWidth="382" Margin="0,0,0,14"
+                     Width="{Binding ActualWidth, ElementName=ScheduleForm}">
+          <CheckBox Style="{StaticResource ScheduleDay}" Content="一" AutomationProperties.Name="周一" />
+          <CheckBox Style="{StaticResource ScheduleDay}" Content="二" AutomationProperties.Name="周二" />
+          <CheckBox Style="{StaticResource ScheduleDay}" Content="三" AutomationProperties.Name="周三" />
+          <CheckBox Style="{StaticResource ScheduleDay}" Content="四" AutomationProperties.Name="周四" />
+          <CheckBox Style="{StaticResource ScheduleDay}" Content="五" AutomationProperties.Name="周五" />
+          <CheckBox Style="{StaticResource ScheduleDay}" Content="六" AutomationProperties.Name="周六" />
+          <CheckBox Style="{StaticResource ScheduleDay}" Content="日" AutomationProperties.Name="周日" />
+        </UniformGrid>
+        <WrapPanel>
+          <Button x:Name="SaveScheduleButton" Content="添加计划" Click="OnSave" Style="{DynamicResource PrimaryButton}" Margin="0,0,8,4" />
+          <Button x:Name="ResetScheduleButton" Content="重置" Click="OnReset" Style="{DynamicResource QuietButton}" Margin="0,0,0,4" />
+        </WrapPanel>
+      </StackPanel>
+      <TextBlock Text="{Binding ScheduleMessage}" TextWrapping="Wrap" Margin="0,5,0,0" FontSize="12">
+        <TextBlock.Style><Style TargetType="TextBlock">
+          <Setter Property="Foreground" Value="{DynamicResource BrandTextBrush}" />
+          <Style.Triggers>
+            <DataTrigger Binding="{Binding ScheduleError}" Value="True"><Setter Property="Foreground" Value="{DynamicResource ErrorBrush}" /></DataTrigger>
+            <DataTrigger Binding="{Binding ScheduleMessage}" Value=""><Setter Property="Visibility" Value="Collapsed" /></DataTrigger>
+          </Style.Triggers>
+        </Style></TextBlock.Style>
+      </TextBlock>
+      <ItemsControl x:Name="ScheduleList" ItemsSource="{Binding ScheduleRows}">
+        <ItemsControl.ItemTemplate><DataTemplate>
+          <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,14,0,0" Padding="0,10,0,0">
+            <StackPanel>
+              <DockPanel>
+                <CheckBox DockPanel.Dock="Right" Style="{StaticResource ScheduleSwitch}" IsChecked="{Binding Enabled, Mode=OneWay}"
+                          Click="OnToggleEntry" AutomationProperties.Name="{Binding Title, StringFormat='启用计划 {0}'}" />
+                <TextBlock Text="{Binding Time}" FontWeight="SemiBold" FontSize="18" Margin="0,0,10,0" />
+                <TextBlock Text="{Binding DayLabel}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+              </DockPanel>
+              <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}" />
+              <WrapPanel Margin="0,5,0,0">
+                <TextBlock Text="{Binding SourceLabel}" Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,0,12,0" />
+                <Button x:Name="EditScheduleButton" Content="编辑时间" Padding="8,4" Margin="0,0,6,0" Click="OnEdit" />
+                <Button Content="删除" Padding="8,4" Style="{DynamicResource QuietButton}" Foreground="{DynamicResource ErrorBrush}" Click="OnDelete" />
+              </WrapPanel>
+            </StackPanel>
+          </Border>
+        </DataTemplate></ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </StackPanel>
+  </Border>
+</UserControl>
