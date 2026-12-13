@@ -17,6 +17,33 @@ internal sealed partial class ManagerViewModel
   public bool CanSelectLibraryItems => !_libraryScopePending;
   internal int LibraryScopeVersion { get; private set; }
 
+  internal async Task<WallpaperCard?> LocateCurrentWallpaperAsync()
+  {
+    if (!CanLocateCurrent || _service.CurrentSelection is not { } active) return null;
+    // Resolve by the original library key, never the title or a generated playback proxy.
+    var key = WallpaperLibraryState.KeyFor(active);
+    WallpaperCard? FindCard() => Wallpapers.FirstOrDefault(card => StringComparer.OrdinalIgnoreCase.Equals(card.Key, key));
+    if (!CanSelectLibraryItems && !await ReloadLibraryAsync()) return null;
+    var card = FindCard();
+    if (card is null)
+    {
+      if (!await LoadLibraryScopeAsync(reportErrors: true, locate: active)) return null;
+      card = FindCard();
+    }
+    if (card is null || !CanLocateCurrent || IsSettingsPage || !SameItem(active, _service.CurrentSelection)) return null;
+
+    MoveLibraryPage(Wallpapers.IndexOf(card) / LibraryPageSize + 1);
+    SelectedWallpaper = card;
+    var applied = _service.GetPresentation();
+    if (applied != _draft)
+    {
+      FinishSettingsEdit();
+      SetDraft(applied, notifyAll: true);
+      SetMessage("已预览当前应用的参数，按 Ctrl+Z 可找回刚才的调整。");
+    }
+    return card;
+  }
+
   private void BeginLibraryScope()
   {
     // Between typing a new query and receiving its results the previous cards

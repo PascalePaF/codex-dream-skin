@@ -12,6 +12,28 @@ public partial class ManagerWindow
   private DispatcherTimer? _copyNoticeTimer;
   private readonly Dictionary<int, double> _pageOffsets = new();
 
+  private void OnPreviewHeaderSizeChanged(object sender, SizeChangedEventArgs args)
+  {
+    if (!args.WidthChanged) return;
+    var wrap = args.NewSize.Width < 264;
+    Controls.Grid.SetRow(PreviewShortcuts, wrap ? 1 : 0);
+    Controls.Grid.SetColumn(PreviewShortcuts, wrap ? 0 : 1);
+    Controls.Grid.SetColumnSpan(PreviewShortcuts, wrap ? 3 : 1);
+    PreviewShortcuts.Margin = wrap ? new Thickness(0, 6, 0, 0) : new Thickness(0, 0, 5, 0);
+  }
+
+  private async void OnLocateCurrent(object sender, RoutedEventArgs args)
+  {
+    if (_disposed || !_viewModel.CanLocateCurrent || !CommitWallpaperEdits()) return;
+    RememberLibraryOffset();
+    var card = await _viewModel.LocateCurrentWallpaperAsync();
+    if (card is null || _disposed) return;
+    // Let the new page and its variable-height rows finish layout before scrolling.
+    await Dispatcher.Yield(DispatcherPriority.Loaded);
+    if (!_disposed && ReferenceEquals(_viewModel.SelectedWallpaper, card) && WallpaperItems.Items.Contains(card))
+      WallpaperItems.ScrollIntoView(card);
+  }
+
   private void ResetLibraryScroll()
   {
     LibraryPageEditor.CancelEdit();
@@ -34,12 +56,17 @@ public partial class ManagerWindow
   private void NavigateLibraryPage(int direction)
   {
     if (direction == 0) return;
-    var scroll = EnumerateVisuals(WallpaperItems).OfType<Controls.ScrollViewer>().FirstOrDefault();
+    var scroll = RememberLibraryOffset();
     var current = _viewModel.CurrentLibraryPage;
-    if (scroll is not null) _pageOffsets[current] = scroll.VerticalOffset;
     _viewModel.MoveLibraryPage(current + direction);
     if (_viewModel.CurrentLibraryPage != current)
       scroll?.ScrollToVerticalOffset(_pageOffsets.GetValueOrDefault(_viewModel.CurrentLibraryPage));
+  }
+  private Controls.ScrollViewer? RememberLibraryOffset()
+  {
+    var scroll = EnumerateVisuals(WallpaperItems).OfType<Controls.ScrollViewer>().FirstOrDefault();
+    if (scroll is not null) _pageOffsets[_viewModel.CurrentLibraryPage] = scroll.VerticalOffset;
+    return scroll;
   }
 
   private void OnCopyWallpaperName(object sender, RoutedEventArgs args)

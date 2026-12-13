@@ -6,7 +6,7 @@
 
 [English](README.en.md) · [下载安装包](https://github.com/PascalePaF/codex-dream-skin/releases) · [版本记录](CUSTOM_CHANGELOG.md) · [问题反馈](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.1.A11**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
+这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.1.A12**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
 
 ## 效果图
 
@@ -89,6 +89,7 @@
 
 ## 功能
 
+- 点击预览栏「原图」左侧的「当前应用」，可查看正在使用的壁纸及其参数。壁纸库会翻到对应页并选中卡片，暂停和轮播进度保持不变。
 - 在「设置 → 缓存管理」检查壁纸库，筛选缺失来源、异常或疑似空黑的壁纸，可导出成品和匿名简报。
 - 按住「原图」对比调色前后。高级面板和右键菜单可复制画面参数，粘贴后可一步撤销。可在本次运行中回到上次应用的壁纸及参数。
 
