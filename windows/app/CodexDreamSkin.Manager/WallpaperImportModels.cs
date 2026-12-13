@@ -1,7 +1,7 @@
 namespace CodexDreamSkin.Manager;
 
 internal sealed record WallpaperImportProgress(int Completed, int Total, string CurrentName, string Stage);
-internal sealed record WallpaperImportFailure(string Name, string Message);
+internal sealed record WallpaperImportFailure(string Name, string Message, string? TargetGroupId = null);
 internal sealed record WallpaperImportResult(int ImportedCount, IReadOnlyList<WallpaperImportFailure> Failures, bool Cancelled);
 
 internal sealed record WallpaperImportRequest(WallpaperEngineItem Item, string? TargetGroupId);
@@ -12,6 +12,7 @@ internal sealed record WallpaperImportQueueSnapshot(
   string CurrentName, string Stage, IReadOnlyList<WallpaperImportFailure> Failures)
 {
   public bool IsBusy => IsStopping || !IsStopped && (IsProcessing || PendingCount > 0);
+  public IReadOnlyList<string> CompletedTargets { get; init; } = Array.Empty<string>();
   public static WallpaperImportQueueSnapshot Empty { get; } = new(0, 0, 0, 0, false, false, false, "", "", Array.Empty<WallpaperImportFailure>());
 }
 
@@ -24,4 +25,7 @@ internal interface IWallpaperImportQueue
   event EventHandler<WallpaperImportQueueSnapshot>? ImportQueueChanged;
   Task<WallpaperImportEnqueueResult> EnqueueWallpaperEngineAsync(IReadOnlyList<WallpaperEngineItem> items, CancellationToken cancellationToken = default);
   Task CancelWallpaperImportsAsync();
+  Task RetryFailedImportsAsync();
+  Task ClearFailedImportsAsync();
+  string DescribeImportTarget(string? groupId) => groupId ?? "壁纸库";
 }

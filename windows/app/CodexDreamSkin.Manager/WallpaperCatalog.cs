@@ -20,12 +20,6 @@ internal sealed class WallpaperCatalog
     string libraryPath,
     string? search,
     CancellationToken cancellationToken = default)
-    => ReadAsync(libraryPath, search, 500, cancellationToken);
-
-  public Task<IReadOnlyList<WallpaperItem>> LoadForPlaylistAsync(string libraryPath, string? search, CancellationToken cancellationToken)
-    => ReadAsync(libraryPath, search, WallpaperLibraryState.MaximumItems, cancellationToken);
-
-  private static Task<IReadOnlyList<WallpaperItem>> ReadAsync(string libraryPath, string? search, int limit, CancellationToken cancellationToken)
   {
     return Task.Run<IReadOnlyList<WallpaperItem>>(() =>
     {
@@ -79,8 +73,13 @@ internal sealed class WallpaperCatalog
       return items
         .OrderByDescending(item => item.LastWriteTime)
         .ThenBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase)
-        .Take(limit)
+        .ThenBy(item => item.Path, StringComparer.OrdinalIgnoreCase)
         .ToArray();
     }, cancellationToken);
   }
+
+  // Library and playback must see the same complete file index. Group membership,
+  // exclusions and the supported library size are checked by WallpaperLibraryState.
+  public Task<IReadOnlyList<WallpaperItem>> LoadForPlaylistAsync(string libraryPath, string? search, CancellationToken cancellationToken)
+    => LoadAsync(libraryPath, search, cancellationToken);
 }

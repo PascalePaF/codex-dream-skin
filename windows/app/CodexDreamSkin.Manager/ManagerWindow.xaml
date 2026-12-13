@@ -337,7 +337,7 @@
         </StackPanel>
       </Border>
       <Grid x:Name="LibraryToolbar" Grid.Row="1" Margin="0,0,0,12">
-        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="54" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="54" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
         <local:WrappingActionBar LeadingCount="1">
           <TextBlock x:Name="LibraryGroupHeading" Style="{StaticResource PageHeading}" MaxWidth="204" Margin="0,0,0,5"
                      Text="{Binding SelectedGroup.Name, TargetNullValue=壁纸库}" ToolTip="{Binding SelectedGroup.Name}" />
@@ -381,11 +381,17 @@
           <CheckBox x:Name="OnlyFavoritesCheckBox" Content="仅收藏" Tag="&#xE734;" IsChecked="{Binding FavoritesOnly}" Style="{StaticResource LibraryFilterChip}" Margin="0,0,6,4" />
           <CheckBox x:Name="BatchModeCheckBox" Content="批量" Tag="&#xE762;" IsChecked="{Binding IsBatchMode}" Style="{StaticResource LibraryFilterChip}" Margin="0,0,0,4" />
         </local:WrappingActionBar>
-        <WrapPanel x:Name="LibraryBatchToolbar" Grid.Row="3" Margin="0,4,0,4" Visibility="{Binding IsBatchMode, Converter={StaticResource BoolVisibility}}">
+        <WrapPanel x:Name="LibraryBatchToolbar" Grid.Row="3" Margin="0,4,0,4" IsEnabled="{Binding CanSelectLibraryItems}" Visibility="{Binding IsBatchMode, Converter={StaticResource BoolVisibility}}">
           <TextBlock Text="{Binding BatchSelectionLabel}" VerticalAlignment="Center" Margin="0,0,12,6" />
-          <Button Content="全选当前结果" Click="OnBatchSelectAll" Margin="0,0,6,6" Padding="8,5" />
+          <Button x:Name="BatchSelectPageButton" Content="全选本页" Click="OnBatchSelectPage" Margin="0,0,6,6" Padding="8,5"
+                  ToolTip="保留其他页的勾选" Visibility="{Binding HasLibraryPages, Converter={StaticResource BoolVisibility}}" />
+          <Button x:Name="BatchSelectAllButton" Content="{Binding SelectAllResultsLabel}" Click="OnBatchSelectAll" Margin="0,0,6,6" Padding="8,5"
+                  ToolTip="选中当前分组内符合搜索和筛选条件的所有结果" />
           <Button Content="取消所选" Click="OnBatchClear" Margin="0,0,6,6" Padding="8,5" />
           <Button x:Name="BatchAddGroupButton" Content="加入分组" Click="OnBatchAddGroup" IsEnabled="{Binding HasBatchSelection}" Margin="0,0,6,6" Padding="8,5" />
+          <Button x:Name="BatchMoveGroupButton" Content="移动到分组" Click="OnBatchMoveGroup" IsEnabled="{Binding HasBatchSelection}"
+                  Visibility="{Binding HasBatchMoveTargets, Converter={StaticResource BoolVisibility}}" Margin="0,0,6,6" Padding="8,5"
+                  ToolTip="移入目标分组并移出当前分组，保留收藏、其他分组和原文件" />
           <Button Content="移出当前分组" Click="OnBatchRemoveGroup" IsEnabled="{Binding BatchCanRemoveFromGroup}" Margin="0,0,6,6" Padding="8,5" />
           <Button Content="移除所选" Click="OnBatchRemoveLibrary" IsEnabled="{Binding HasBatchSelection}" Style="{StaticResource DangerButton}" Margin="0,0,0,6" Padding="8,5" />
         </WrapPanel>
@@ -397,8 +403,25 @@
                        TextAlignment="Right" Foreground="{DynamicResource MutedBrush}" />
           </Button>
         </Grid>
+        <WrapPanel Grid.Row="5" x:Name="LibraryPager" HorizontalAlignment="Center" Margin="0,5,0,0"
+                   Visibility="{Binding HasLibraryPages, Converter={StaticResource BoolVisibility}}" IsEnabled="{Binding CanSelectLibraryItems}">
+          <Button x:Name="PreviousLibraryPageButton" Click="OnPreviousLibraryPage" IsEnabled="{Binding CanGoBackPage}"
+                  Content="上一页" Padding="9,5" />
+          <Border CornerRadius="6" Margin="8,0,4,0" Background="{DynamicResource SelectionBrush}" VerticalAlignment="Center"
+                  ToolTip="点击输入页码，按 Enter 跳转">
+            <local:InlineEditText x:Name="LibraryPageEditor" Text="{Binding CurrentLibraryPage, Mode=OneWay}"
+                  Width="38" Height="28" TextAlignment="Center" IsDoubleClickRequired="False" Cursor="Hand"
+                  AutomationProperties.Name="跳转页码" TextCommitted="OnLibraryPageCommitted" />
+          </Border>
+          <TextBlock VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{DynamicResource MutedBrush}">
+            <Run Text="/ " /><Run Text="{Binding LibraryPageCount, Mode=OneWay}" /><Run Text=" 页" />
+          </TextBlock>
+          <Button x:Name="NextLibraryPageButton" Click="OnNextLibraryPage" IsEnabled="{Binding CanGoForwardPage}"
+                  Content="下一页" Padding="9,5" />
+        </WrapPanel>
       </Grid>
-      <ListBox x:Name="WallpaperItems" Grid.Row="2" ItemsSource="{Binding Wallpapers}" SelectedItem="{Binding SelectedWallpaper, Mode=TwoWay}"
+      <ListBox x:Name="WallpaperItems" Grid.Row="2" ItemsSource="{Binding LibraryPageCards}" SelectedItem="{Binding SelectedWallpaper, Mode=TwoWay}"
+               IsHitTestVisible="{Binding CanSelectLibraryItems}"
                ScrollViewer.CanContentScroll="False" VirtualizingPanel.IsVirtualizing="False" ContextMenuOpening="OnWallpaperContextMenuOpening" PreviewMouseLeftButtonDown="OnWallpaperBatchPointer" PreviewKeyDown="OnWallpaperKeyDown">
         <ListBox.ContextMenu><ContextMenu><MenuItem Header="选择并预览" /></ContextMenu></ListBox.ContextMenu>
         <ListBox.ItemsPanel><ItemsPanelTemplate>
@@ -447,6 +470,7 @@
                 <Button.ToolTip><ToolTip><StackPanel>
                   <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
                   <TextBlock Text="{Binding Detail}" FontSize="12" Margin="0,3,0,0" />
+                  <TextBlock Text="{Binding Item.Path}" FontSize="12" Margin="0,3,0,0" MaxWidth="440" TextWrapping="Wrap" />
                   <TextBlock Text="点击复制壁纸名称" FontSize="12" Margin="0,6,0,0" />
                 </StackPanel></ToolTip></Button.ToolTip>
                 <Button.Template>

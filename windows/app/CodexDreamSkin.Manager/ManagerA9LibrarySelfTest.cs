@@ -26,6 +26,7 @@ internal static class ManagerA9LibrarySelfTest
       RefreshOnlyChangedMedia(fixture, report);
       StaleScansCannotReinsert(fixture, report);
       CancelWallpaperEngineQuery(fixture, report);
+      LargeLibrary(runtime, Path.Combine(root, "large"), report);
       Require(fixture.Host.ApplyCount == 0 && !fixture.Window.IsVisible &&
         new System.Windows.Interop.WindowInteropHelper(fixture.Window).Handle == IntPtr.Zero,
         "The library fixture applied wallpaper or created a desktop window.");
@@ -42,6 +43,110 @@ internal static class ManagerA9LibrarySelfTest
         (File.GetAttributes(root) & FileAttributes.ReparsePoint) == 0, "Unexpected fixture cleanup path.");
       Directory.Delete(root, recursive: true);
     }
+  }
+
+  private static void LargeLibrary(RuntimeProvisioner runtime, string root, List<string> report)
+  {
+    using var fixture = new Fixture(runtime, root, large: true);
+    var model = fixture.Model;
+    var list = Named<Controls.ListBox>(fixture.View, "WallpaperItems");
+    var scroll = Descendants(list).OfType<Controls.ScrollViewer>().First();
+    const int size = ManagerViewModel.LibraryPageSize;
+    void Click(string name)
+    {
+      var button = Named<Controls.Button>(fixture.View, name);
+      Require(button.IsEnabled && button.Visibility == Wpf.Visibility.Visible && button.ActualWidth > 0, name + " is unavailable.");
+      button.RaiseEvent(new Wpf.RoutedEventArgs(Controls.Primitives.ButtonBase.ClickEvent));
+      Layout(fixture.View);
+    }
+    void CheckPlaylist()
+    {
+      model.SetPlaylistPanelOpen(true);
+      Pump(model.PlaylistListingReady);
+      Require(model.PlaylistEntries.Count == model.Wallpapers.Count &&
+        model.PlaylistEntries.Select(row => row.Key).ToHashSet(StringComparer.OrdinalIgnoreCase)
+          .SetEquals(model.Wallpapers.Select(card => card.Key)), "The library and playlist see different paths.");
+      model.SetPlaylistPanelOpen(false);
+    }
+    Require(model.Wallpapers.Count == 1005 && model.LibraryPageCount == 7 && list.Items.Count == size &&
+      model.ThumbnailStatistics.Decodes <= 96 && model.Wallpapers.Skip(size).All(card => card.Thumbnail is null),
+      "The large result was truncated, realized beyond one page or decoded cards outside the viewport.");
+    CheckPlaylist();
+    var oldest = model.Wallpapers[^1];
+    Require(oldest.Name == "same" && model.IsFavorite(oldest), "The oldest physical favorite was truncated.");
+    var selected = model.Wallpapers[3]; model.SelectedWallpaper = selected; model.RevealPercent = 42;
+    model.IsBatchMode = true; Layout(fixture.View);
+    scroll.ScrollToVerticalOffset(440); Layout(fixture.View);
+    var offset = scroll.VerticalOffset;
+    Require(offset > 300, "No scrolled page to test.");
+    model.MarkWallpaper(model.Wallpapers[size - 2], true);
+    Click("NextLibraryPageButton");
+    Require(model.CurrentLibraryPage == 2 && scroll.VerticalOffset < 1 && ReferenceEquals(list.Items[0], model.Wallpapers[size]),
+      "Next page did not show its first result.");
+    model.MarkWallpaper(model.LibraryPageCards[1], true, extend: true);
+    Require(model.BatchSelection().SequenceEqual(model.Wallpapers.Skip(size - 2).Take(4)), "Shift lost its cross-page anchor.");
+    Click("BatchSelectPageButton");
+    Require(model.BatchSelectionCount == size + 2 && model.BatchSelectionLabel.Contains($"本页 {size} 项"),
+      "Select-page discarded marks from another page or gave an incorrect total.");
+    Click("PreviousLibraryPageButton");
+    Require(Math.Abs(scroll.VerticalOffset - offset) < 1 && ReferenceEquals(model.SelectedWallpaper, selected) &&
+      model.RevealPercent == 42 && ReferenceEquals(list.SelectedItem, selected), "Page navigation lost the scroll offset or draft.");
+    Click("BatchSelectAllButton");
+    Require(model.BatchSelectionCount == 1005 && model.BatchSelection().Length == 1005, "Select-all only selected the current page.");
+    model.ClearBatchSelection();
+    var pageEditor = Named<InlineEditText>(fixture.View, "LibraryPageEditor");
+    pageEditor.BeginEdit(); pageEditor.Editor.Text = "8"; pageEditor.CommitEdit(); Layout(fixture.View);
+    Require(model.CurrentLibraryPage == 1 && !pageEditor.IsEditing, "Invalid page changed the list or trapped the editor.");
+    pageEditor.BeginEdit(); pageEditor.Editor.Text = "7"; pageEditor.CommitEdit(); Layout(fixture.View);
+    Require(model.CurrentLibraryPage == 7, "Direct page navigation did not reach the requested page.");
+    Require(model.LibraryPageCards.Count == 45 && model.LibraryPageCards[^1] == oldest && !model.CanGoForwardPage,
+      "The final incomplete page lost its last entry.");
+    var survivor = model.LibraryPageCards[6];
+    var container = list.ItemContainerGenerator.ContainerFromItem(survivor);
+    scroll.ScrollToVerticalOffset(240); Layout(fixture.View);
+    model.MarkWallpaper(model.LibraryPageCards[0], true);
+    Pump(model.RemoveLibraryItemAsync(model.LibraryPageCards[0])); Layout(fixture.View);
+    Require(model.CurrentLibraryPage == 7 && model.LibraryPageCards.Count == 44 && container is not null &&
+      ReferenceEquals(container, list.ItemContainerGenerator.ContainerFromItem(survivor)) && Math.Abs(scroll.VerticalOffset - 240) < 1,
+      "Removal changed the page, survivor container or scroll offset.");
+    report.Add("PASS 1005 physical files / bounded page and thumbnails / identical playlist / per-page scroll, drafts and cross-page Shift, page and result selection");
+
+    model.MarkWallpaper(survivor, true, extend: true);
+    Require(model.BatchSelection().SequenceEqual([survivor]), "A removed Shift anchor swallowed a click inside the same group.");
+    model.SelectedGroup = model.Groups.Single(group => group.Id == WallpaperLibraryState.FavoritesGroupId);
+    model.SelectVisibleForBatch();
+    Require(!model.CanSelectLibraryItems && model.BatchSelectionCount == 0, "A pending group switch accepted stale selections.");
+    Pump(model.ReloadLibraryAsync()); Layout(fixture.View);
+    Require(model.CurrentLibraryPage == 1 && !model.HasLibraryPages && model.Wallpapers.Single().Key == oldest.Key &&
+      scroll.VerticalOffset < 1, "A filtered favorite after item 1000 disappeared.");
+    CheckPlaylist();
+    model.MarkWallpaper(model.Wallpapers.Single(), true, extend: true);
+    Require(model.BatchSelectionCount == 1, "A stale Shift anchor swallowed the first click.");
+    model.SelectedGroup = model.Groups.Single(group => group.Name == "Source");
+    Pump(model.ReloadLibraryAsync()); Layout(fixture.View);
+    Require(model.BatchSelectionCount == 0 && model.Wallpapers.Count == 2 && model.Wallpapers.All(card => card.Name == "same") &&
+      model.HasBatchMoveTargets, "A shared member stayed checked after switching groups or a namesake was dropped.");
+    var moving = model.Wallpapers.Single(card => card.Key == oldest.Key);
+    var remaining = model.Wallpapers.Single(card => card != moving);
+    model.MarkWallpaper(moving, true, extend: true);
+    Pump(model.MoveBatchToGroupAsync(model.Groups.Single(group => group.Name == "Target")));
+    var saved = fixture.Store.Load();
+    Require(model.Wallpapers.Single().Key == remaining.Key && saved.LibraryGroups.Single(group => group.Name == "Target").WallpaperKeys.Single() == moving.Key &&
+      saved.LibraryGroups.Single(group => group.Name == "Other").WallpaperKeys.Single() == moving.Key &&
+      saved.FavoriteWallpaperKeys.Single() == moving.Key && File.Exists(moving.Key) && File.Exists(remaining.Key),
+      "Moving one namesake touched another, its other memberships, favorite or media.");
+    model.MarkWallpaper(model.Wallpapers.Single(), true); model.SearchText = "same"; Pump(model.ReloadLibraryAsync());
+    Require(model.BatchSelectionCount == 0 && model.Wallpapers.Count == 1, "A new query retained marks.");
+    var target = model.Groups.Single(group => group.Name == "Target");
+    var menu = fixture.Window.BuildWallpaperContextMenu(model.Wallpapers.Single());
+    var move = menu.Items.OfType<Controls.MenuItem>().Single(item => Equals(item.Header, "移动到分组"));
+    Require(move.Items.OfType<Controls.MenuItem>().Any(item => Equals(item.Header, target.Name)), "Missing single-item move command.");
+    Pump(model.MoveToGroupAsync(model.Wallpapers.Single(), target));
+    Require(model.Wallpapers.Count == 0 && fixture.Store.Load().LibraryGroups.Single(group => group.Id == target.Id)
+      .WallpaperKeys.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals([moving.Key, remaining.Key]) &&
+      fixture.Host.ApplyCount == 0 && new System.Windows.Interop.WindowInteropHelper(fixture.Window).Handle == IntPtr.Zero,
+      "Single-item move merged two namesakes, applied wallpaper or created a desktop window.");
+    report.Add("PASS oldest favorite / pending query guard / expired Shift anchor / group and search reset / independent namesake move with favorites and other groups intact");
   }
 
   private static void RemovalPreservesView(Fixture fixture, List<string> report)
@@ -329,7 +434,7 @@ internal static class ManagerA9LibrarySelfTest
     public CancellationToken QueryToken { get; private set; }
     private readonly DreamSkinService _service;
     private readonly OffscreenSource _presentation;
-    public Fixture(RuntimeProvisioner runtime, string root)
+    public Fixture(RuntimeProvisioner runtime, string root, bool large = false)
     {
       Library = Path.Combine(root, "library"); Directory.CreateDirectory(Library);
       for (var index = 0; index < 64; index++)
@@ -338,7 +443,23 @@ internal static class ManagerA9LibrarySelfTest
         CreatePicture(path, Drawing.Color.FromArgb(45 + index, 115, 165));
         File.SetLastWriteTimeUtc(path, DateTime.UtcNow.Date.AddMinutes(-index));
       }
-      Store = new SettingsStore(Path.Combine(root, "settings.json")); Store.Save(new AppSettings { LibraryPath = Library });
+      var settings = new AppSettings { LibraryPath = Library };
+      if (large)
+      {
+        var template = Path.Combine(Library, "Alpha-00.png");
+        for (var index = 64; index < 1003; index++) File.Copy(template, Path.Combine(Library, $"extra-{index:0000}.png"));
+        var both = WallpaperLibraryState.CreateGroup(settings, "Source");
+        WallpaperLibraryState.CreateGroup(settings, "Target");
+        var other = WallpaperLibraryState.CreateGroup(settings, "Other");
+        foreach (var folder in new[] { "left", "right" })
+        {
+          var path = Path.Combine(Directory.CreateDirectory(Path.Combine(Library, folder)).FullName, "same.png");
+          File.Copy(template, path); File.SetLastWriteTimeUtc(path, DateTime.UtcNow.Date.AddDays(-1));
+          both.WallpaperKeys.Add(path);
+          if (folder == "right") { settings.FavoriteWallpaperKeys.Add(path); other.WallpaperKeys.Add(path); }
+        }
+      }
+      Store = new SettingsStore(Path.Combine(root, "settings.json")); Store.Save(settings);
       async Task<ProcessResult> Execute(string script, IReadOnlyList<string> args, CancellationToken token)
       {
         Require(script == runtime.ManagerCommandScript && args.Count == 2 && args[0] == "-Action" && args[1] == "ListWallpaperEngine",
@@ -352,8 +473,9 @@ internal static class ManagerA9LibrarySelfTest
       var thread = Environment.CurrentManagedThreadId;
       Model.PropertyChanged += (_, _) => Require(Environment.CurrentManagedThreadId == thread, "Notifications left the UI dispatcher.");
       Pump(Model.InitializeAsync()); Pump(Model.ThumbnailsReady);
-      Require(Model.Wallpapers.Count == 64 && Model.Wallpapers.All(card => card.Thumbnail is { IsFrozen: true }),
-        "Real private images did not load as frozen thumbnails.");
+      if (!large)
+        Require(Model.Wallpapers.Count == 64 && Model.Wallpapers.All(card => card.Thumbnail is { IsFrozen: true }),
+          "Real private images did not load as frozen thumbnails.");
       Window = new ManagerWindow(Model, enableTray: false, previewCacheRoot: Path.Combine(root, "preview-cache"));
       View = Window.RootView; Window.Content = null; View.DataContext = Model;
       Wpf.Documents.TextElement.SetFontFamily(View, Window.FontFamily);

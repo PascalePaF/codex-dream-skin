@@ -121,7 +121,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     _previewTimer.Tick += (_, _) => UpdateOfficialPreview();
     _viewModel.PropertyChanged += ViewModelChanged;
     _viewModel.WallpaperSelectionChanging += OnWallpaperSelectionChanging;
-    _viewModel.Wallpapers.CollectionChanged += WallpapersChanged;
+    _viewModel.LibraryPageCards.CollectionChanged += WallpapersChanged;
     if (enableTray) CreateTray();
     if (enableTray)
     {
@@ -231,7 +231,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     _previewSizeDelay.Stop();
     _viewModel.PropertyChanged -= ViewModelChanged;
     _viewModel.WallpaperSelectionChanging -= OnWallpaperSelectionChanging;
-    _viewModel.Wallpapers.CollectionChanged -= WallpapersChanged;
+    _viewModel.LibraryPageCards.CollectionChanged -= WallpapersChanged;
     ClearGroupDropAdorner();
     _officialPreviewRequest++;
     if (_previewCard is not null) _previewCard.PropertyChanged -= PreviewCardChanged;
@@ -282,6 +282,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     if (args.PropertyName == nameof(ManagerViewModel.SelectedWallpaper) ||
         (args.PropertyName == nameof(ManagerViewModel.IsApplying) && !_viewModel.IsApplying)) UpdatePreview();
     if (args.PropertyName == nameof(ManagerViewModel.SelectedGroup)) SetExpandedPreview(false);
+    if (args.PropertyName == nameof(ManagerViewModel.LibraryScopeVersion)) ResetLibraryScroll();
     if (args.PropertyName == nameof(ManagerViewModel.DraftPresentation))
     {
       if (_previewMode != _viewModel.DraftPresentation.MediaMode || (_requestedPreview is { } current &&
@@ -919,7 +920,17 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     };
     groups.Items.Add(create); menu.Items.Add(groups);
     if (_viewModel.SelectedGroup is { IsCustom: true } current)
+    {
+      var move = new WpfMenuItem { Header = "移动到分组" };
+      foreach (var group in _viewModel.Groups.Where(group => group.IsCustom && group.Id != current.Id))
+      {
+        var entry = new WpfMenuItem { Header = group.Name };
+        entry.Click += async (_, _) => await _viewModel.MoveToGroupAsync(card, group);
+        move.Items.Add(entry);
+      }
+      if (move.Items.Count > 0) menu.Items.Add(move);
       AddMenuItem(menu, "从当前分组移出", async () => await _viewModel.RemoveFromGroupAsync(card, current));
+    }
     menu.Items.Add(new System.Windows.Controls.Separator());
     AddMenuItem(menu, "在资源管理器中定位", () => { OpenExplorer(card.Item.Path, select: true); return Task.CompletedTask; });
     if (RenderedSceneFiles.HasReference(card.Item.WallpaperEngineReference))

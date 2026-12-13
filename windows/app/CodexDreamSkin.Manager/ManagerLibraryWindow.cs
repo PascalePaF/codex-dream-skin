@@ -10,6 +10,37 @@ public partial class ManagerWindow
 {
   private readonly Action<string> _writeClipboardText;
   private DispatcherTimer? _copyNoticeTimer;
+  private readonly Dictionary<int, double> _pageOffsets = new();
+
+  private void ResetLibraryScroll()
+  {
+    LibraryPageEditor.CancelEdit();
+    _pageOffsets.Clear();
+    EnumerateVisuals(WallpaperItems).OfType<Controls.ScrollViewer>().FirstOrDefault()?.ScrollToTop();
+  }
+  private void OnPreviousLibraryPage(object sender, RoutedEventArgs args) => NavigateLibraryPage(-1);
+  private void OnNextLibraryPage(object sender, RoutedEventArgs args) => NavigateLibraryPage(1);
+  private void OnLibraryPageCommitted(object? sender, InlineTextCommittedEventArgs args)
+  {
+    if (!int.TryParse(args.NewText, out var page) || page < 1 || page > _viewModel.LibraryPageCount)
+    {
+      // A rejected page is navigation, not a draft. Let the editor return to
+      // the actual page so a mistyped number never blocks a future update.
+      _viewModel.ReportError(new ArgumentException($"请输入 1 到 {_viewModel.LibraryPageCount} 之间的页码。"));
+      return;
+    }
+    NavigateLibraryPage(page - _viewModel.CurrentLibraryPage);
+  }
+  private void NavigateLibraryPage(int direction)
+  {
+    if (direction == 0) return;
+    var scroll = EnumerateVisuals(WallpaperItems).OfType<Controls.ScrollViewer>().FirstOrDefault();
+    var current = _viewModel.CurrentLibraryPage;
+    if (scroll is not null) _pageOffsets[current] = scroll.VerticalOffset;
+    _viewModel.MoveLibraryPage(current + direction);
+    if (_viewModel.CurrentLibraryPage != current)
+      scroll?.ScrollToVerticalOffset(_pageOffsets.GetValueOrDefault(_viewModel.CurrentLibraryPage));
+  }
 
   private void OnCopyWallpaperName(object sender, RoutedEventArgs args)
   {
@@ -81,13 +112,14 @@ public partial class ManagerWindow
       new(LibrarySortOrder.Name, "名称排序"), new(LibrarySortOrder.Largest, "文件大小") };
   }
   private void OnBatchSelectAll(object sender, RoutedEventArgs args) => _viewModel.SelectVisibleForBatch();
+  private void OnBatchSelectPage(object sender, RoutedEventArgs args) => _viewModel.SelectCurrentPageForBatch();
   private void OnBatchClear(object sender, RoutedEventArgs args) => _viewModel.ClearBatchSelection();
   private async void OnBatchRemoveGroup(object sender, RoutedEventArgs args) => await _viewModel.RemoveBatchFromGroupAsync();
   private async void OnBatchRemoveLibrary(object sender, RoutedEventArgs args) => await _viewModel.RemoveBatchFromLibraryAsync();
   private void OnWallpaperMarked(object sender, RoutedEventArgs args)
   {
     if (sender is Controls.CheckBox { DataContext: WallpaperCard card, IsChecked: var marked })
-      _viewModel.MarkWallpaper(card, marked == true);
+      _viewModel.MarkWallpaper(card, marked == true, (Input.Keyboard.Modifiers & Input.ModifierKeys.Shift) != 0);
     args.Handled = true;
   }
   private void OnWallpaperBatchPointer(object sender, Input.MouseButtonEventArgs args)
@@ -106,5 +138,13 @@ public partial class ManagerWindow
       AddMenuItem(menu, group.Name, () => _viewModel.AddBatchToGroupAsync(group));
     if (menu.Items.Count == 0) menu.Items.Add(new Controls.MenuItem { Header = "请先新建分组", IsEnabled = false });
     menu.PlacementTarget = BatchAddGroupButton; menu.IsOpen = true;
+  }
+  private void OnBatchMoveGroup(object sender, RoutedEventArgs args)
+  {
+    var menu = PrepareContextMenu(new Controls.ContextMenu());
+    foreach (var group in _viewModel.Groups.Where(group => group.IsCustom && group.Id != _viewModel.SelectedGroup?.Id))
+      AddMenuItem(menu, group.Name, () => _viewModel.MoveBatchToGroupAsync(group));
+    if (menu.Items.Count == 0) return;
+    menu.PlacementTarget = BatchMoveGroupButton; menu.IsOpen = true;
   }
 }

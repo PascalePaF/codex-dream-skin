@@ -27,6 +27,16 @@ internal readonly record struct WallpaperThumbnailSource(string Path, long Lengt
   internal WallpaperItem? Media { get; init; }
   internal string? MovieIdentity => Media?.WallpaperEngineReference?.RenderedVideoSha256;
   internal int DecodeLimit { get; init; } = WallpaperThumbnailCache.PixelLimit;
+  internal static WallpaperThumbnailSource FromCatalog(WallpaperItem item)
+  {
+    // The scan has already collected length and timestamp for ordinary files.
+    // The decoder still validates them before and after reading actual pixels.
+    if (item.Source == WallpaperSource.Library && item.Kind != WallpaperKind.Scene &&
+        item.ProjectType is null && item.WallpaperEngineReference is null)
+      return new WallpaperThumbnailSource(item.Path, item.Length, item.LastWriteTime.ToUniversalTime())
+        { Media = item.Kind == WallpaperKind.Video ? item : null };
+    return Read(item);
+  }
   public static WallpaperThumbnailSource Read(WallpaperItem item)
   {
     if (WorkshopProjectedCover.IsProject(item) && item.ProjectCoverPath is null) return new(item.Path, -1, default);
@@ -66,7 +76,8 @@ internal sealed class WallpaperCard : ObservableState
   private bool _isMarked;
   public WallpaperCard(WallpaperItem item) : this(item, WallpaperThumbnailSource.Read(item)) { }
   internal WallpaperCard(WallpaperItem item, WallpaperThumbnailSource source)
-  { _item = item; ThumbnailSource = source; }
+  { _item = item; Key = WallpaperLibraryState.KeyFor(item); ThumbnailSource = source; }
+  internal string Key { get; }
   public WallpaperItem Item => _item;
   public string Name => Item.Name;
   public string Detail => Item.ProjectType is { } type ? "Wallpaper Engine · " + WorkshopProjectedCover.Label(type) + " · " +
@@ -244,8 +255,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     set
     {
       if (value is null || _selectedGroup?.Id == value.Id) return;
-      _selectedGroup = value; PlaylistGroupChanged(); Changed(); IsSettingsPage = false;
-      Changed(nameof(BatchCanRemoveFromGroup));
+      _selectedGroup = value; BeginLibraryScope(); PlaylistGroupChanged(); Changed(); IsSettingsPage = false;
       _ = ReloadLibraryAsync();
     }
   }
@@ -255,6 +265,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     set
     {
       if (!Set(ref _searchText, value ?? "")) return;
+      BeginLibraryScope();
       // Invalidate immediately, not after the debounce: an older scan must not
       // repaint the library while the user is already typing a different query.
       CancelLibraryLoad();
@@ -901,7 +912,11 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       token.ThrowIfCancellationRequested();
       var items = await Task.Run(() => LibraryQuery.Apply(WallpaperLibraryState.Filter(settings, scanned.Result.Concat(references.Result), groupId),
         kindFilter, originFilter, sortOrder, favoritesOnly, settings.FavoriteWallpaperKeys)
-        .Take(500).Select(item => (Item: item, Source: WallpaperThumbnailSource.Read(item))).ToArray(), token);
+        .Select(item =>
+        {
+          token.ThrowIfCancellationRequested();
+          return (Item: item, Source: WallpaperThumbnailSource.FromCatalog(item));
+        }).ToArray(), token);
       token.ThrowIfCancellationRequested();
       if (_disposed || revision != _libraryRevision) return false;
       ReconcileWallpapers(items);
@@ -923,9 +938,9 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   private void ReconcileWallpapers(IReadOnlyList<(WallpaperItem Item, WallpaperThumbnailSource Source)> items)
   {
     var previousCount = Wallpapers.Count;
-    var existing = Wallpapers.ToDictionary(card => WallpaperLibraryState.KeyFor(card.Item), StringComparer.OrdinalIgnoreCase);
+    var existing = Wallpapers.ToDictionary(card => card.Key, StringComparer.OrdinalIgnoreCase);
     if (SelectedWallpaper is { } selected)
-      existing.TryAdd(WallpaperLibraryState.KeyFor(selected.Item), selected);
+      existing.TryAdd(selected.Key, selected);
     var next = new List<WallpaperCard>(items.Count);
     var refreshPreview = false;
     foreach (var entry in items)
@@ -939,23 +954,12 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       }
       else card = new WallpaperCard(entry.Item, source);
       if (items.Count <= WarmLibraryLimit && card.Thumbnail is null && _thumbnailCache.TryGet(entry.Source, out var cached)) card.Thumbnail = cached;
-      card.IsSelected = SameItem(card.Item, SelectedWallpaper?.Item);
+      card.IsSelected = card.Key.Equals(SelectedWallpaper?.Key, StringComparison.OrdinalIgnoreCase);
       next.Add(card);
     }
 
-    // Removing absent cards first means a deletion emits exactly its Remove,
-    // without recreating the remaining item containers or resetting scrolling.
-    var retained = next.ToHashSet();
-    for (var index = Wallpapers.Count - 1; index >= 0; index--)
-      if (!retained.Contains(Wallpapers[index])) Wallpapers.RemoveAt(index);
-    for (var index = 0; index < next.Count; index++)
-    {
-      var card = next[index];
-      if (index < Wallpapers.Count && ReferenceEquals(Wallpapers[index], card)) continue;
-      var previousIndex = Wallpapers.IndexOf(card);
-      if (previousIndex >= 0) Wallpapers.Move(previousIndex, index);
-      else Wallpapers.Insert(index, card);
-    }
+    SynchronizeCards(Wallpapers, next);
+    RefreshLibraryPage();
     if (previousCount != Wallpapers.Count) Changed(nameof(LibraryCountText));
     ReconcileBatchSelection();
     if (refreshPreview) Changed(nameof(SelectedWallpaper));
@@ -988,9 +992,13 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       }
       _presentationKey = key; _draft = history.Current;
     }
-    if (_selectedWallpaper is not null) _selectedWallpaper.IsSelected = false;
+    if (_selectedWallpaper is { } previous)
+    {
+      previous.IsSelected = false;
+      if (UsesViewportThumbnailBudget && !_thumbnailViewport.Contains(previous)) previous.Thumbnail = null;
+    }
     _selectedWallpaper = card; card.IsSelected = true;
-    foreach (var candidate in Wallpapers) candidate.IsSelected = SameItem(candidate.Item, card.Item);
+    foreach (var candidate in LibraryPageCards) candidate.IsSelected = candidate.Key.Equals(card.Key, StringComparison.OrdinalIgnoreCase);
     Changed(nameof(SelectedWallpaper));
     if (changedWallpaper) { NotifyPresentationProperties(); DraftChanged(); NotifySettingsHistory(); }
     else ApplyAvailabilityChanged();
@@ -1013,16 +1021,16 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   {
     if (UsesViewportThumbnailBudget)
     {
-      _thumbnailViewport.IntersectWith(Wallpapers);
-      if (_thumbnailViewport.Count == 0) _thumbnailViewport.UnionWith(Wallpapers.Take(12));
+      _thumbnailViewport.IntersectWith(LibraryPageCards);
+      if (_thumbnailViewport.Count == 0) _thumbnailViewport.UnionWith(LibraryPageCards.Take(12));
       ClearDistantThumbnails();
     }
     else _thumbnailViewport.Clear();
     ThumbnailsReady = _deferThumbnails ? Task.CompletedTask :
-      LoadThumbnailsAsync(UsesViewportThumbnailBudget ? _thumbnailViewport.ToArray() : Wallpapers.ToArray(), token);
+      LoadThumbnailsAsync(UsesViewportThumbnailBudget ? _thumbnailViewport.ToArray() : LibraryPageCards.ToArray(), token);
   }
 
-  private async Task LoadThumbnailsAsync(IReadOnlyList<WallpaperCard> cards, CancellationToken token)
+  private async Task LoadThumbnailsAsync(IReadOnlyList<WallpaperCard> cards, CancellationToken token, bool priority = false)
   {
     try
     {
@@ -1036,7 +1044,8 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
           var index = Interlocked.Increment(ref next);
           if (index >= cards.Count) return;
           var card = cards[index];
-          await EnsureThumbnailAsync(card).WaitAsync(token);
+          if (UsesViewportThumbnailBudget && !_thumbnailViewport.Contains(card) && !ReferenceEquals(card, SelectedWallpaper)) continue;
+          await EnsureThumbnailAsync(card, priority).WaitAsync(token);
         }
       }
     }
@@ -1060,13 +1069,17 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       if (card.Thumbnail is not null) continue;
       if (_thumbnailCache.TryGet(card.ThumbnailSource, out var cached)) { card.Thumbnail = cached; continue; }
       _thumbnailCache.Prioritize(card.ThumbnailSource);
-      _ = EnsureThumbnailAsync(card, priority: true);
+      if (!UsesViewportThumbnailBudget) _ = EnsureThumbnailAsync(card, priority: true);
     }
+    // Submit large viewports in pairs, checking membership again before each
+    // decode. Fast page/scroll changes should not queue dozens of stale videos.
+    if (UsesViewportThumbnailBudget && cards.Count > 0)
+      ThumbnailsReady = LoadThumbnailsAsync(cards, _lifetime.Token, priority: true);
   }
 
   private void ClearDistantThumbnails()
   {
-    foreach (var card in Wallpapers)
+    foreach (var card in LibraryPageCards)
       if (card.Thumbnail is not null && !ReferenceEquals(card, SelectedWallpaper) && !_thumbnailViewport.Contains(card))
         card.Thumbnail = null;
   }
@@ -1462,6 +1475,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       var full = Path.GetFullPath(path);
       if (!Directory.Exists(full)) throw new DirectoryNotFoundException("壁纸库目录不存在。");
       SaveSettings(settings => settings.LibraryPath = full);
+      BeginLibraryScope();
       Changed(nameof(LibraryPath)); await ReloadAfterEditAsync("已更换壁纸库目录。");
     }
     catch (Exception error) { ReportError(error); }
@@ -1515,13 +1529,15 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     ForgetDeletedPlaylistGroups();
     var previousGroup = _selectedGroup?.Id;
     _selectedGroup = Groups.FirstOrDefault(group => group.Id == selectedId) ?? Groups[0];
-    if (previousGroup != _selectedGroup.Id) PlaylistGroupChanged();
+    if (previousGroup != _selectedGroup.Id) { BeginLibraryScope(); PlaylistGroupChanged(); }
     else Changed(nameof(PlaylistGroupName));
+    Changed(nameof(HasBatchMoveTargets));
     Changed(nameof(SelectedGroup));
   }
   private void ClearSearch()
   {
-    _searchDelay?.Cancel(); _searchText = ""; Changed(nameof(SearchText));
+    if (_searchText.Length == 0) return;
+    _searchDelay?.Cancel(); _searchText = ""; BeginLibraryScope(); Changed(nameof(SearchText));
   }
   private void DraftChanged()
   {

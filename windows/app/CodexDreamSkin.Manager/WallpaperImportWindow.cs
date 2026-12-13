@@ -58,6 +58,7 @@ internal sealed class WallpaperImportCard(WallpaperEngineItem item) : INotifyPro
 internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
 {
   internal const int PageSize = 60;
+  internal const int FailurePageSize = 20;
   private readonly Func<CancellationToken, Task<IReadOnlyList<WallpaperEngineItem>>> readItems;
   private readonly Func<WallpaperEngineItem, CancellationToken, Task<WallpaperImportPreviewResult>> loadPreview;
   private readonly Func<WallpaperEngineItem, CancellationToken, Task<WallpaperImportPreviewResult?>>? fullPreview;
@@ -74,6 +75,12 @@ internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
   private readonly Controls.Grid tools;
   private readonly Controls.Grid selectionBody, selectionFooter, outcome;
   private readonly Controls.TextBlock outcomeTitle, outcomeSummary;
+  private readonly Controls.TextBlock failureStatus;
+  private readonly Controls.Button retryFailures, clearFailures, previousFailures, nextFailures;
+  private readonly Controls.ScrollViewer failureScroll;
+  private IReadOnlyList<WallpaperImportFailure>? displayedFailures;
+  private int failurePage, displayedPage = -1;
+  private bool changingFailures;
   private readonly Controls.ItemsControl failureItems;
   private readonly Controls.ProgressBar progress;
   private readonly Controls.ProgressBar queueProgress;
@@ -194,15 +201,34 @@ internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
     outcome.RowDefinitions.Add(new Controls.RowDefinition());
     outcome.RowDefinitions.Add(new Controls.RowDefinition { Height = Wpf.GridLength.Auto });
     outcomeTitle = Named(Text("", 22), "ImportOutcomeTitle"); outcome.Children.Add(outcomeTitle);
+    var pages = new Controls.StackPanel { HorizontalAlignment = Wpf.HorizontalAlignment.Right, Orientation = Controls.Orientation.Horizontal };
+    failureStatus = Named(Text("", 12, "MutedBrush"), "FailurePageStatus");
+    failureStatus.VerticalAlignment = Wpf.VerticalAlignment.Center;
+    previousFailures = Button("上一页", "PreviousFailurePage");
+    nextFailures = Button("下一页", "NextFailurePage");
+    pages.Children.Add(failureStatus); pages.Children.Add(previousFailures); pages.Children.Add(nextFailures);
+    previousFailures.Click += (_, _) => { failurePage--; FillFailures(importQueue.ImportQueueStatus); };
+    nextFailures.Click += (_, _) => { failurePage++; FillFailures(importQueue.ImportQueueStatus); };
+    outcome.Children.Add(pages);
     outcomeSummary = Named(Text("", 14, "MutedBrush", new Wpf.Thickness(0, 10, 0, 14)), "ImportOutcomeSummary");
     Controls.Grid.SetRow(outcomeSummary, 1); outcome.Children.Add(outcomeSummary);
     failureItems = Named(new Controls.ItemsControl(), "ImportFailures");
-    var failureScroll = Named(new Controls.ScrollViewer { Content = failureItems, HorizontalScrollBarVisibility = Controls.ScrollBarVisibility.Disabled,
+    failureScroll = Named(new Controls.ScrollViewer { Content = failureItems, HorizontalScrollBarVisibility = Controls.ScrollBarVisibility.Disabled,
       VerticalScrollBarVisibility = Controls.ScrollBarVisibility.Auto }, "ImportFailureScroll");
     Controls.Grid.SetRow(failureScroll, 2); outcome.Children.Add(failureScroll);
+    var failureActions = new Controls.Grid { Margin = new Wpf.Thickness(0, 14, 0, 0) };
     var back = Button("返回选择", "ReturnToImportSelection"); back.HorizontalAlignment = Wpf.HorizontalAlignment.Left;
-    back.Margin = new Wpf.Thickness(0, 14, 0, 0); back.Click += (_, _) => ReturnToSelection();
-    Controls.Grid.SetRow(back, 3); outcome.Children.Add(back); contentHost.Children.Add(outcome);
+    back.Margin = new Wpf.Thickness(0); back.Click += (_, _) => ReturnToSelection();
+    var recovery = new Controls.StackPanel { Orientation = Controls.Orientation.Horizontal, HorizontalAlignment = Wpf.HorizontalAlignment.Right };
+    clearFailures = Button("清空失败记录", "ClearImportFailures");
+    clearFailures.ToolTip = "只清空失败记录，保留壁纸和进行中的任务";
+    retryFailures = Button("重试全部失败项", "RetryImportFailures", primary: true);
+    retryFailures.ToolTip = "只重试失败的任务，保存到各自原来的分组";
+    clearFailures.Click += async (_, _) => await ChangeFailuresAsync(retry: false);
+    retryFailures.Click += async (_, _) => await ChangeFailuresAsync(retry: true);
+    recovery.Children.Add(clearFailures); recovery.Children.Add(retryFailures);
+    failureActions.Children.Add(back); failureActions.Children.Add(recovery);
+    Controls.Grid.SetRow(failureActions, 3); outcome.Children.Add(failureActions); contentHost.Children.Add(outcome);
     Controls.Grid.SetRow(contentHost, 2); root.Children.Add(contentHost);
     var footer = Named(new Controls.Grid { Margin = new Wpf.Thickness(0, 16, 0, 0) }, "ImportFooter");
     footer.RowDefinitions.Add(new Controls.RowDefinition { Height = Wpf.GridLength.Auto });
@@ -470,6 +496,7 @@ internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
     pageStatus.Text = filtered.Length == 0 ? "没有匹配项目" : $"{page + 1} / {(filtered.Length + PageSize - 1) / PageSize} 页 · {filtered.Length} 个";
     import.Content = count == 0 ? "导入所选" : $"导入所选 ({count})";
     var accepting = importQueue.CanEnqueueImports && !importQueue.ImportQueueStatus.IsStopping && !importQueue.ImportQueueStatus.IsStopped;
+    retryFailures.IsEnabled = clearFailures.IsEnabled = accepting && !changingFailures && importQueue.ImportQueueStatus.FailedCount > 0;
     import.IsEnabled = accepting && catalogReady && count > 0; importAll.IsEnabled = accepting && catalogReady && cards.Count > 0;
     selectPage.IsEnabled = visible.Length > 0; clear.IsEnabled = count > 0;
     previous.IsEnabled = page > 0; next.IsEnabled = (page + 1) * PageSize < filtered.Length;
@@ -518,7 +545,8 @@ internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
       : snapshot.IsStopped ? snapshot.Stage.Length > 0 ? snapshot.Stage : "导入队列已停止"
       : snapshot.PendingCount > 0 ? $"等待导入 {snapshot.PendingCount} 个项目"
       : snapshot.CompletedCount + snapshot.FailedCount + snapshot.CancelledCount > 0
-        ? $"已导入 {snapshot.CompletedCount} · 失败 {snapshot.FailedCount}" + (snapshot.CancelledCount > 0 ? $" · 已停止 {snapshot.CancelledCount}" : "")
+        ? $"已导入 {snapshot.CompletedCount} · 失败 {snapshot.FailedCount}" + (snapshot.CancelledCount > 0 ? $" · 已停止 {snapshot.CancelledCount}" : "") +
+          (snapshot.CompletedTargets.Count > 0 ? $" · 本次已保存到 {string.Join("、", snapshot.CompletedTargets)}" : "")
         : "导入任务在后台完成，关闭此窗口仍会继续";
     queueProgress.Visibility = snapshot.IsBusy || snapshot.CompletedCount > 0 ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
     queueProgress.IsIndeterminate = snapshot.IsBusy;
@@ -526,30 +554,52 @@ internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
     queueProgress.SetResourceReference(Controls.ProgressBar.ForegroundProperty, snapshot.IsBusy ? "ProgressBrush" : "SuccessBrush");
     cancelQueue.Visibility = snapshot.IsBusy ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
     cancelQueue.IsEnabled = snapshot.IsBusy && !snapshot.IsStopping;
-    showFailures.Visibility = snapshot.Failures.Count > 0 ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
-    showFailures.Content = $"查看失败 ({snapshot.Failures.Count})";
+    showFailures.Visibility = snapshot.FailedCount > 0 ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
+    showFailures.Content = $"查看失败 ({snapshot.FailedCount})";
     if (showingOutcome) FillFailures(snapshot);
     RefreshStatus();
   }
   private void ShowFailures()
   {
     if (closed) return;
+    displayedFailures = null; displayedPage = -1; failurePage = 0;
     showingOutcome = true; outcome.Visibility = Wpf.Visibility.Visible; selectionBody.Visibility = Wpf.Visibility.Collapsed;
     FillFailures(importQueue.ImportQueueStatus); RefreshStatus();
   }
   private void FillFailures(WallpaperImportQueueSnapshot snapshot)
   {
     outcomeTitle.Text = "未完成的导入";
-    outcomeSummary.Text = $"已导入 {snapshot.CompletedCount} 个，失败 {snapshot.Failures.Count} 个。已完成的项目保留在壁纸库中；返回选择后可以再次加入失败项目。";
+    outcomeSummary.Text = $"已导入 {snapshot.CompletedCount} 个，失败 {snapshot.FailedCount} 个。重试时会保留原目标分组。";
+    int count = Math.Max(1, (snapshot.Failures.Count + FailurePageSize - 1) / FailurePageSize);
+    failurePage = Math.Clamp(failurePage, 0, count - 1);
+    failureStatus.Text = $"{failurePage + 1} / {count} 页";
+    failureStatus.Visibility = previousFailures.Visibility = nextFailures.Visibility = count > 1 ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
+    previousFailures.IsEnabled = failurePage > 0; nextFailures.IsEnabled = failurePage + 1 < count;
+    if (displayedPage == failurePage && ReferenceEquals(snapshot.Failures, displayedFailures)) return;
+    if (displayedPage != failurePage) failureScroll.ScrollToTop();
+    displayedPage = failurePage; displayedFailures = snapshot.Failures;
     failureItems.Items.Clear();
-    foreach (var failure in snapshot.Failures)
+    foreach (var failure in snapshot.Failures.Skip(failurePage * FailurePageSize).Take(FailurePageSize))
     {
       var panel = new Controls.StackPanel { Margin = new Wpf.Thickness(12, 10, 12, 10) };
-      panel.Children.Add(Text(failure.Name, 14));
+      panel.Children.Add(Text($"{failure.Name}  ·  {importQueue.DescribeImportTarget(failure.TargetGroupId)}", 14));
       panel.Children.Add(Text(failure.Message, 12, "ErrorBrush", new Wpf.Thickness(0, 6, 0, 0)));
       var border = new Controls.Border { Child = panel, CornerRadius = new Wpf.CornerRadius(8), Margin = new Wpf.Thickness(0, 0, 0, 8) };
       border.SetResourceReference(Controls.Border.BackgroundProperty, "RaisedBrush"); failureItems.Items.Add(border);
     }
+  }
+  private async Task ChangeFailuresAsync(bool retry)
+  {
+    if (closed || changingFailures || !importQueue.CanEnqueueImports) return;
+    changingFailures = true; RefreshStatus();
+    try
+    {
+      if (retry) await importQueue.RetryFailedImportsAsync();
+      else await importQueue.ClearFailedImportsAsync();
+      if (!closed) ReturnToSelection();
+    }
+    catch (Exception error) { if (!closed) outcomeSummary.Text = error.Message; }
+    finally { changingFailures = false; if (!closed) RefreshStatus(); }
   }
   internal Task CancelImportAsync() => CancelQueueCoreAsync();
   private async Task CancelQueueCoreAsync()

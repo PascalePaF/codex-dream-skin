@@ -21,6 +21,9 @@ internal static class ManagerA12ImportSelfTest
     try
     {
       Pump(QueueOrderingAsync(Path.Combine(directory, "ordering"), report));
+      Pump(DestinationIsolationAsync(Path.Combine(directory, "targets"), report));
+      Pump(SharedFailureAsync(Path.Combine(directory, "render-failure"), report));
+      FailureRecovery(Path.Combine(directory, "recover"), report);
       Pump(RestartAndCancellationAsync(Path.Combine(directory, "restart"), report));
       Pump(StrictStateAsync(Path.Combine(directory, "strict"), report));
       WindowLifetime(Path.Combine(directory, "window"), report);
@@ -57,7 +60,7 @@ internal static class ManagerA12ImportSelfTest
     });
     var first = await queue.EnqueueAsync(new[] { items[0], items[1] }, "first-group");
     await entered.Task;
-    var second = await queue.EnqueueAsync(new[] { items[0], items[2] }, "second-group");
+    var second = await queue.EnqueueAsync(new[] { items[0], items[2] }, "first-group");
     Require(first.Enqueued == new WallpaperImportEnqueueResult(2, 0) && second.Enqueued == new WallpaperImportEnqueueResult(1, 1) &&
       queue.Snapshot.IsProcessing && queue.Snapshot.PendingCount == 2, "Appending a busy import queue lost or duplicated a source.");
     release.TrySetResult();
@@ -67,13 +70,146 @@ internal static class ManagerA12ImportSelfTest
       result.Failures.Count == 1 && appended.ImportedCount == 2 && queue.Snapshot.CompletedCount == 2 && queue.Snapshot.FailedCount == 1,
       "Queue processing was parallel, reordered, fail-fast, or lost a successful import.");
     failSecond = false;
-    var retry = await queue.EnqueueAsync(new[] { items[1] }, null);
+    var retry = await queue.EnqueueAsync(new[] { items[1] }, "first-group");
     Require(retry.Enqueued.AddedCount == 1 && (await retry.Completion).ImportedCount == 1, "A failed source could not be explicitly retried.");
     await UntilAsync(() => !queue.Snapshot.IsBusy);
     lateReporter!.Report("过期的阶段通知"); await Task.Delay(15);
     Require(queue.Snapshot.Stage != "过期的阶段通知" && queue.Snapshot.CompletedCount == 3 && queue.Snapshot.FailedCount == 0,
       "A late old progress callback overwrote the terminal queue or retry result.");
     report.Add("PASS append during processing, source deduplication, serial order, independent failure/retry and stale progress isolation");
+  }
+
+  private static async Task DestinationIsolationAsync(string root, List<string> report)
+  {
+    var items = Sources(root, 1); var state = Path.Combine(root, "queue", "state.json");
+    var rendering = NewSignal(); var rendered = NewSignal(); var committing = NewSignal(); var release = NewSignal();
+    var calls = new ConcurrentQueue<string>(); var renders = 0; var failBlue = true;
+    await using var queue = new ManagerImportQueue(async (_, _, token) =>
+    {
+      Interlocked.Increment(ref renders); rendering.TrySetResult(); await rendered.Task.WaitAsync(token);
+      return async (request, _, commitToken) =>
+      {
+        var group = request.TargetGroupId!; calls.Enqueue(group);
+        if (group == "blue" && failBlue)
+        {
+          committing.TrySetResult(); await release.Task.WaitAsync(commitToken);
+          throw new InvalidOperationException("Blue group was unavailable.");
+        }
+        return group;
+      };
+    }, state);
+    var red = await queue.EnqueueAsync(items, "red"); await rendering.Task;
+    var blue = await queue.EnqueueAsync(items, "blue");
+    var same = await queue.EnqueueAsync(items, "blue");
+    Require(blue.Enqueued == new WallpaperImportEnqueueResult(1, 0) && same.Enqueued == new WallpaperImportEnqueueResult(0, 1),
+      "Different groups were merged or the same source and group ran twice.");
+    using (var stored = JsonDocument.Parse(File.ReadAllBytes(state)))
+      Require(stored.RootElement.GetProperty("Jobs").GetArrayLength() == 2, "A late target was not durable during preparation.");
+    rendered.TrySetResult(); await committing.Task;
+    var green = await queue.EnqueueAsync(items, "green");
+    var other = await queue.EnqueueAsync(items, "orange");
+    await queue.CancelAsync(request => request.TargetGroupId == "orange");
+    Require((await other.Completion).Cancelled && (await red.Completion).ImportedCount == 1 &&
+      !blue.Completion.IsCompleted && !same.Completion.IsCompleted && !green.Completion.IsCompleted,
+      "Waiting for, or cancelling, a different target returned the wrong result.");
+    release.TrySetResult();
+    Require((await blue.Completion).Failures.Single().TargetGroupId == "blue" &&
+      (await same.Completion).Failures.Single().TargetGroupId == "blue" && (await green.Completion).ImportedCount == 1,
+      "A failed target either reported success or rolled back another target.");
+    await UntilAsync(() => !queue.Snapshot.IsBusy);
+    Require(renders == 1 && calls.SequenceEqual(new[] { "red", "blue", "green" }) &&
+      queue.Snapshot.CompletedTargets.SequenceEqual(new[] { "red", "green" }) && queue.Snapshot.FailedCount == 1,
+      "The queue rerendered one source, skipped a commit, or advertised a failed target.");
+    failBlue = false;
+    var retry = await queue.RetryFailedAsync();
+    Require((await retry.Completion).ImportedCount == 1 && calls.SequenceEqual(new[] { "red", "blue", "green", "blue" }),
+      "Failure retry did not target exactly the previously failed destination.");
+    report.Add("PASS one preparation across late destinations, durable targets, exact independent completion/cancel and failed-only retry");
+  }
+
+  private static async Task SharedFailureAsync(string root, List<string> report)
+  {
+    var source = Sources(root, 1); var entered = NewSignal(); var release = NewSignal();
+    var called = 0; var committed = new ConcurrentQueue<string>();
+    await using var queue = new ManagerImportQueue(async (_, _, token) =>
+    {
+      if (Interlocked.Increment(ref called) == 1)
+      {
+        entered.TrySetResult(); await release.Task.WaitAsync(token);
+        throw new InvalidDataException("Synthetic render failed.");
+      }
+      return (request, _, _) =>
+      { committed.Enqueue(request.TargetGroupId!); return Task.FromResult(request.TargetGroupId!); };
+    }, Path.Combine(root, "state.json"));
+    var one = await queue.EnqueueAsync(source, "one"); await entered.Task;
+    var two = await queue.EnqueueAsync(source, "two"); release.TrySetResult();
+    Require((await one.Completion).Failures.Single().TargetGroupId == "one" &&
+      (await two.Completion).Failures.Single().TargetGroupId == "two" && called == 1 && queue.Snapshot.FailedCount == 2,
+      "A common render failure was retried or skipped one of the waiting groups.");
+    var retry = await queue.RetryFailedAsync();
+    Require((await retry.Completion).ImportedCount == 2 && called == 2 && committed.SequenceEqual(new[] { "one", "two" }) &&
+      queue.Snapshot.FailedCount == 0, "Retry did not reprepare once and save both original targets.");
+    report.Add("PASS a shared render failure reaches every current target and an immediate retry uses one fresh render");
+  }
+
+  private static void FailureRecovery(string root, List<string> report)
+  {
+    var items = Sources(root, 66); var state = Path.Combine(root, "queue", "state.json");
+    var first = new ManagerImportQueue(state, (request, _, _) =>
+      request.Item == items[^1] ? Task.CompletedTask : throw new InvalidDataException("预期的导入失败"));
+    try
+    {
+      var result = Pump(Pump(first.EnqueueAsync(items, "original")).Completion);
+      Pump(first.CancelAsync());
+      Require(result.ImportedCount == 1 && result.Failures.Count == 65 && first.Snapshot.Failures.Count == 65,
+        "Stopping the queue lost failure history or the first page was mistaken for the total.");
+    }
+    finally { Pump(first.DisposeAsync().AsTask()); }
+    var attempts = new ConcurrentQueue<WallpaperImportRequest>();
+    var queue = new ManagerImportQueue(state, (request, _, _) =>
+    {
+      attempts.Enqueue(request);
+      if (request.Item == items[64]) throw new InvalidDataException("预期的重试失败");
+      return Task.CompletedTask;
+    });
+    Pump(queue.InitializeAsync());
+    var bridge = new QueueBridge(queue); var bitmap = Image();
+    var window = new WallpaperImportWindow(null, new(false), _ => Task.FromResult<IReadOnlyList<WallpaperEngineItem>>(items), bridge,
+      loadPreview: (_, _) => Task.FromResult<Imaging.BitmapSource?>(bitmap));
+    void Click(string name) => Named<Controls.Button>(window, name)
+      .RaiseEvent(new Wpf.RoutedEventArgs(Controls.Primitives.ButtonBase.ClickEvent));
+    try
+    {
+      Pump(window.InitializeAsync()); Pump(window.PreviewsReady);
+      Require(queue.Snapshot.FailedCount == 65 && queue.Snapshot.Failures.Count == 65 &&
+        Named<Controls.Button>(window, "ImportFailuresButton").Content.ToString()!.Contains("65"),
+        "The restarted failure list or button count was truncated.");
+      Click("ImportFailuresButton");
+      var view = window.RootView; window.Content = null; Layout(view, new(620, 456));
+      var rows = Named<Controls.ItemsControl>(window, "ImportFailures");
+      Require(rows.Items.Count == WallpaperImportWindow.FailurePageSize && !Named<Controls.Button>(window, "PreviousFailurePage").IsEnabled,
+        "The first failure page was not bounded.");
+      Click("NextFailurePage"); Click("PreviousFailurePage");
+      for (var page = 1; page < 4; page++) Click("NextFailurePage");
+      Layout(view, new(620, 456));
+      Require(rows.Items.Count == 5 && !Named<Controls.Button>(window, "NextFailurePage").IsEnabled &&
+        Descendants<Controls.TextBlock>(rows).Any(text => text.Text.Contains(items[64].Name) && text.Text.Contains("original")),
+        "The last page omitted failed requests or their original targets.");
+      Click("RetryImportFailures");
+      PumpUntil(() => !queue.Snapshot.IsBusy && queue.Snapshot.FailedCount == 1); Drain();
+      Require(attempts.Count == 65 && attempts.All(request => request.TargetGroupId == "original") &&
+        attempts.Select(request => request.Item).SequenceEqual(items.Take(65)) &&
+        Named<Controls.TextBlock>(window, "ImportQueueStatus").Text.Contains("original"),
+        "Retry reprocessed successes, changed groups, or omitted committed targets from the UI.");
+      Click("ImportFailuresButton"); Click("ClearImportFailures");
+      PumpUntil(() => queue.Snapshot.FailedCount == 0); Drain();
+      Require(queue.Snapshot.CompletedCount == 64 && attempts.Count == 65 && items.All(item => File.Exists(item.MediaPath)),
+        "Clearing failures affected successful entries or source files.");
+    }
+    finally { Pump(window.StopAsync()); Pump(queue.DisposeAsync().AsTask()); }
+    using var saved = JsonDocument.Parse(File.ReadAllBytes(state));
+    Require(saved.RootElement.GetProperty("Jobs").GetArrayLength() == 0, "Cleared failures remained on disk.");
+    report.Add("PASS 65 failures across restart and four pages, retry to original group, completion message and durable clear");
   }
 
   private static async Task RestartAndCancellationAsync(string root, List<string> report)
@@ -115,7 +251,11 @@ internal static class ManagerA12ImportSelfTest
   private static async Task StrictStateAsync(string root, List<string> report)
   {
     var items = Sources(root, 1);
+    var entry = new { Request = new WallpaperImportRequest(items[0], "first"), Error = (string?)"old failure" };
     foreach (var (name, text) in new[] { ("duplicate", "{\"Version\":1,\"Version\":1,\"Jobs\":[]}"),
+      ("target", JsonSerializer.Serialize(new { Version = 2, Jobs = new[] { entry, entry } })),
+      ("null-job", "{\"Version\":2,\"Jobs\":[null]}"),
+      ("count", "{\"Version\":2,\"Jobs\":[" + string.Join(',', Enumerable.Repeat("null", ManagerImportQueue.MaximumJobs + 1)) + "]}"),
       ("unknown", "{\"Version\":1,\"Jobs\":[],\"Other\":true}"), ("version", "{\"Version\":99,\"Jobs\":[]}") })
     {
       var path = Path.Combine(root, name, "state.json"); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path, text);
@@ -130,8 +270,31 @@ internal static class ManagerA12ImportSelfTest
       try { await queue.EnqueueAsync(new[] { items[0] with { RelativePath = "../escape.mp4" } }, null); }
       catch (InvalidDataException) { rejected = true; }
       Require(rejected && !File.Exists(Path.Combine(root, "safe", "state.json")), "A path-escape request was persisted.");
+      var escapedName = new string('雪', 512);
+      var tooLarge = Enumerable.Range(1, 3000).Select(index =>
+      {
+        var item = items[0]; var id = index.ToString(); var folder = Path.Combine(item.WorkshopRoot, id);
+        return item with { WorkshopId = id, ProjectDirectory = folder, MediaPath = Path.Combine(folder, item.RelativePath), Name = escapedName };
+      });
+      rejected = false;
+      try { await queue.EnqueueAsync(tooLarge, "many"); } catch (InvalidDataException) { rejected = true; }
+      Require(rejected && !queue.Snapshot.IsBusy && !File.Exists(Path.Combine(root, "safe", "state.json")),
+        "An oversized request containing escaped text leaked into the active or saved queue.");
     }
-    report.Add("PASS strict version/unknown/duplicate manifest rejection, original bytes retained and path-escape enqueue refused");
+    var legacy = Path.Combine(root, "legacy", "state.json"); Directory.CreateDirectory(Path.GetDirectoryName(legacy)!);
+    File.WriteAllText(legacy, JsonSerializer.Serialize(new { Version = 1, Jobs = new[]
+      { entry, new { Request = new WallpaperImportRequest(Sources(root, 2)[1], "second"), Error = (string?)null } } }));
+    var groups = new ConcurrentQueue<string?>();
+    await using (var restored = new ManagerImportQueue(legacy, (request, _, _) =>
+      { groups.Enqueue(request.TargetGroupId); return Task.CompletedTask; }))
+    {
+      await restored.InitializeAsync(); await UntilAsync(() => !restored.Snapshot.IsBusy);
+      Require(groups.SequenceEqual(new[] { "second" }) && restored.Snapshot.FailedCount == 1,
+        "A version-one queue did not distinguish pending work from historical failures.");
+      await (await restored.RetryFailedAsync()).Completion;
+      Require(groups.SequenceEqual(new[] { "second", "first" }), "A legacy retry changed the target group.");
+    }
+    report.Add("PASS v1 pending/failed migration, strict version/unknown/duplicate/size rejection, original bytes retained and path-escape refused");
   }
 
   private static void WindowLifetime(string root, List<string> report)
@@ -187,6 +350,8 @@ internal static class ManagerA12ImportSelfTest
     var sources = Sources(root, 1); var library = Path.Combine(root, "local"); Directory.CreateDirectory(library);
     var local = Path.Combine(library, "keep current.png"); SaveImage(local);
     var settings = new AppSettings { LibraryPath = library }; var group = WallpaperLibraryState.CreateGroup(settings, "Keep");
+    var second = WallpaperLibraryState.CreateGroup(settings, "Second");
+    var disappearing = WallpaperLibraryState.CreateGroup(settings, "Deleted while pending");
     var localItem = new WallpaperItem(local, "keep current", ".png", WallpaperKind.Image, new FileInfo(local).Length, File.GetLastWriteTimeUtc(local));
     WallpaperLibraryState.AddToGroup(settings, group.Id, localItem);
     var store = new SettingsStore(Path.Combine(root, "settings.json")); store.Save(settings);
@@ -222,6 +387,20 @@ internal static class ManagerA12ImportSelfTest
         ReferenceEquals(model.SelectedWallpaper, selected) && host.Applies == 0,
         "Removing a pending source was undone by a late import callback or touched an unrelated preview.");
       report.Add("PASS real VM deferred commit merges newest library settings, preserves search/group/draft and removal cancels late resurrection");
+      foreach (var destination in new[] { group, disappearing, second })
+      {
+        model.SelectedGroup = model.Groups.Single(value => value.Id == destination.Id);
+        Require(Pump(model.EnqueueWallpaperEngineAsync(sources)).AddedCount == 1, "VM collapsed a new destination.");
+      }
+      Pump(model.DeleteGroupAsync(model.Groups.Single(value => value.Id == disappearing.Id)));
+      PumpUntil(() => { callbacks.Drain(); return !model.IsImportQueueBusy; }); callbacks.Drain();
+      var stored = store.Load(); var key = WallpaperLibraryState.KeyFor(imported.Item);
+      Require(stored.WallpaperEngineImports.Count == 1 &&
+        new[] { group.Id, second.Id }.All(id => stored.LibraryGroups.Single(value => value.Id == id).WallpaperKeys.Contains(key)) &&
+        model.ImportQueueStatus.CompletedTargets.SequenceEqual(new[] { "Still selected", "Second" }) &&
+        model.ImportQueueStatus.Failures.Single().TargetGroupId == disappearing.Id,
+        "Committed memberships or current names were lost, or the VM reported success for a deleted target.");
+      report.Add("PASS real VM persisted both groups, one media reference and a separate error for the deleted group");
     }
     finally { Pump(model.StopImportQueueAsync()); callbacks.Drain(); model.Dispose(); }
   }
@@ -273,6 +452,8 @@ internal static class ManagerA12ImportSelfTest
     public async Task<WallpaperImportEnqueueResult> EnqueueWallpaperEngineAsync(IReadOnlyList<WallpaperEngineItem> items, CancellationToken cancellationToken = default) =>
       (await _queue.EnqueueAsync(items, null, cancellationToken)).Enqueued;
     public Task CancelWallpaperImportsAsync() => _queue.CancelAsync();
+    public Task RetryFailedImportsAsync() => _queue.RetryFailedAsync();
+    public Task ClearFailedImportsAsync() => _queue.ClearFailedAsync();
   }
   private sealed class FakeHost : IWallpaperHost
   {
@@ -310,6 +491,8 @@ internal sealed class ImportQueueUiFixture : IWallpaperImportQueue, INotifyPrope
   }
   public void Publish(WallpaperImportQueueSnapshot snapshot)
   { ImportQueueStatus = snapshot; if (!snapshot.IsBusy) _pending.Clear(); ImportQueueChanged?.Invoke(this, snapshot); }
+  public Task RetryFailedImportsAsync() => throw new NotSupportedException();
+  public Task ClearFailedImportsAsync() => throw new NotSupportedException();
   public void SetReserved(bool reserved)
   { CanEnqueueImports = !reserved; PropertyChanged?.Invoke(this, new(nameof(CanEnqueueImports))); }
 }

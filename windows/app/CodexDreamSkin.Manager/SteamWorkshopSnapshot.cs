@@ -63,7 +63,16 @@ internal static class SteamWorkshopSnapshot
   {
     if (!GetFileInformationByHandle(handle, out var info)) throw new Win32Exception(Marshal.GetLastWin32Error());
     if ((info.Attributes & (0x400u | 0x10u)) != 0) throw new InvalidDataException("Steam 下载记录不能使用目录或重定向文件。");
-    var path = new StringBuilder(32768); var length = GetFinalPathNameByHandle(handle, path, path.Capacity, 0);
+    // Nearly all paths fit the ordinary buffer, including the drive prefix.
+    // Keep the original long-path capacity available without allocating it on
+    // every handle check for a short Steam library path.
+    var path = new StringBuilder(Math.Clamp(expected.Length + 8, 260, 32768));
+    var length = GetFinalPathNameByHandle(handle, path, path.Capacity, 0);
+    if (length >= path.Capacity && path.Capacity < 32768)
+    {
+      path = new StringBuilder(32768);
+      length = GetFinalPathNameByHandle(handle, path, path.Capacity, 0);
+    }
     if (length == 0 || length >= path.Capacity) throw new IOException("无法确认 Steam 下载记录的最终位置。");
     var actual = path.ToString(); if (actual.StartsWith(@"\\?\", StringComparison.Ordinal)) actual = actual[4..];
     if (!Path.GetFullPath(actual).Equals(Path.GetFullPath(expected), StringComparison.OrdinalIgnoreCase)) throw new SteamWorkshopBusyException();

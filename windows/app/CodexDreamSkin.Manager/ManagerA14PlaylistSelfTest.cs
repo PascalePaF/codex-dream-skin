@@ -131,7 +131,7 @@ internal static class ManagerA14PlaylistSelfTest
       CheckWindowTransitions(model, host, clock);
       report.Add("PASS live pause state, a transiently unavailable target, exact retry, manual pause and permanent errors");
       ValidateLargeCatalog(root, paths[0]);
-      report.Add("PASS a 505-file physical group can include members beyond the 500 visible-card bound; no official process, real input or desktop HWND");
+      report.Add("PASS the physical library and playback see all 505 files in the same order; no official process, real input or desktop HWND");
       Require(!window.IsVisible && new System.Windows.Interop.WindowInteropHelper(window).Handle == IntPtr.Zero,
         "Playlist test created a real window.");
     }
@@ -216,7 +216,11 @@ internal static class ManagerA14PlaylistSelfTest
     for (var i = 0; i < 505; i++) File.Copy(source, Path.Combine(big, i + ".png"));
     var catalog = new WallpaperCatalog();
     var normal = catalog.LoadAsync(big, null); var complete = catalog.LoadForPlaylistAsync(big, null, default);
-    Pump(Task.WhenAll(normal, complete)); Require(normal.Result.Count == 500 && complete.Result.Count == 505, "Playlist inherited the card cap.");
+    Pump(Task.WhenAll(normal, complete));
+    Require(normal.Result.Count == 505 && complete.Result.Count == 505 &&
+      normal.Result.Select(item => item.Path).SequenceEqual(complete.Result.Select(item => item.Path)) &&
+      normal.Result.Select(item => item.Path).ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(Directory.GetFiles(big)),
+      "Physical library and playback disagreed or dropped files beyond the old 500-card boundary.");
   }
   private static void CheckLayout(ManagerWindow window, Wpf.FrameworkElement view)
   {
