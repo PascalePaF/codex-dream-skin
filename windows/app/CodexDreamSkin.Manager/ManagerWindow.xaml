@@ -842,7 +842,12 @@
           <TextBlock x:Name="SettingsPerformanceHeading" Text="性能控制" Style="{StaticResource SettingsHeading}" />
           <Border x:Name="PerformanceSection" Style="{StaticResource SettingsSection}">
             <StackPanel>
+              <CheckBox x:Name="AdaptivePlaybackCheckBox" Content="智能调节动态壁纸性能" IsChecked="{Binding AdaptivePlayback, Mode=TwoWay}"
+                        ToolTip="根据持续负载、窗口大小和供电情况选择片源。关闭后沿用手动选项。" />
+              <TextBlock x:Name="PlaybackDecisionText" Text="{Binding PlaybackDecision}" Foreground="{DynamicResource MutedBrush}"
+                         TextWrapping="Wrap" FontSize="12" LineHeight="19" Margin="23,6,0,14" />
               <CheckBox x:Name="LowGpuPlaybackCheckBox" Content="低 GPU 动态壁纸播放" IsChecked="{Binding LowGpuPlayback, Mode=TwoWay}"
+                        IsEnabled="{Binding CanSetManualPlayback}"
                         ToolTip="兼容的 H.264 视频使用长边不超过 1280 像素的副本。有音轨时需在壁纸高级设置中静音。开启声音、原始大小或平铺时保留原片。" Margin="0,0,0,16" />
               <CheckBox x:Name="ResourceUsageCheckBox" Content="显示管理器 CPU、GPU 和内存占用" IsChecked="{Binding ShowManagerResourceUsage, Mode=TwoWay}"
                         ToolTip="关闭后停止占用率采样并收起左下角读数。" Margin="0,0,0,18" />
@@ -856,17 +861,38 @@
           <TextBlock x:Name="SettingsCacheHeading" Text="缓存管理" Style="{StaticResource SettingsHeading}" />
           <Border x:Name="CacheSection" Style="{StaticResource SettingsSection}">
             <StackPanel>
-              <TextBlock Text="{Binding CacheSummary}" TextWrapping="Wrap" />
+              <TextBlock Text="{Binding CacheSummary}" TextWrapping="Wrap" LineHeight="22" />
               <TextBlock Text="{Binding CacheDirectory}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,10,0,0" />
               <local:DraftNumberSlider x:Name="CacheLimitEditor" Label="自动生成缓存上限" Minimum="1" Maximum="1024" Step="1" DecimalPlaces="0" Suffix=" GiB"
                   Value="{Binding CacheLimitGiB, Mode=TwoWay}" Margin="0,20,0,0" MaxWidth="360" HorizontalAlignment="Left" Width="320" ValidationFailed="OnAdvancedValidationFailed" />
-              <TextBlock Text="保留壁纸库和当前使用的文件。清理的闲置项目将暂缓自动生成，可随时恢复；源壁纸不受影响。" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,12,0,0" />
+              <DockPanel Margin="0,18,0,0" IsEnabled="{Binding CanManageCache}">
+                <ComboBox DockPanel.Dock="Right" Width="128" ItemsSource="{Binding CacheAges}" DisplayMemberPath="Title"
+                          SelectedValuePath="Value" SelectedValue="{Binding MinimumCacheAge, Mode=TwoWay}"
+                          ToolTip="按缓存文件最后修改时间筛选" AutomationProperties.Name="缓存保留期限" />
+                <TextBlock Text="清理范围" FontWeight="SemiBold" VerticalAlignment="Center" />
+              </DockPanel>
+              <CheckBox Content="包含来源可核实的闲置场景成品" IsEnabled="{Binding CanManageCache}"
+                        IsChecked="{Binding IncludeSceneCache, Mode=TwoWay}" Margin="0,14,0,0"/>
+              <TextBlock Text="默认只选闲置节能副本和超过 24 小时的临时文件。保留库内成品、播放中的文件及无法核实来源的场景。"
+                         TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="12" LineHeight="19" Margin="0,9,0,0" />
               <WrapPanel Margin="0,18,0,0">
-                <Button Content="刷新占用" Click="OnRefreshCache" IsEnabled="{Binding CanManageCache}" Margin="0,0,10,8" />
-                <Button Content="清理闲置缓存" Click="OnCleanCache" IsEnabled="{Binding CanManageCache}" Margin="0,0,10,8" />
+                <Button x:Name="ReviewCacheButton" Content="检查占用" Click="OnRefreshCache" IsEnabled="{Binding CanManageCache}" Margin="0,0,10,8" />
+                <Button Content="取消检查" Click="OnCancelCacheInspection" Margin="0,0,10,8" Visibility="{Binding InspectingCache, Converter={StaticResource BoolVisibility}}" />
                 <Button Content="打开缓存目录" Click="OnOpenGeneratedFolder" Margin="0,0,10,8" />
                 <Button Content="重新生成已清理项目" Click="OnResumeCleaned" IsEnabled="{Binding CanManageCache}" Margin="0,0,0,8" />
               </WrapPanel>
+              <Border x:Name="CleanupConfirmation" Background="{DynamicResource SelectionBrush}" CornerRadius="10" Margin="0,6,0,0" Padding="14"
+                      Visibility="{Binding HasCleanupPreview, Converter={StaticResource BoolVisibility}}">
+                <StackPanel>
+                  <TextBlock Text="{Binding CleanupNotice}" TextWrapping="Wrap" FontWeight="SemiBold" />
+                  <TextBlock Text="已清理的场景会暂缓自动生成。此操作无法撤销。" Margin="0,6,0,10" TextWrapping="Wrap" FontSize="12" />
+                  <WrapPanel>
+                    <Button x:Name="ConfirmCleanupButton" Content="确认清理" Click="OnCleanCache" IsEnabled="{Binding CanManageCache}"
+                            Style="{StaticResource DangerButton}" Margin="0,0,8,0" />
+                    <Button Content="取消" Click="OnDismissCleanup" />
+                  </WrapPanel>
+                </StackPanel>
+              </Border>
               <TextBlock Text="{Binding CacheResult}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,8,0,0" />
               <local:WallpaperHealthPanel Margin="0,20,0,0" />
             </StackPanel>
@@ -919,6 +945,10 @@
           </Border>
           <TextBlock x:Name="SettingsStatusbarHeading" Text="Codex 状态栏" Style="{StaticResource SettingsHeading}" />
           <Border Style="{StaticResource SettingsSection}"><local:CodexStatusbarSettingsPanel /></Border>
+          <TextBlock x:Name="SettingsScheduleHeading" Text="定时壁纸" Style="{StaticResource SettingsHeading}" />
+          <local:WallpaperSchedulePanel x:Name="SchedulePanel" />
+          <TextBlock x:Name="SettingsMigrationHeading" Text="配置迁移" Style="{StaticResource SettingsHeading}" />
+          <Border Style="{StaticResource SettingsSection}"><local:WallpaperMigrationPanel x:Name="MigrationPanel" /></Border>
           <TextBlock x:Name="SettingsThemesHeading" Text="已保存主题" Style="{StaticResource SettingsHeading}" />
           <Border x:Name="SavedThemesSection" Style="{StaticResource SettingsSection}"><Button Content="已保存主题" HorizontalAlignment="Left" Click="OnSavedThemes" /></Border>
           <Border x:Name="SettingsEndSpacing" Height="0" IsHitTestVisible="False" />

@@ -99,7 +99,7 @@ internal static class ManagerA13SettingsSelfTest
     var scroll = Named<Controls.ScrollViewer>(fixture, "SettingsScroll");
     var contents = Named<Controls.StackPanel>(fixture, "SettingsContents");
     Require(window.SettingsNavigationEntries.Select(item => item.Label).SequenceEqual(
-      new[] { "自动生成", "性能控制", "缓存管理", "软件更新", "壁纸库", "管理器", "Codex 状态栏", "已保存主题" }),
+      new[] { "自动生成", "性能控制", "缓存管理", "软件更新", "壁纸库", "管理器", "Codex 状态栏", "定时壁纸", "配置迁移", "已保存主题" }),
       "Settings outline is missing or duplicates existing categories.");
     Require(outline.Focusable && System.Windows.Input.KeyboardNavigation.GetTabNavigation(outline) == System.Windows.Input.KeyboardNavigationMode.Once,
       "The outline cannot participate in standard ListBox keyboard navigation.");
@@ -151,7 +151,7 @@ internal static class ManagerA13SettingsSelfTest
         Render(fixture.View, size, 144, "codex-a13-settings-" + (light ? "light" : "dark") + "-1040-150dpi.png");
       }
     }
-    report.Add("PASS eight real outline selections / anchored content / manual scroll highlight / fixed header and index / 1040 narrow-pane and 1380 layouts / both light and dark modes / 150-DPI renders / unchanged settings and wallpaper draft");
+    report.Add("PASS ten real outline selections / anchored content / manual scroll highlight / fixed header and index / 1040 narrow-pane and 1380 layouts / both light and dark modes / 150-DPI renders / unchanged settings and wallpaper draft");
   }
 
   private static void CheckPendingEdits(Fixture fixture, List<string> report)

@@ -165,7 +165,7 @@ internal static class ManagerWallpaperScheduleSelfTest
     report.Add("PASS disabled by default, explicit activation, isolated snapshot, collisions, stable wall clock and group rotation");
 
     now = monday.AddDays(1).AddHours(8);
-    model.NotifyManualWallpaperAction(); Fixture.Pump(model.ApplyAsync());
+    Fixture.Pump(model.ApplyAsync());
     before = host.Played.Count; Tick(1, 8);
     Require(host.Played.Count == before, "A manual choice was overwritten within its minute.");
     Fixture.Pump(model.TogglePauseAsync()); Tick(1, 12); Fixture.Pump(model.TogglePauseAsync()); Tick(1, 12);
@@ -199,7 +199,7 @@ internal static class ManagerWallpaperScheduleSelfTest
     host.Hold(); now = monday.AddDays(3).AddHours(19);
     pending = model.TickWallpaperScheduleAsync(); Fixture.Pump(host.Entered);
     Require(!model.CanReserveUpdate, "A scheduled apply overlapped an update.");
-    model.NotifyManualWallpaperAction(); Fixture.Pump(model.RemoveAsync()); host.Release(); Fixture.Pump(pending); Tick(3, 19);
+    Fixture.Pump(model.RemoveAsync()); host.Release(); Fixture.Pump(pending); Tick(3, 19);
     Require(!host.IsActive && host.MaxConcurrent == 1 && host.Played.Count == before + 2, "A removed wallpaper reappeared.");
     Fixture.Pump(model.RemoveLibraryItemAsync(Card(0))); Tick(4, 8);
     Require(!host.IsActive && model.ScheduleError && File.Exists(paths[0]), "An excluded source was used or deleted.");

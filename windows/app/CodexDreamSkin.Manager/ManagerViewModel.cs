@@ -221,7 +221,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       recover: (item, token) => service.GetPreviewWallpaperAsync(item, token, WallpaperMediaMode.Still));
     _fileRemoval = fileRemoval ?? new WallpaperFileRemoval(Path.Combine(service.NativeDataRoot, "file-removal-journal"));
     _settings = store.Load();
-    _service.SetLowGpuPlayback(_settings.LowGpuPlayback);
+    InitializePlaybackPolicy();
     _draft = WallpaperPresentation.Default;
     _presentationStore = new WallpaperPresentationProfiles(Path.Combine(service.NativeDataRoot, "wallpaper-presentations.json"));
     try { _presentations = _presentationStore.Load(); }
@@ -676,8 +676,10 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   {
     _stoppingGeneration = true; NotifyAutoRenderProperties();
     _wallpaperHealth?.Cancel();
+    CancelCacheInspection();
+    _scheduleCancellation?.Cancel();
     StopPlaylist();
-    await _playlistWork;
+    await Task.WhenAll(_playlistWork, _scheduleWork);
     var failures = new List<Exception>();
     async Task Stop(Func<Task> action)
     {
@@ -1130,6 +1132,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   public async Task ApplyAsync()
   {
     if (!CanApply || _disposed) return;
+    NotifyManualWallpaperAction();
     _playbackIntent++;
     DismissPlaylistChoice();
     FinishSettingsEdit();
@@ -1205,16 +1208,21 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     }
   }
 
-  public Task TogglePauseAsync() => RunOperationAsync(
-    () => _service.SetPausedAsync(!IsPaused, _lifetime.Token), IsPaused ? "壁纸已恢复。" : "壁纸已暂停。");
+  public Task TogglePauseAsync()
+  {
+    NotifyManualWallpaperAction();
+    return RunOperationAsync(() => _service.SetPausedAsync(!IsPaused, _lifetime.Token), IsPaused ? "壁纸已恢复。" : "壁纸已暂停。");
+  }
   public Task RemoveAsync()
   {
+    NotifyManualWallpaperAction();
     _playbackIntent++;
     StopPlaylist();
     return RunOperationAsync(() => _service.RemoveWallpaperAsync(_lifetime.Token), "已移除壁纸。", clearApplyFailure: true);
   }
   public Task RestoreAsync()
   {
+    NotifyManualWallpaperAction();
     _playbackIntent++;
     StopPlaylist();
     var profileFailure = ClearDraft(resetPresentation: true);
@@ -1260,6 +1268,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     if ((_workshopGridDirty || _pendingGeneratedScenes.Count > 0) && _sceneReferenceSync.IsCompleted && DateTime.UtcNow >= _nextSceneReferenceSyncUtc)
       _ = RetryGeneratedSceneSyncAsync();
     if (_disposed) return;
+    RefreshPlaybackDecision();
     var status = _service.GetStatus();
     ClientRunning = status.CodexRunning;
     _runtimeStatusError = !string.IsNullOrWhiteSpace(status.RuntimeError);
@@ -1537,6 +1546,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     else Changed(nameof(PlaylistGroupName));
     Changed(nameof(HasBatchMoveTargets));
     Changed(nameof(SelectedGroup));
+    Changed(nameof(ScheduleRows));
   }
   private void ClearSearch()
   {

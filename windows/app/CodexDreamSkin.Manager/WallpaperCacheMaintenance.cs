@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -18,9 +17,10 @@ internal sealed record WallpaperCacheCleanupResult(int DeletedFiles, long FreedB
 
 // Intentionally flat and allow-listed. User sources, profiles, saved-scene
 // metadata and the native host's original media copies are outside these roots.
-internal sealed class WallpaperCacheMaintenance
+internal sealed partial class WallpaperCacheMaintenance
 {
   private const int MaximumFiles = 100000;
+  private const long MaximumDigestFile = 128L * 1024 * 1024;
   private static readonly Regex MediaName = new("^[a-fA-F0-9]{64}\\.(png|mp4|webm)$", RegexOptions.CultureInvariant);
   private static readonly Regex SceneTemporary = new("^\\.(render-[a-fA-F0-9]{32}\\.tmp\\.png|video-[a-fA-F0-9]{32}\\.tmp\\.mp4|(capture|manifest|video-manifest)-[a-fA-F0-9]{32}\\.tmp)$", RegexOptions.CultureInvariant);
   private static readonly Regex SourceTemporary = new("^\\.source-video-[a-fA-F0-9]{32}\\.tmp$", RegexOptions.CultureInvariant);
@@ -69,7 +69,7 @@ internal sealed class WallpaperCacheMaintenance
         var temp = (name == "scene-renders" ? SceneTemporary : SourceTemporary).IsMatch(file.Name);
         var protect = protectedSet.Contains(Local(file.FullName));
         var digest = media ? file.Name[..64] : null;
-        var safe = (media || temp) && !protect && facts.Links == 1;
+        var safe = (temp || (media && facts.Length <= MaximumDigestFile)) && !protect && facts.Links == 1;
         entries.Add(new(file.FullName, facts.Length, facts.Modified, facts.Volume, facts.Identity, digest, temp, protect, safe));
         total = checked(total + facts.Length);
         if (media) { if (file.Extension.Equals(".png", StringComparison.OrdinalIgnoreCase)) images += facts.Length; else videos += facts.Length; }
@@ -130,10 +130,8 @@ internal sealed class WallpaperCacheMaintenance
         if (entry.Digest is not null)
         {
           using var stream = new FileStream(handle, FileAccess.Read);
-          if (stream.Length > 128L * 1024 * 1024) { skipped.Add(entry.Path); continue; }
-          using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256); var buffer = new byte[128 * 1024]; int read;
-          while ((read = stream.Read(buffer)) > 0) { token.ThrowIfCancellationRequested(); hash.AppendData(buffer, 0, read); }
-          if (!Convert.ToHexString(hash.GetHashAndReset()).Equals(entry.Digest, StringComparison.OrdinalIgnoreCase))
+          if (stream.Length > MaximumDigestFile) { skipped.Add(entry.Path); continue; }
+          if (!MatchesDigest(stream, entry.Digest, token))
           { skipped.Add(entry.Path); continue; }
           token.ThrowIfCancellationRequested(); _ = Facts(handle, entry.Path);
           MarkDeleted(handle);
@@ -206,7 +204,7 @@ internal sealed class WallpaperCacheMaintenance
       var facts = Facts(handle, file.FullName);
       protect |= temporary && DateTime.UtcNow - file.LastWriteTimeUtc < TimeSpan.FromDays(1);
       return new(file.FullName, facts.Length, facts.Modified, facts.Volume, facts.Identity,
-        temporary ? null : WallpaperPlaybackProxy.OutputDigest(file.Name), temporary, protect, !protect && facts.Links == 1);
+        temporary ? null : WallpaperPlaybackProxy.OutputDigest(file.Name), temporary, protect, !protect && facts.Links == 1 && (temporary || facts.Length <= MaximumDigestFile));
     }
     catch (Win32Exception error) when (error.NativeErrorCode is 32 or 33 or 5)
     {

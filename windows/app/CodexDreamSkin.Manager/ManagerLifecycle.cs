@@ -49,6 +49,7 @@ public partial class ManagerWindow
   {
     if (!Dispatcher.CheckAccess()) return Dispatcher.Invoke(CanInstallUpdate);
     return !_disposed && !_exitRequested && _viewModel.CanReserveUpdate && !AdvancedPanel.HasPendingTextEdit && !PlaylistPanel.HasPendingTextEdit &&
+      !SchedulePanel.HasPendingTextEdit && !MigrationPanel.HasPendingPreview &&
       _nativePickerDepth == 0 && !System.Windows.Interop.ComponentDispatcher.IsThreadModal &&
       System.Windows.Application.Current?.Windows.Cast<Window>().Any(window => window != this && window.IsVisible) != true &&
       System.Windows.Input.Mouse.Captured is null &&

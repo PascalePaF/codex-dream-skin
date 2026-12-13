@@ -285,6 +285,13 @@ internal sealed class SettingsStore
     }
   }
 
+  internal void VerifyCacheBaseline()
+  {
+    lock (StorageLock)
+      if (!_hasBaseline || !MatchesBaseline(ReadExisting()))
+        throw new IOException("壁纸库已在其他位置更改，请重新打开管理器后再检查缓存。");
+  }
+
   private void RememberBaseline(byte[]? bytes)
   {
     _baselineHash = bytes is null ? null : SHA256.HashData(bytes);

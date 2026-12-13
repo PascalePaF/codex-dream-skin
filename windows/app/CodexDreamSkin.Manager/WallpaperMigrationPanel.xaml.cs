@@ -6,6 +6,7 @@ namespace CodexDreamSkin.Manager;
 public partial class WallpaperMigrationPanel : System.Windows.Controls.UserControl
 {
   private ManagerMigrationPreview? _preview;
+  internal bool HasPendingPreview => _preview is not null || _work is not null;
   private CancellationTokenSource? _work;
 
   public WallpaperMigrationPanel() => InitializeComponent();

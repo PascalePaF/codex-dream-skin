@@ -71,7 +71,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     _theme = new ManagerTheme(viewModel.IsLightTheme);
     _previewSurface = previewCacheRoot is null ? new WallpaperPreviewSurface() : new WallpaperPreviewSurface(previewCacheRoot);
     _previewSurface.AllowAudio = false;
-    _previewSurface.SetLowGpuPlayback(viewModel.LowGpuPlayback);
+    _previewSurface.SetPlaybackPolicy(viewModel.EffectiveLowGpuPlayback, viewModel.AdaptivePlayback);
     InitializeComponent();
     InitializePreviewResources();
     Deactivated += (_, _) => SetComparingOriginal(false);
@@ -117,7 +117,13 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
       new UiChoice<int>(15, "15 秒"), new UiChoice<int>(30, "30 秒") };
     RestorePaneLayout();
     _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
-    _statusTimer.Tick += (_, _) => { _viewModel.DisplaySession.EnsureSessionNotifications(); _viewModel.RefreshStatus(); UpdatePreviewPlayback(); };
+    _statusTimer.Tick += (_, _) =>
+    {
+      _viewModel.DisplaySession.EnsureSessionNotifications();
+      _viewModel.RefreshStatus();
+      _ = _viewModel.TickWallpaperScheduleAsync();
+      UpdatePreviewPlayback();
+    };
     _previewTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
     _previewTimer.Tick += (_, _) => UpdateOfficialPreview();
     _viewModel.PropertyChanged += ViewModelChanged;
@@ -163,7 +169,11 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     if (_startHidden && _enableTray) HideManager();
     await _viewModel.InitializeAsync();
     if (_disposed) return;
-    if (_enableTray) _statusTimer.Start();
+    if (_enableTray)
+    {
+      _statusTimer.Start();
+      _ = _viewModel.TickWallpaperScheduleAsync();
+    }
     UpdatePreview();
     UpdatePreviewVisibility();
   }
@@ -276,8 +286,8 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
 
   private void ViewModelChanged(object? sender, PropertyChangedEventArgs args)
   {
-    if (args.PropertyName == nameof(ManagerViewModel.LowGpuPlayback))
-      _previewSurface.SetLowGpuPlayback(_viewModel.LowGpuPlayback);
+    if (args.PropertyName is nameof(ManagerViewModel.EffectiveLowGpuPlayback) or nameof(ManagerViewModel.AdaptivePlayback))
+      _previewSurface.SetPlaybackPolicy(_viewModel.EffectiveLowGpuPlayback, _viewModel.AdaptivePlayback);
     if (args.PropertyName == nameof(ManagerViewModel.PlaylistRunning)) _playlistTimer.IsEnabled = _viewModel.PlaylistRunning;
     if (args.PropertyName == nameof(ManagerViewModel.IsApplying) && _viewModel.IsApplying) ApplicationProgress.ResetForApplication();
     if (args.PropertyName == nameof(ManagerViewModel.SelectedWallpaper) ||
@@ -294,7 +304,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     if (args.PropertyName == nameof(ManagerViewModel.IsSettingsPage))
     {
       SetComparingOriginal(false);
-      if (!_viewModel.IsSettingsPage) ClearSidebarNavigation();
+      if (!_viewModel.IsSettingsPage) { _viewModel.DismissCachePreview(); ClearSidebarNavigation(); }
       UpdateContentVisibility();
       UpdatePreview();
       if (IsVisible) UpdatePreviewVisibility();

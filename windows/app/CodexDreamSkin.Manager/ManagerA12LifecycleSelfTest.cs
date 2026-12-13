@@ -63,8 +63,10 @@ internal static class ManagerA12LifecycleSelfTest
       fixture.AssertCache(); fixture.AssertSettings(); fixture.AssertNoNativeCalls();
       // This file really is reclaimable. Its earlier survival must result from
       // the guard, not from accidentally building a permanently protected file.
+      await model.RefreshCacheAsync().WaitAsync(TimeSpan.FromSeconds(5));
+      Require(model.HasCleanupPreview && File.Exists(fixture.CacheFile), "Cleanup preview deleted data or offered no confirmation.");
       await model.CleanCacheAsync().WaitAsync(TimeSpan.FromSeconds(5));
-      Require(!File.Exists(fixture.CacheFile) && fixture.Scans == scans + 1 && !model.IsCacheBusy,
+      Require(!File.Exists(fixture.CacheFile) && fixture.Scans == scans + 2 && !model.IsCacheBusy,
         "Cleanup remained blocked after the lookup finished, or fixture media was not a real candidate.");
       fixture.AssertSettings(); fixture.AssertNoNativeCalls();
     }
@@ -176,8 +178,8 @@ internal static class ManagerA12LifecycleSelfTest
         image.Save(_themeImage, System.Drawing.Imaging.ImageFormat.Png);
       }
       _cacheBytes = File.ReadAllBytes(_themeImage);
-      var hash = Convert.ToHexString(SHA256.HashData(_cacheBytes)).ToLowerInvariant();
-      CacheFile = Path.Combine(cache, "scene-renders", hash + ".png"); File.WriteAllBytes(CacheFile, _cacheBytes);
+      CacheFile = Path.Combine(cache, "scene-renders", ".render-" + Guid.NewGuid().ToString("N") + ".tmp.png");
+      File.WriteAllBytes(CacheFile, _cacheBytes); File.SetLastWriteTimeUtc(CacheFile, DateTime.UtcNow.AddDays(-3));
       var workshop = Path.Combine(root, "Steam", "steamapps", "workshop", "content", "431960");
       var source = Path.Combine(workshop, "123456", "scene.pkg");
       Scene = new WallpaperCard(new WallpaperItem(source, "private scene", ".PKG", WallpaperKind.Scene, 0, DateTime.UtcNow,
