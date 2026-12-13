@@ -155,16 +155,13 @@
       <ColumnDefinition x:Name="LibraryColumn" Width="*" MinWidth="240" />
       <ColumnDefinition Width="8" />
       <ColumnDefinition x:Name="PreviewColumn" Width="330" MinWidth="285" />
-      <ColumnDefinition x:Name="AdvancedGutterColumn" Width="0" />
-      <ColumnDefinition x:Name="AdvancedColumn" Width="0" />
-      <ColumnDefinition x:Name="PlaylistGutterColumn" Width="0" />
-      <ColumnDefinition x:Name="PlaylistColumn" Width="0" />
+      <ColumnDefinition Width="Auto" />
     </Grid.ColumnDefinitions>
 
-    <Border x:Name="TitleBarFrame" Grid.ColumnSpan="9" Background="{DynamicResource CaptionBrush}">
+    <Border x:Name="TitleBarFrame" Grid.ColumnSpan="6" Background="{DynamicResource CaptionBrush}">
       <ContentControl x:Name="TitleBarHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
     </Border>
-    <Border Grid.ColumnSpan="9" Height="1" Background="{DynamicResource LineBrush}" VerticalAlignment="Bottom" IsHitTestVisible="False" />
+    <Border Grid.ColumnSpan="6" Height="1" Background="{DynamicResource LineBrush}" VerticalAlignment="Bottom" IsHitTestVisible="False" />
 
     <Border x:Name="SidebarPage" Grid.Row="1" Grid.Column="0" Grid.RowSpan="2" Background="{DynamicResource SurfaceBrush}"
             BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,1,0">
@@ -714,8 +711,9 @@
                       ToolTip="按住查看原图色彩，松开恢复当前预览" IsEnabled="{Binding CanCopyLook}"
                       Style="{StaticResource PanelCommand}" Margin="6,0,0,0" />
             <Button x:Name="CanvasFitButton" Content="全图" Style="{StaticResource PanelCommand}" Margin="6,0,0,0" Click="OnCanvasFit" ToolTip="缩放并居中，显示整个窗口" AutomationProperties.Name="显示完整预览" />
-            <CheckBox x:Name="CanvasHandTool" Content="手掌" IsChecked="True" Style="{StaticResource LibraryFilterChip}" Margin="6,0,0,0"
-                      Checked="OnCanvasHandChanged" Unchecked="OnCanvasHandChanged" ToolTip="按住左键拖动画布，也可按住鼠标中键拖动" AutomationProperties.Name="手掌平移工具" />
+            <CheckBox x:Name="CanvasHandTool" Content="手掌  M" IsChecked="True" Style="{StaticResource LibraryFilterChip}" Margin="6,0,0,0"
+                      Checked="OnCanvasHandChanged" Unchecked="OnCanvasHandChanged" ToolTip="按 M 切换手掌。放大后按住左键拖动，也可直接用鼠标中键拖动。"
+                      AutomationProperties.Name="手掌平移工具" AutomationProperties.AcceleratorKey="M" />
           </WrapPanel>
           <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right">
             <Button x:Name="ExpandedAdvancedButton" Content="高级" Click="OnToggleAdvanced" Style="{StaticResource PanelCommand}" Margin="8,0,6,0" />
@@ -790,16 +788,22 @@
       </Grid>
     </Border>
 
-    <Border x:Name="AdvancedDivider" Grid.Row="1" Grid.Column="5" Background="{DynamicResource CanvasBrush}" Visibility="Collapsed" />
-    <Border x:Name="AdvancedPage" Grid.Row="1" Grid.Column="6" Grid.RowSpan="2" Background="{DynamicResource SurfaceBrush}" Visibility="Collapsed"
-            BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0">
-      <local:AdvancedWallpaperPanel x:Name="AdvancedPanel" PlaylistRequested="OnPlaylistRequested" ResetRequested="OnResetAdvanced" ValidationFailed="OnAdvancedValidationFailed"
-          UndoRequested="OnUndoSettings" RedoRequested="OnRedoSettings" CopyLookRequested="OnCopyLook" PasteLookRequested="OnPasteLook"
-          SettingsEditStarted="OnSettingsEditStarted" SettingsEditCompleted="OnSettingsEditCompleted" />
-    </Border>
-
-    <local:WallpaperPlaylistPanel x:Name="PlaylistPanel" Grid.Row="1" Grid.Column="8" Grid.RowSpan="2" Visibility="Collapsed"
-                              CloseRequested="OnClosePlaylist" />
+    <!-- Keep a single instance of both editors when moving the group to its owned tool window. -->
+    <Grid x:Name="EditorPanels" Grid.Row="1" Grid.Column="5" Grid.RowSpan="2" Background="{DynamicResource CanvasBrush}">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition x:Name="AdvancedGutterColumn" Width="0" />
+        <ColumnDefinition x:Name="AdvancedColumn" Width="0" />
+        <ColumnDefinition x:Name="PlaylistGutterColumn" Width="0" />
+        <ColumnDefinition x:Name="PlaylistColumn" Width="0" />
+      </Grid.ColumnDefinitions>
+      <Border x:Name="AdvancedPage" Grid.Column="1" Background="{DynamicResource SurfaceBrush}" Visibility="Collapsed"
+              BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0">
+        <local:AdvancedWallpaperPanel x:Name="AdvancedPanel" PlaylistRequested="OnPlaylistRequested" ResetRequested="OnResetAdvanced" ValidationFailed="OnAdvancedValidationFailed"
+            UndoRequested="OnUndoSettings" RedoRequested="OnRedoSettings" CopyLookRequested="OnCopyLook" PasteLookRequested="OnPasteLook"
+            SettingsEditStarted="OnSettingsEditStarted" SettingsEditCompleted="OnSettingsEditCompleted" />
+      </Border>
+      <local:WallpaperPlaylistPanel x:Name="PlaylistPanel" Grid.Column="3" Visibility="Collapsed" CloseRequested="OnClosePlaylist" />
+    </Grid>
 
     <Border x:Name="SettingsPage" Grid.Row="1" Grid.Column="2" Grid.ColumnSpan="3" Background="{DynamicResource CanvasBrush}"
             Visibility="Collapsed" SizeChanged="OnSettingsPageSizeChanged">

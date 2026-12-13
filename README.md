@@ -6,7 +6,7 @@
 
 [English](README.en.md) · [下载安装包](https://github.com/PascalePaF/codex-dream-skin/releases) · [版本记录](CUSTOM_CHANGELOG.md) · [问题反馈](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.1.A12**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
+这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.1.A13**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
 
 ## 效果图
 
@@ -96,7 +96,8 @@
 - 左上标志随明暗主题切换黑白西装，点击左下角当前壁纸的名称可复制。
 - 受保护的「收藏」分组汇总已收藏的壁纸。工坊壁纸下载完成后默认自动入库，可在设置中关闭。
 - 在高级设置的「播放」中编排当前分组，点击「应用轮播」开始或更新计划。预览中的「应用壁纸」只切换单张。未提交的分组可点「还原草稿」，所有组处理完后才能自动安装更新。支持循环、顺序、随机和单个循环，间隔可设 30 秒至 7 天。
-- 大预览默认完整显示 Codex。滚轮或加减按钮缩放，选中「手掌」可拖动，也可直接用鼠标中键拖动。点「全图」恢复完整视图。管理器记住你调整的窗口尺寸。
+- 点「高级」会在主窗口右侧打开工具窗，再点「播放」向右展开分组播放。主窗口各栏保持原宽。屏幕空间不足时可拖动「壁纸工具」标题栏换个位置。
+- 大预览默认完整显示 Codex。用滚轮或加减按钮缩放，按 **M** 切换手掌，选中后按住左键拖动，也可以直接用鼠标中键拖动。点「全图」恢复完整视图。管理器记住你调整的窗口尺寸。
 - 在右侧预览或展开预览里选择「自动」「静态图片」「动态视频」，点击「应用壁纸」后生效。视频以黑画面开场时，静态模式会继续寻找有内容的原尺寸帧。已有空黑或损坏的场景图片可使用同一项目的有效录像恢复显示，原文件保留。
 - 自动调色根据原图预览调整明暗与色彩，也提供柔和和鲜明效果。应用成功后默认保存这张壁纸的参数，设置中可关闭。
 

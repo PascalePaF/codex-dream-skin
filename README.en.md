@@ -6,7 +6,7 @@ Image and video wallpapers for a normally launched official Codex desktop window
 
 [简体中文](README.md) · [Downloads](https://github.com/PascalePaF/codex-dream-skin/releases) · [Changes](CUSTOM_CHANGELOG.md) · [Issues](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.1.A12**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
+This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.1.A13**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
 
 ## Features
 
@@ -19,7 +19,8 @@ This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-D
 - Edit a group in Advanced → Playback, then press Apply playlist to start or update its schedule. Apply wallpaper only changes the selected wallpaper. Pending group edits defer updates until applied or reverted. Group loop, sequence, shuffle and single repeat support intervals from 30 seconds to seven days. The enlarged preview scales the full client window to fit. The sidebar shows the manager’s CPU, GPU and memory usage.
 - Choose Auto, Still image or Video in the right pane or expanded preview, then click Apply. Still mode looks beyond a black introduction for a full-size video frame. An empty or damaged scene image can fall back to a verified recording of the same project. Originals stay intact.
 - Auto color analyzes the thumbnail, with additional Soft and Vivid looks. Successful manual Apply saves the wallpaper’s parameters by default, with an opt-out in Settings.
-- Zoom the preview with the wheel or the plus and minus buttons. Pan with the Hand tool or the middle mouse button. Fit brings the whole window back into view. The manager remembers your chosen window size.
+- Advanced opens a tool window on the right. Playback extends it to the right while the library and preview keep their widths. Drag the tool window by its title bar if space is tight.
+- Zoom the enlarged preview with the wheel or the plus and minus buttons. Press **M** to toggle the Hand tool and drag with the left button, or use the middle button directly. Fit brings the whole window back into view. The manager remembers your chosen window size.
 
 - Minimal custom title bar, light/dark themes, consistent dialogs, installer and uninstaller, and a suit-inspired taskbar/tray icon.
 - Local images, videos and downloaded Wallpaper Engine projects, with groups, reordering, rename and search.

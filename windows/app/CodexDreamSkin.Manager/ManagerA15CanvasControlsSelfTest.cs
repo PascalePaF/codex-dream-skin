@@ -26,6 +26,18 @@ internal static class ManagerA15CanvasControlsSelfTest
     Require(window.ExpandedPreviewStage.Cursor == System.Windows.Input.Cursors.Arrow, "The hand tool cannot be deselected.");
     window.CanvasHandTool.IsChecked = true;
     Require(window.ExpandedPreviewStage.Cursor == System.Windows.Input.Cursors.Hand, "The hand tool cannot be selected.");
+    var stage = window.ExpandedPreviewStage;
+    var key = System.Windows.Input.Key.M;
+    var none = System.Windows.Input.ModifierKeys.None;
+    Require(!window.HandleShortcut(key, none, new Controls.TextBox()) &&
+      !window.HandleShortcut(key, none, window.PlaylistPanel.IntervalEditor) &&
+      !window.HandleShortcut(key, none, new Controls.ComboBox()) &&
+      !window.HandleShortcut(key, System.Windows.Input.ModifierKeys.Control, stage) &&
+      window.CanvasHandTool.IsChecked == true, "M intercepted text or a modified shortcut.");
+    Require(window.HandleShortcut(key, none, stage) && window.HandleShortcut(key, none, stage, repeat: true) &&
+      window.CanvasHandTool.IsChecked == false && stage.Cursor == System.Windows.Input.Cursors.Arrow &&
+      window.HandleShortcut(key, none, stage) && window.CanvasHandTool.IsChecked == true &&
+      stage.Cursor == System.Windows.Input.Cursors.Hand, "M must select or deselect the hand once per press.");
     Click(window.CanvasFitButton);
     Require(!window.CanvasZoomOut.IsEnabled && window.CanvasZoomIn.IsEnabled && window.CanvasZoomLabel.Text == "100%" &&
       draft == window.ViewModel.DraftPresentation, "Canvas navigation changed wallpaper parameters or failed to restore fit.");
