@@ -9,6 +9,8 @@ public partial class AdvancedWallpaperPanel : System.Windows.Controls.UserContro
   public event EventHandler? PlaylistRequested;
   public event EventHandler? UndoRequested;
   public event EventHandler? RedoRequested;
+  public event EventHandler? CopyLookRequested;
+  public event EventHandler? PasteLookRequested;
   public event EventHandler? SettingsEditStarted;
   public event EventHandler? SettingsEditCompleted;
   public event EventHandler<string>? ValidationFailed;
@@ -39,6 +41,8 @@ public partial class AdvancedWallpaperPanel : System.Windows.Controls.UserContro
   }
   private void OnReset(object sender, RoutedEventArgs args)
   { CancelEdits(); ResetRequested?.Invoke(this, EventArgs.Empty); }
+  private void OnCopyLook(object sender, RoutedEventArgs args) => CopyLookRequested?.Invoke(this, EventArgs.Empty);
+  private void OnPasteLook(object sender, RoutedEventArgs args) => PasteLookRequested?.Invoke(this, EventArgs.Empty);
   private void OnPlaylistRequested(object sender, RoutedEventArgs args) => PlaylistRequested?.Invoke(this, EventArgs.Empty);
   private void OnUndo(object sender, RoutedEventArgs args)
   { if (UndoSettingsButton.IsEnabled) UndoRequested?.Invoke(this, EventArgs.Empty); }

@@ -30,7 +30,8 @@ internal sealed partial class DreamSkinService : IDisposable
   private SavedTheme? _appliedTheme;
   private string? _appliedMediaPath;
   private readonly Dictionary<long, (SavedTheme Theme, string Path, WallpaperItem? Item)> _appliedHistory = new();
-  internal WallpaperItem? ActiveSelection => _wallpaperHost.IsActive && !_wallpaperHost.IsPaused
+  internal WallpaperItem? ActiveSelection => _wallpaperHost.IsActive && !_wallpaperHost.IsPaused ? CurrentSelection : null;
+  internal WallpaperItem? CurrentSelection => _wallpaperHost.IsActive || _wallpaperHost.IsPaused
     ? _appliedHistory.GetValueOrDefault(_wallpaperHost.ActiveGeneration).Item : null;
   private long? _storeGeneration;
   private CancellationTokenSource? _applyCancellation;

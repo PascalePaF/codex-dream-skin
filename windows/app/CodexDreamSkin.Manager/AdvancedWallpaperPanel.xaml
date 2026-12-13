@@ -79,6 +79,12 @@
           <Button Content="鲜明" Tag="{x:Static local:WallpaperColorPreset.Vivid}" Padding="3,7" Margin="4,0,0,0" Click="OnColorPreset" />
         </UniformGrid>
       </StackPanel>
+      <UniformGrid Columns="2" Margin="6,0,6,12">
+        <Button x:Name="CopyLookButton" Content="复制参数" Click="OnCopyLook" Padding="2,7" Margin="0,0,4,0"
+                ToolTip="复制调色、构图、显示优化和壁纸透出" IsEnabled="{Binding CanCopyLook}" />
+        <Button x:Name="PasteLookButton" Content="粘贴参数" Click="OnPasteLook" Padding="2,7" Margin="4,0,0,0"
+                ToolTip="仅改动预览，保留这张壁纸的播放设置。可一步撤销" IsEnabled="{Binding CanPasteLook}" />
+      </UniformGrid>
       <Expander x:Name="WhiteBalanceSection" Header="白平衡" Style="{StaticResource AdvancedSection}">
         <StackPanel>
           <local:DraftNumberSlider x:Name="TemperatureEditor" Label="色温" Minimum="-100" Maximum="100" Step="1" DecimalPlaces="0"

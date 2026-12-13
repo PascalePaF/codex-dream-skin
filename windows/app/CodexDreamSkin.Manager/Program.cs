@@ -386,6 +386,8 @@ internal static class SelfTest
       session.Run(ManagerA12CacheServiceSelfTest.Run);
       session.Run(ManagerA12LifecycleSelfTest.Run);
       session.Run(ManagerPlaybackHandoffSelfTest.Run);
+      session.Run(ManagerWallpaperHealthSelfTest.Run);
+      session.Run(ManagerWallpaperLooksSelfTest.Run);
       session.Run(ManagerA13SteamSelfTest.Run);
       session.Run(ManagerA13SettingsSelfTest.Run);
       session.Run(ManagerA13ThumbnailSelfTest.Run);

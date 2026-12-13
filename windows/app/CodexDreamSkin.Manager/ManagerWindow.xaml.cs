@@ -74,6 +74,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     _previewSurface.SetLowGpuPlayback(viewModel.LowGpuPlayback);
     InitializeComponent();
     InitializePreviewResources();
+    Deactivated += (_, _) => SetComparingOriginal(false);
     RefreshCanvasTools();
     _designMinWidth = MinWidth;
     _designMinHeight = MinHeight;
@@ -292,6 +293,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     }
     if (args.PropertyName == nameof(ManagerViewModel.IsSettingsPage))
     {
+      SetComparingOriginal(false);
       if (!_viewModel.IsSettingsPage) ClearSidebarNavigation();
       UpdateContentVisibility();
       UpdatePreview();
@@ -431,6 +433,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     if (_disposed) return;
     if (!ReferenceEquals(_previewCard, _viewModel.SelectedWallpaper))
     {
+      SetComparingOriginal(false);
       ResetCanvasView();
       if (_previewCard is not null) _previewCard.PropertyChanged -= PreviewCardChanged;
       _previewCard = _viewModel.SelectedWallpaper;
@@ -476,7 +479,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   }
   private void SetPreviewPresentation()
   {
-    try { _previewSurface.SetPresentation(_viewModel.DraftPresentation); SchedulePreviewSize(); }
+    try { _previewSurface.SetPresentation(PreviewLook); SchedulePreviewSize(); }
     catch (Exception error) { _viewModel.ReportError(error); }
   }
   private async Task LoadPreviewAsync(TimeSpan? resumePosition)
@@ -582,6 +585,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   private void OnCollapsePreview(object sender, RoutedEventArgs args) => SetExpandedPreview(false);
   internal void SetExpandedPreview(bool expanded)
   {
+    SetComparingOriginal(false);
     if (_expandedPreview == expanded || _disposed) return;
     ResetCanvasView();
     _expandedPreview = expanded;
@@ -905,6 +909,8 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     var menu = PrepareContextMenu(WallpaperItems.ContextMenu);
     AddMenuItem(menu, "选择并预览", () => { _viewModel.SelectedWallpaper = card; return Task.CompletedTask; });
     AddMenuItem(menu, _viewModel.IsFavorite(card) ? "取消收藏" : "收藏壁纸", () => _viewModel.ToggleFavoriteAsync(card));
+    AddMenuItem(menu, "复制画面参数", () => { CopyWallpaperLook(card); return Task.CompletedTask; });
+    AddMenuItem(menu, "粘贴到预览", () => { PasteWallpaperLook(card); return Task.CompletedTask; }).IsEnabled = _viewModel.HasCopiedLook;
     var groups = new WpfMenuItem { Header = "加入分组" };
     foreach (var group in _viewModel.Groups.Where(group => group.IsCustom))
     {
