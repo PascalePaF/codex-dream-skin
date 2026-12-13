@@ -1,0 +1,54 @@
+<UserControl x:Class="CodexDreamSkin.Manager.WallpaperMigrationPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Unloaded="OnUnloaded"
+    Foreground="{DynamicResource TextBrush}">
+  <StackPanel>
+    <TextBlock Text="带走分组、收藏、已保存的壁纸参数、播放配置和状态栏外观。" TextWrapping="Wrap"/>
+    <TextBlock Text="文件包含分组名和壁纸标识，不含媒体、路径和对话。请先在新电脑的壁纸库中添加对应壁纸。"
+               Foreground="{DynamicResource MutedBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0"/>
+    <WrapPanel Margin="0,16,0,0" IsEnabled="{Binding CanManageCache}">
+      <Button x:Name="ChooseButton" Content="选择文件预览" Style="{DynamicResource PrimaryButton}"
+              Click="Choose" Margin="0,0,10,8" />
+      <Button x:Name="ExportButton" Content="导出配置" Click="Export" Margin="0,0,0,8" />
+    </WrapPanel>
+    <Border x:Name="PreviewCard" Background="{DynamicResource RaisedBrush}" BorderBrush="{DynamicResource LineBrush}"
+            BorderThickness="1" CornerRadius="9" Padding="16,14" Visibility="Collapsed" Margin="0,8,0,4">
+      <StackPanel>
+        <TextBlock Text="合并预览" FontSize="15" FontWeight="SemiBold" />
+        <UniformGrid Columns="4" Margin="0,12,0,14">
+          <StackPanel>
+            <TextBlock x:Name="Matched" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource StatusSuccessTextBrush}" />
+            <TextBlock Text="已匹配" FontSize="12" Foreground="{DynamicResource MutedBrush}"/>
+          </StackPanel>
+          <StackPanel>
+            <TextBlock x:Name="Missing" FontSize="20" FontWeight="SemiBold" />
+            <TextBlock Text="未找到" FontSize="12" Foreground="{DynamicResource MutedBrush}"/>
+          </StackPanel>
+          <StackPanel>
+            <TextBlock x:Name="Ambiguous" FontSize="20" FontWeight="SemiBold" />
+            <TextBlock Text="多份副本" FontSize="12" Foreground="{DynamicResource MutedBrush}" />
+          </StackPanel>
+          <StackPanel>
+            <TextBlock x:Name="Conflicts" FontSize="20" FontWeight="SemiBold" />
+            <TextBlock Text="配置冲突" FontSize="12" Foreground="{DynamicResource MutedBrush}" />
+          </StackPanel>
+        </UniformGrid>
+        <TextBlock x:Name="Summary" TextWrapping="Wrap" />
+        <TextBlock x:Name="Notes" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,6,0,0" />
+        <CheckBox x:Name="ReplaceStyle" Content="用文件中的外观替换本机状态栏外观" Margin="0,12,0,0"
+                  Checked="StyleChoice" Unchecked="StyleChoice" />
+        <TextBlock Text="同名分组合并成员，已有参数和播放配置保留。未匹配或有多份副本时跳过。合并前会在本机备份，不会启动播放或开启状态栏。"
+                   TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,10,0,14"/>
+        <WrapPanel x:Name="PreviewActions" IsEnabled="{Binding CanManageCache}">
+          <Button x:Name="ConfirmButton" Content="确认合并" Click="Confirm" Style="{DynamicResource PrimaryButton}" Margin="0,0,10,0"/>
+          <Button Content="取消" Click="Dismiss" />
+        </WrapPanel>
+      </StackPanel>
+    </Border>
+    <Grid x:Name="Notification" Visibility="Collapsed" Margin="0,8,0,0">
+      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <TextBlock x:Name="Feedback" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="12" />
+      <Button x:Name="CancelButton" Grid.Column="1" Content="停止" Click="Stop" Margin="12,0,0,0"/>
+    </Grid>
+  </StackPanel>
+</UserControl>
