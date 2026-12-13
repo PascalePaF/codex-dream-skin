@@ -850,7 +850,9 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       }
       RefreshStatus();
       await ReloadLibraryAsync();
-      if (UpgradeVideoDigest is { Length: 64 } digest && digest.All(char.IsAsciiHexDigit))
+      if (UpgradePlaybackToken is { } playbackToken)
+        await ResumeUpdateAsync(playbackToken);
+      else if (UpgradeVideoDigest is { Length: 64 } digest && digest.All(char.IsAsciiHexDigit))
         await ResumeUpgradeVideoAsync(digest);
       await InitializeImportQueueAsync();
       StartAutoRender();
@@ -1114,6 +1116,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   public async Task ApplyAsync()
   {
     if (!CanApply || _disposed) return;
+    _playbackIntent++;
     DismissPlaylistChoice();
     FinishSettingsEdit();
     var previous = SuspendForManualApply();
@@ -1190,11 +1193,13 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     () => _service.SetPausedAsync(!IsPaused, _lifetime.Token), IsPaused ? "壁纸已恢复。" : "壁纸已暂停。");
   public Task RemoveAsync()
   {
+    _playbackIntent++;
     StopPlaylist();
     return RunOperationAsync(() => _service.RemoveWallpaperAsync(_lifetime.Token), "已移除壁纸。", clearApplyFailure: true);
   }
   public Task RestoreAsync()
   {
+    _playbackIntent++;
     StopPlaylist();
     var profileFailure = ClearDraft(resetPresentation: true);
     return RunOperationAsync(() => _service.RestoreOriginalAsync(_lifetime.Token), "已恢复原样。", clearApplyFailure: true,

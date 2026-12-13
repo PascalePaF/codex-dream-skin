@@ -146,7 +146,7 @@ internal sealed partial class ManagerViewModel
   }
   private void NotifyPlaylistChanges()
   {
-    Changed(nameof(HasPlaylistChanges)); Changed(nameof(HasAnyPlaylistChanges));
+    Changed(nameof(HasPlaylistChanges)); Changed(nameof(HasAnyPlaylistChanges)); Changed(nameof(UpdateStatusText));
   }
   internal void DiscardPlaylistDraft()
   {
@@ -265,11 +265,12 @@ internal sealed partial class ManagerViewModel
   {
     if (_pendingPlaylistPreview is null) return;
     _pendingPlaylistPreview = null;
-    Changed(nameof(IsPlaylistChoicePending)); Changed(nameof(HasAnyPlaylistChanges));
+    Changed(nameof(IsPlaylistChoicePending)); Changed(nameof(HasAnyPlaylistChanges)); Changed(nameof(UpdateStatusText));
   }
   internal Task ApplyPlaylistAsync(PlaylistParameterChoice choice = PlaylistParameterChoice.Ask)
   {
     if (_disposed || _stoppingGeneration || !CanApplyPlaylist || SelectedGroup is not { } group) return Task.CompletedTask;
+    _playbackIntent++;
     var selected = SelectedWallpaper is { } card ? WallpaperLibraryState.KeyFor(card.Item) : null;
     var members = _playlistEntries.Where(row => row.Included).Select(row => row.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
     // Only the selected member may opt in to a draft. Editing a different wallpaper
@@ -288,7 +289,7 @@ internal sealed partial class ManagerViewModel
       {
         _pendingPlaylistPreview = new(selected, _draft, SaveParametersOnApply);
         Changed(nameof(PlaylistPreviewHint)); Changed(nameof(PlaylistStoredLabel)); Changed(nameof(IsPlaylistChoicePending));
-        Changed(nameof(HasAnyPlaylistChanges));
+        Changed(nameof(HasAnyPlaylistChanges)); Changed(nameof(UpdateStatusText));
         return Task.CompletedTask;
       }
     }
@@ -454,7 +455,7 @@ internal sealed partial class ManagerViewModel
   {
     foreach (var id in _playlistDrafts.Keys.Where(id => !_settings.LibraryGroupOrder.Contains(id, StringComparer.Ordinal)).ToArray())
       _playlistDrafts.Remove(id);
-    Changed(nameof(HasAnyPlaylistChanges));
+    Changed(nameof(HasAnyPlaylistChanges)); Changed(nameof(UpdateStatusText));
     if (_requestedPlayback is { } requested && !_settings.LibraryGroupOrder.Contains(requested.Group, StringComparer.Ordinal))
       EndPlaylistSession(requested, "分组已删除");
     if (_playback is { } active && !_settings.LibraryGroupOrder.Contains(active.Group, StringComparer.Ordinal))

@@ -488,6 +488,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     try
     {
       _previewSurface.ShowLoadingCover(card?.Thumbnail);
+      ShowPlaybackDetails(null);
       var item = card?.Item;
       if (item is not null && (item.Kind is WallpaperKind.Scene or WallpaperKind.Video || WorkshopProjectedCover.IsProject(item)))
         item = await _viewModel.ResolvePreviewSourceAsync(item, cancellation.Token);

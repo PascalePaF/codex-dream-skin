@@ -600,6 +600,8 @@
             <ListBox x:Name="MediaModeSelector" Margin="0,10,0,0" Style="{StaticResource MediaModeSwitch}"
                      SelectedValue="{Binding MediaMode, Mode=TwoWay}" />
             <TextBlock x:Name="MediaModeReason" Style="{StaticResource MediaModeExplanation}" />
+            <TextBlock x:Name="PlaybackDetail" Foreground="{DynamicResource MutedBrush}" Visibility="Collapsed"
+                       FontSize="12" TextWrapping="Wrap" Margin="0,5,0,0" />
           </StackPanel>
           <StackPanel x:Name="AppButtons" Margin="0,12,0,0">
             <Button x:Name="ApplyButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE73E;" Content="应用壁纸" Style="{StaticResource PrimaryButton}" Height="47" FontSize="14" IsEnabled="{Binding CanApply}" Click="OnApply"
@@ -721,6 +723,8 @@
           </local:WrappingActionBar>
           <StackPanel Grid.Row="2" Grid.ColumnSpan="3">
             <TextBlock x:Name="ExpandedMediaModeReason" Style="{StaticResource MediaModeExplanation}" />
+            <TextBlock x:Name="ExpandedPlaybackDetail" Foreground="{DynamicResource MutedBrush}" Visibility="Collapsed"
+                       FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0" />
             <TextBlock Text="{Binding DisplayExplanation}" Foreground="{DynamicResource MutedBrush}"
                        TextWrapping="Wrap" FontSize="12" Margin="0,4,0,0" />
           </StackPanel>
@@ -801,7 +805,7 @@
           <Border x:Name="PerformanceSection" Style="{StaticResource SettingsSection}">
             <StackPanel>
               <CheckBox x:Name="LowGpuPlaybackCheckBox" Content="低 GPU 动态壁纸播放" IsChecked="{Binding LowGpuPlayback, Mode=TwoWay}"
-                        ToolTip="兼容的无音轨 H.264 视频使用长边不超过 1280 像素的播放副本。原尺寸与平铺模式使用原片。" Margin="0,0,0,16" />
+                        ToolTip="兼容的 H.264 视频使用长边不超过 1280 像素的副本。有音轨时需在壁纸高级设置中静音。开启声音、原始大小或平铺时保留原片。" Margin="0,0,0,16" />
               <CheckBox x:Name="ResourceUsageCheckBox" Content="显示管理器 CPU、GPU 和内存占用" IsChecked="{Binding ShowManagerResourceUsage, Mode=TwoWay}"
                         ToolTip="关闭后停止占用率采样并收起左下角读数。" Margin="0,0,0,18" />
               <CheckBox Content="仅接通电源时自动生成" IsChecked="{Binding GenerateOnlyOnAcPower, Mode=TwoWay}" />

@@ -14,6 +14,12 @@ internal static class ManagerPlaybackHandoffSelfTest
     try
     {
       SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+      var playing = new WallpaperPlaybackDiagnostics(new(3840, 2160), new(1280, 720), new(1280, 720), true, false, true, true, "");
+      var label = ManagerWindow.DescribePlayback(playing);
+      Require(label.Title.Contains("壁纸 · 节能 1280 × 720") && label.Detail.Contains("3840 × 2160") &&
+        ManagerWindow.DescribePlayback(playing with { IsShared = false, IsPreparing = true }).Title.Contains("正在准备") &&
+        ManagerWindow.DescribePlayback(playing with { IsProxy = false, Reason = "保留音轨" }).Title.Contains("保留音轨") &&
+        ManagerWindow.DescribePlayback(null).Title == "", "Playback diagnostics did not track the actual player.");
       var install = ManagerA12UpdateSelfTest.Installation(Path.Combine(root, "install"));
       Directory.CreateDirectory(install.Cache);
       var library = Directory.CreateDirectory(Path.Combine(root, "photos")).FullName;

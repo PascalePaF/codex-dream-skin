@@ -90,6 +90,7 @@ internal sealed record ManagerPlaybackHandoff(int Schema, string Id, string Inst
 internal sealed partial class ManagerViewModel
 {
   private bool _resumingUpdate;
+  private long _playbackIntent;
   internal string? UpgradePlaybackToken { private get; init; }
   private string PendingPlaylistNames => string.Join("、", Groups.Where(group =>
     (IsPlaylistChoicePending && group.Id == SelectedGroup?.Id) ||
@@ -134,7 +135,7 @@ internal sealed partial class ManagerViewModel
       var version = Version;
       var snapshot = await Task.Run(() => ManagerPlaybackHandoff.Claim(token,
         ManagerUpdateProtocol.Inspect(Environment.ProcessPath ?? "", version, stop)), stop);
-      await RestoreUpdatePlaybackAsync(snapshot, stop);
+      if (_playbackIntent == 0) await RestoreUpdatePlaybackAsync(snapshot, stop);
     }
     catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
     catch (Exception error)
@@ -147,9 +148,11 @@ internal sealed partial class ManagerViewModel
   internal async Task RestoreUpdatePlaybackAsync(ManagerPlaybackHandoff snapshot, CancellationToken token)
   {
     var version = _playlistSettingsVersion;
+    var intent = _playbackIntent;
     var library = await LoadGroupForPlaybackAsync(WallpaperLibraryState.AllGroupId, token);
     token.ThrowIfCancellationRequested();
-    if (_disposed || IsApplying || PlaylistRunning || version != _playlistSettingsVersion || _service.GetStatus().WatcherRunning) return;
+    if (_disposed || IsApplying || PlaylistRunning || intent != _playbackIntent || version != _playlistSettingsVersion ||
+        _service.GetStatus().WatcherRunning) return;
     var drafts = snapshot.Drafts.ToDictionary(d => d.Identity, StringComparer.Ordinal);
     foreach (var entry in library)
     {
@@ -194,7 +197,7 @@ internal sealed partial class ManagerViewModel
         }
       }
       if (await ApplySnapshotAsync(item, presentation, token, ApplySource.Upgrade) != ApplyResult.Succeeded) return;
-      if (pending is not null && !_disposed && !PlaylistRunning && version == _playlistSettingsVersion)
+      if (pending is not null && !_disposed && !PlaylistRunning && version == _playlistSettingsVersion && intent == _playbackIntent)
       {
         pending.Stamp = PlaylistClock.GetTimestamp();
         _playback = pending;
