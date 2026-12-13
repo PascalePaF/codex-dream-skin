@@ -161,6 +161,7 @@ internal sealed class AppSettings
   public bool PauseGenerationWhenFullscreen { get; set; }
   public bool ShowManagerResourceUsage { get; set; } = true;
   public bool LowGpuPlayback { get; set; }
+  public bool AdaptivePlayback { get; set; }
   public int GenerationIdleSeconds { get; set; } = 60;
   public Dictionary<string, WallpaperGroupPlaylist> GroupPlaylists { get; set; } = new(StringComparer.Ordinal);
   public List<string> FavoriteWallpaperKeys { get; set; } = new();
