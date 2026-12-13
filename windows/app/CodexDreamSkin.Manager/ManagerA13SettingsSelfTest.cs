@@ -136,6 +136,8 @@ internal static class ManagerA13SettingsSelfTest
         var itemBounds = Bounds(item, fixture.View);
         Require(itemBounds.Top >= panelBounds.Top && itemBounds.Bottom <= panelBounds.Bottom && item.ActualHeight >= 40,
           "A category is hidden or has an unusable click target.");
+        if (size.Width == 1380 && window.SettingsNavigationEntries[index].Label is "性能控制" or "定时壁纸" or "配置迁移")
+          Render(fixture.View, size, 96, $"codex-section-{index}-{(light ? "light" : "dark")}.png");
       }
       var performance = window.SettingsNavigationEntries[1].Heading.TransformToAncestor(contents).Transform(new Wpf.Point()).Y;
       scroll.ScrollToVerticalOffset(performance + 1); Layout(fixture, size);
@@ -207,6 +209,22 @@ internal static class ManagerA13SettingsSelfTest
     lowGpu.SetCurrentValue(Controls.Primitives.ToggleButton.IsCheckedProperty, true);
     Layout(fixture, size);
     Require(fixture.Store.Load().LowGpuPlayback && fixture.Host.LowGpu, "Changing playback quality did not reach the active host and saved preferences.");
+    var adaptive = Named<Controls.CheckBox>(fixture, "AdaptivePlaybackCheckBox");
+    var decision = Named<Controls.TextBlock>(fixture, "PlaybackDecisionText");
+    Require(adaptive.IsChecked == false && lowGpu.IsEnabled, "Manual playback must be available on upgrade.");
+    adaptive.SetCurrentValue(Controls.Primitives.ToggleButton.IsCheckedProperty, true);
+    Layout(fixture, size);
+    Require(fixture.Store.Load().AdaptivePlayback && !lowGpu.IsEnabled && lowGpu.IsChecked == true &&
+      decision.Text.StartsWith("智能") && decision.ActualWidth > 180, "Adaptive playback did not preserve the selected manual option or explain its current decision.");
+    adaptive.SetCurrentValue(Controls.Primitives.ToggleButton.IsCheckedProperty, false);
+    Layout(fixture, size);
+    Require(!fixture.Store.Load().AdaptivePlayback && lowGpu.IsEnabled && lowGpu.IsChecked == true && decision.Text.StartsWith("手动"),
+      "Switching back from adaptive playback lost the manual mode.");
+    var schedule = window.SchedulePanel;
+    schedule.TimeEditor.Text = "11:15";
+    Require(window.PendingEditorPrompt?.Contains("定时壁纸") == true, "The installation prompt did not identify the pending schedule.");
+    Click(schedule.ResetScheduleButton);
+    Require(window.PendingEditorPrompt is null, "The editor still blocked updates after reset.");
     lowGpu.SetCurrentValue(Controls.Primitives.ToggleButton.IsCheckedProperty, false);
     Layout(fixture, size);
     Require(!fixture.Store.Load().LowGpuPlayback && !fixture.Host.LowGpu, "Switching back did not restore automatic quality.");

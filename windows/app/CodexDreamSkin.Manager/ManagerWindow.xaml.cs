@@ -120,6 +120,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     _statusTimer.Tick += (_, _) =>
     {
       _viewModel.DisplaySession.EnsureSessionNotifications();
+      if (_viewModel.UpdateReady) _viewModel.SetUpdateEditorPrompt(PendingEditorPrompt);
       _viewModel.RefreshStatus();
       _ = _viewModel.TickWallpaperScheduleAsync();
       UpdatePreviewPlayback();

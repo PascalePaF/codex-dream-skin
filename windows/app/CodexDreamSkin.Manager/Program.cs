@@ -391,6 +391,7 @@ internal static class SelfTest
       session.Run(ManagerAdaptivePlaybackSelfTest.Run);
       session.Run(ManagerWallpaperScheduleSelfTest.Run);
       session.Run(ManagerMigrationSelfTest.Run);
+      session.Run(ManagerCacheReviewSelfTest.Run);
       session.Run(ManagerA13SteamSelfTest.Run);
       session.Run(ManagerA13SettingsSelfTest.Run);
       session.Run(ManagerA13ThumbnailSelfTest.Run);

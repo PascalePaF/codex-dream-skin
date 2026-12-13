@@ -36,6 +36,30 @@ internal sealed partial class WallpaperCacheMaintenance
   {
     ArgumentNullException.ThrowIfNull(protectedPaths);
     if (protectedPaths.Count > MaximumFiles) throw new InvalidDataException("受保护文件数量超出缓存维护上限。");
+    return ReadStableInventory(() => InspectOnce(protectedPaths, token), token);
+  }
+
+  // A concurrent writer or a pending delete can leave a transient name in
+  // directory enumeration. Never splice a partial inventory into a cleanup
+  // plan. Restart only the read, and still require a matching confirmation.
+  internal static Plan ReadStableInventory(Func<Plan> read, CancellationToken token)
+  {
+    for (var attempt = 0; ; attempt++)
+    {
+      token.ThrowIfCancellationRequested();
+      try { return read(); }
+      catch (Exception error) when (error is Win32Exception { NativeErrorCode: 2 or 3 } or
+                                           FileNotFoundException or DirectoryNotFoundException)
+      {
+        if (attempt >= 3)
+          throw new IOException("缓存文件仍在变化，未执行清理。请稍后重新预览。", error);
+        if (token.WaitHandle.WaitOne(15 << attempt)) token.ThrowIfCancellationRequested();
+      }
+    }
+  }
+
+  private Plan InspectOnce(IReadOnlyCollection<string> protectedPaths, CancellationToken token)
+  {
     var protectedSet = new HashSet<string>(protectedPaths.Select(Local), StringComparer.OrdinalIgnoreCase);
     var entries = new List<Entry>(); var sources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     var manifests = new List<string>(); long total = 0, images = 0, videos = 0, temporary = 0, reclaimable = 0;
