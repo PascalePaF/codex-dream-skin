@@ -15,7 +15,8 @@ internal sealed record ManagerUpdateInstallation(string Root, string Executable,
 }
 internal sealed record ManagerUpdateTicket(int Schema, string Id, string Root, string InstallationId,
   string PreviousVersion, string ManifestSha256, string Version, string SetupPath, long SetupLength,
-  string SetupSha256, int ManagerPid, long ManagerStartedUtcTicks, long CreatedUtcTicks);
+  string SetupSha256, int ManagerPid, long ManagerStartedUtcTicks, long CreatedUtcTicks,
+  [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PlaybackSha256 = null);
 internal sealed record ManagerUpdateReceipt(int Schema, string Id, bool Ok, string Version, string Message, bool Restarted);
 internal sealed record ManagerUpdateDownloadRecord(int Schema, string Version, string FileName, long Length, string Sha256);
 
@@ -88,10 +89,10 @@ internal static class ManagerUpdateProtocol
     }
     else if (value.ValueKind == JsonValueKind.Array) foreach (var child in value.EnumerateArray()) NoDuplicates(child);
   }
-  public static void WriteNew<T>(string path, T value)
+  public static void WriteNew<T>(string path, T value, int limit = 32768)
   {
     Safe(path); var bytes = JsonSerializer.SerializeToUtf8Bytes(value, Json);
-    if (bytes.Length > 32768) throw new InvalidDataException("更新记录过大。");
+    if (bytes.Length > limit) throw new InvalidDataException("更新记录过大。");
     using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
     stream.Write(bytes); stream.Flush(true);
   }
@@ -155,6 +156,7 @@ internal static class ManagerUpdateProtocol
     if (ticket.Schema != 1 || !Guid.TryParseExact(ticket.Id, "N", out _) || !Guid.TryParseExact(ticket.InstallationId, "N", out _) ||
         !IsHash(ticket.ManifestSha256) || !IsHash(ticket.SetupSha256) || ticket.SetupLength is < 1 or > MaxSetupBytes ||
         ticket.ManagerPid <= 0 || ticket.ManagerStartedUtcTicks <= 0 ||
+        (ticket.PlaybackSha256 is not null && !IsHash(ticket.PlaybackSha256)) ||
         !GitHubUpdateVersion.TryParse(ticket.Version, out var next) || !GitHubUpdateVersion.TryParse(ticket.PreviousVersion, out var old) || next.CompareTo(old) <= 0 ||
         ticket.CreatedUtcTicks < DateTime.UtcNow.AddMinutes(-15).Ticks || ticket.CreatedUtcTicks > DateTime.UtcNow.AddMinutes(1).Ticks ||
         !string.Equals(path, TicketPath(ticket), StringComparison.OrdinalIgnoreCase) ||

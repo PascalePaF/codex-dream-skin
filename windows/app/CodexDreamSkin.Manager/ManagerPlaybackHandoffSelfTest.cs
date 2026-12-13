@@ -1,0 +1,133 @@
+using System.Text.Json;
+using System.Windows.Threading;
+using static CodexDreamSkin.Manager.ManagerA14PlaylistSelfTest;
+
+namespace CodexDreamSkin.Manager;
+
+internal static class ManagerPlaybackHandoffSelfTest
+{
+  internal static void Run(RuntimeProvisioner runtime)
+  {
+    var root = Path.Combine(Path.GetTempPath(), "codex-update-playback-" + Guid.NewGuid().ToString("N"));
+    var previous = SynchronizationContext.Current;
+    Directory.CreateDirectory(root);
+    try
+    {
+      SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+      var install = ManagerA12UpdateSelfTest.Installation(Path.Combine(root, "install"));
+      Directory.CreateDirectory(install.Cache);
+      var library = Directory.CreateDirectory(Path.Combine(root, "photos")).FullName;
+      var paths = new[] { "A", "B", "C" }.Select(name => Path.Combine(library, name + ".png")).ToArray();
+      for (var i = 0; i < paths.Length; i++) WriteImage(paths[i], i);
+      var store = new SettingsStore(Path.Combine(root, "manager.json"));
+      var settings = new AppSettings { LibraryPath = library };
+      var group = WallpaperLibraryState.CreateGroup(settings, "雪原");
+      group.WallpaperKeys.AddRange(paths);
+      store.Save(settings);
+      var clock = new FixtureClock();
+      Task<ProcessResult> Execute(string script, IReadOnlyList<string> arguments, CancellationToken cancellation)
+      {
+        var args = arguments.ToList();
+        cancellation.ThrowIfCancellationRequested();
+        object response = args[args.IndexOf("-Action") + 1] switch {
+          "NativeClientInfo" => new { codexRunning = true, executables = new[] { Path.Combine(root, "test.exe") } },
+          "SetWallpaper" => new { themeId = "fixture", name = "test", mediaType = "image", mediaPath = args[args.IndexOf("-Path") + 1] },
+          "Pause" => new { paused = true },
+          var action => throw new InvalidDataException("Unexpected playback command " + action)
+        };
+        return Task.FromResult(new ProcessResult(0, JsonSerializer.Serialize(response), ""));
+      }
+      ManagerViewModel Open(FixtureHost host) => new(new DreamSkinService(runtime, Execute, host, Path.Combine(root, "native"), () => true), store, false) { PlaylistClock = clock };
+      ManagerUpdateTicket Ticket() => new(1, Guid.NewGuid().ToString("N"), install.Root, install.Manifest.InstallationId,
+        "V1.0.0.A11", install.ManifestSha256, install.Manifest.Version, "fixture", 1, new string('1', 64), 1, 1, DateTime.UtcNow.Ticks);
+      string Stage(ManagerUpdateTicket handoff)
+      {
+        ManagerUpdateProtocol.WriteNew(ManagerUpdateProtocol.TicketPath(handoff), handoff);
+        ManagerUpdateProtocol.WriteNew(Path.Combine(install.Cache, "claimed-" + handoff.Id + ".json"), new { handoff.Id, handoff.Version });
+        return handoff.Id + "." + handoff.PlaybackSha256;
+      }
+
+      var host = new FixtureHost();
+      ManagerPlaybackHandoff snapshot;
+      using (var model = Open(host))
+      {
+        Pump(model.InitializeAsync());
+        Require(!model.PlaylistRunning && host.Played.Count == 0, "Ordinary launch unexpectedly applied a wallpaper.");
+        model.SelectedGroup = model.Groups.Single(g => g.Id == group.Id);
+        model.SetPlaylistPanelOpen(true); Pump(model.ReloadLibraryAsync()); Pump(model.PlaylistListingReady);
+        model.PlaylistMode = PlaylistMode.Sequential; model.CommitPlaylistInterval("30");
+        model.SelectedGroup = model.Groups.Single(g => g.Id == WallpaperLibraryState.AllGroupId);
+        Pump(model.ReloadLibraryAsync()); Pump(model.PlaylistListingReady);
+        Require(!model.CanReserveUpdate && !model.ReserveUpdate(), "A hidden group draft was not protected.");
+        model.SelectedGroup = model.Groups.Single(g => g.Id == group.Id);
+        Pump(model.ReloadLibraryAsync()); Pump(model.PlaylistListingReady);
+        Pump(model.ApplyPlaylistAsync()); clock.Advance(8);
+        Require(model.PlaylistRunning && host.Played.Single() == paths[0],
+          $"Fixture playback failed. State={model.PlaylistStatus}, count={host.Played.Count}, message={model.Message}.");
+        model.SelectedWallpaper = model.Wallpapers.Single(card => card.Item.Name == "C");
+        model.Brightness = 32;
+        Require(model.ReserveUpdate(), "The applied group prevented a normal update.");
+        var ticket = model.SaveUpdatePlayback(Ticket());
+        var token = Stage(ticket);
+        var sidecar = Path.Combine(install.Cache, "playback-" + ticket.Id + ".json");
+        Require(!File.ReadAllText(sidecar).Contains("photos", StringComparison.OrdinalIgnoreCase), "The playback record included a user path.");
+        Reject(() => ManagerPlaybackHandoff.Claim(ticket.Id + "." + new string('0', 64), install));
+        Reject(() => ManagerPlaybackHandoff.Claim(token, install with { Manifest = install.Manifest with { InstallationId = Guid.NewGuid().ToString("N") } }));
+        var bytes = File.ReadAllBytes(sidecar);
+        File.AppendAllText(sidecar, " ");
+        Reject(() => ManagerPlaybackHandoff.Claim(token, install));
+        File.WriteAllBytes(sidecar, bytes);
+        snapshot = ManagerPlaybackHandoff.Claim(token, install);
+        Require(!File.Exists(sidecar), "Consumed playback handoff was not retired.");
+        File.WriteAllBytes(sidecar, bytes);
+        Reject(() => ManagerPlaybackHandoff.Claim(token, install));
+        model.ReleaseUpdateReservation();
+      }
+      host = new FixtureHost();
+      using (var model = Open(host))
+      {
+        Pump(model.InitializeAsync()); Pump(model.RestoreUpdatePlaybackAsync(snapshot, default));
+        Require(model.PlaylistRunning && host.Played.Single() == paths[0], "Current wallpaper or playlist was not restored.");
+        model.SelectedWallpaper = model.Wallpapers.Single(card => card.Item.Name == "C");
+        Require(model.Brightness == 32 && model.CanUndo, "Unapplied per-wallpaper draft was lost.");
+        clock.Advance(21); Pump(model.TickPlaylistAsync());
+        Require(host.Played.Count == 1, "The playlist jumped before the remaining time elapsed.");
+        clock.Advance(1); Pump(model.TickPlaylistAsync());
+        Require(host.Played.SequenceEqual(paths.Take(2)), "The original sequence and 22 remaining seconds were not restored.");
+        Pump(model.TogglePauseAsync());
+        Require(model.ReserveUpdate(), "Paused update was blocked.");
+        var paused = ManagerPlaybackHandoff.Claim(Stage(model.SaveUpdatePlayback(Ticket())), install);
+        Require(paused.Item is null && paused.Queue is null, "Paused playback would be reactivated.");
+        model.ReleaseUpdateReservation();
+      }
+      host = new FixtureHost();
+      using (var model = Open(host))
+      {
+        File.SetLastWriteTimeUtc(paths[0], DateTime.UtcNow.AddHours(-2));
+        Pump(model.InitializeAsync()); Pump(model.RestoreUpdatePlaybackAsync(snapshot, default));
+        Require(host.Played.Count == 0 && !model.PlaylistRunning, "A modified source was activated after the update.");
+      }
+      var sequence = new PlaylistOrder(PlaylistMode.Shuffle, null, new Random(55));
+      var first = sequence.Next(paths)!;
+      var restored = new PlaylistOrder(PlaylistMode.Shuffle, null, Random.Shared);
+      restored.Resume(first, sequence.RemainingKeys);
+      Require(restored.Next(paths) == sequence.Next(paths) && restored.Next(paths) == sequence.Next(paths), "Lost shuffle order.");
+      File.WriteAllText(Path.Combine(Path.GetTempPath(), "codex-playback-handoff.log"),
+        "PASS hidden draft, unchanged selection, single-use digest, tamper, identity, remaining 22 s, shuffle, unsaved adjustment, paused state and changed source");
+    }
+    finally
+    {
+      SynchronizationContext.SetSynchronizationContext(previous);
+      SettingsStore.EnsureNoReparsePoints(root);
+      foreach (var path in Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories)) SettingsStore.EnsureNoReparsePoints(path);
+      Directory.Delete(root, recursive: true);
+    }
+  }
+  private static void Reject(Action action)
+  {
+    try { action(); }
+    catch (Exception error) when (error is IOException or InvalidDataException) { return; }
+    throw new InvalidOperationException("Invalid playback handoff was accepted.");
+  }
+  private static void Require(bool valid, string text) { if (!valid) throw new InvalidOperationException(text); }
+}

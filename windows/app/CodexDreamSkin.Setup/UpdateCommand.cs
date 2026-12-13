@@ -9,7 +9,7 @@ internal interface IUpdateProcesses
   void ValidateOrigin(ManagerUpdateTicket ticket, string executable);
   bool OriginExited(ManagerUpdateTicket ticket);
   Task WaitForOriginExitAsync(ManagerUpdateTicket ticket, CancellationToken cancellation);
-  void StartManager(string executable, OwnedFile expected);
+  void StartManager(string executable, OwnedFile expected, ManagerUpdateTicket ticket);
 }
 
 // This is the only updater restart path. It never enumerates, opens, activates
@@ -39,13 +39,24 @@ internal sealed class UpdateProcesses : IUpdateProcesses
   {
     for (var attempt = 0; attempt < 120 && !OriginExited(ticket); attempt++) await Task.Delay(500, cancellation).ConfigureAwait(false);
   }
-  public void StartManager(string executable, OwnedFile expected)
+  public void StartManager(string executable, OwnedFile expected, ManagerUpdateTicket ticket)
   {
     InstallFiles.Verify(executable, expected);
     if (Path.GetFileName(executable) != "CodexDreamSkinManager.exe") throw new IOException("拒绝运行非管理器程序。");
-    var start = new ProcessStartInfo(executable) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(executable)! };
+    var start = ManagerStartInfo(executable, ticket);
     using var held = new FileStream(executable, FileMode.Open, FileAccess.Read, FileShare.Read);
     using var manager = Process.Start(start) ?? throw new IOException("安装已完成，但管理器未能重新打开。");
+  }
+  internal static ProcessStartInfo ManagerStartInfo(string executable, ManagerUpdateTicket ticket)
+  {
+    var start = new ProcessStartInfo(executable) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(executable)! };
+    if (ticket.PlaybackSha256 is not null)
+    {
+      if (!Guid.TryParseExact(ticket.Id, "N", out _) || !ManagerUpdateProtocol.IsHash(ticket.PlaybackSha256))
+        throw new InvalidDataException("壁纸交接标识无效。");
+      start.ArgumentList.Add("--resume-update=" + ticket.Id + "." + ticket.PlaybackSha256);
+    }
+    return start;
   }
 }
 
@@ -82,7 +93,7 @@ internal static class UpdateCommand
       if (verified.Manifest.InstallationId != ticket.InstallationId) throw new IOException("更新后的安装标识不一致。");
       installed = true;
       if (!processes.OriginExited(ticket)) throw new IOException("原管理器尚未正常退出，未重复启动。");
-      processes.StartManager(executable, result.Files[InstallFiles.Manager]); restarted = true;
+      processes.StartManager(executable, result.Files[InstallFiles.Manager], ticket); restarted = true;
       WriteReceipt(ticket, new(1, ticket.Id, true, ticket.Version, "更新已安装，皮肤管理器已重新打开。", true));
       output.WriteLine(JsonSerializer.Serialize(new { ok = true, version = ticket.Version, restarted = true, officialClientTouched = false }));
       return 0;
@@ -105,7 +116,7 @@ internal static class UpdateCommand
             if (verified.Manifest.InstallationId != ticket.InstallationId || (!installed && verified.ManifestSha256 != ticket.ManifestSha256))
               throw new IOException("回退后的程序身份不符，未自动启动。");
             var manifest = InstallFiles.ReadManifest(ticket.Root)!;
-            processes.StartManager(verified.Executable, manifest.Files[InstallFiles.Manager]); restarted = true;
+            processes.StartManager(verified.Executable, manifest.Files[InstallFiles.Manager], ticket); restarted = true;
           }
         }
         catch (Exception recovery) { message = Brief(message + "；" + recovery.Message); }

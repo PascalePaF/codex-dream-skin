@@ -121,7 +121,8 @@ internal static class Program
       var minimized = args.Contains("--minimized", StringComparer.OrdinalIgnoreCase);
       using var model = new ManagerViewModel(service, settings, enableAutoRender: true, enableImportQueue: true)
       {
-        UpgradeVideoDigest = args.FirstOrDefault(a => a.StartsWith("--resume-video=", StringComparison.Ordinal))?["--resume-video=".Length..]
+        UpgradeVideoDigest = args.FirstOrDefault(a => a.StartsWith("--resume-video=", StringComparison.Ordinal))?["--resume-video=".Length..],
+        UpgradePlaybackToken = args.FirstOrDefault(a => a.StartsWith("--resume-update=", StringComparison.Ordinal))?["--resume-update=".Length..]
       };
       var window = new ManagerWindow(model, minimized);
       window.StartAutomaticUpdates();
@@ -384,6 +385,7 @@ internal static class SelfTest
       session.Run(ManagerA12BackendSelfTest.Run);
       session.Run(ManagerA12CacheServiceSelfTest.Run);
       session.Run(ManagerA12LifecycleSelfTest.Run);
+      session.Run(ManagerPlaybackHandoffSelfTest.Run);
       session.Run(ManagerA13SteamSelfTest.Run);
       session.Run(ManagerA13SettingsSelfTest.Run);
       session.Run(ManagerA13ThumbnailSelfTest.Run);

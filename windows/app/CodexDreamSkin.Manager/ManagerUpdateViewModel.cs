@@ -13,7 +13,9 @@ internal sealed partial class ManagerViewModel
     get => _settings.AutoDownloadUpdates;
     set { if (value == _settings.AutoDownloadUpdates) return; ChangeSettings(settings => settings.AutoDownloadUpdates = value, nameof(AutoDownloadUpdates)); UpdateUpdateOptions(); }
   }
-  public string UpdateStatusText => _updates?.Status.Text ?? "自动更新尚未启动";
+  public string UpdateStatusText => UpdateReady && !UpdateIsBusy && HasAnyPlaylistChanges
+    ? $"更新已就绪 · 请先在「播放」中应用轮播或还原草稿。待处理分组：{PendingPlaylistNames}"
+    : _updates?.Status.Text ?? "自动更新尚未启动";
   public string UpdateVersionText => _updates?.Status.Version ?? "";
   public double UpdateProgress => _updates?.Status.Progress ?? 0;
   public bool UpdateIsBusy => _updates?.Status.Busy == true;
@@ -23,7 +25,8 @@ internal sealed partial class ManagerViewModel
   public void InitializeUpdates(Func<bool> canInstall, Func<CancellationToken, Task<bool>> reserveInstall, Action releaseReservation)
   {
     if (_disposed || _updates is not null) return;
-    _updates = new ManagerUpdateCoordinator(Version, Environment.ProcessPath ?? "", new GitHubUpdateClient(), canInstall, reserveInstall, releaseReservation);
+    _updates = new ManagerUpdateCoordinator(Version, Environment.ProcessPath ?? "", new GitHubUpdateClient(), canInstall, reserveInstall,
+      releaseReservation, savePlayback: SaveUpdatePlayback);
     _updates.StatusChanged += OnUpdateStatusChanged; _updates.Start(AutoCheckUpdates, AutoDownloadUpdates);
   }
   private void OnUpdateStatusChanged(object? sender, EventArgs args)

@@ -14,6 +14,19 @@ internal static class UpdateCommandSelfTest
     try
     {
       var fixture = Create(Path.Combine(root, "success"), "V1.0.1", "V1.0.1.A1");
+      var executable = InstallFiles.At(fixture.Ticket.Root, InstallFiles.Manager);
+      var digest = new string('a', 64);
+      var resume = UpdateProcesses.ManagerStartInfo(executable, fixture.Ticket with { PlaybackSha256 = digest });
+      Require(!resume.UseShellExecute && resume.ArgumentList.Single() == "--resume-update=" + fixture.Ticket.Id + "." + digest &&
+        UpdateProcesses.ManagerStartInfo(executable, fixture.Ticket).ArgumentList.Count == 0,
+        "Restart argument should contain only the verified update ID and digest, and be absent on legacy updates.");
+      try
+      {
+        UpdateProcesses.ManagerStartInfo(executable, fixture.Ticket with { PlaybackSha256 = "invalid" });
+        throw new InvalidOperationException("Invalid playback digest was accepted.");
+      }
+      catch (InvalidDataException) { }
+      Pass("restart carries only the update ID and digest / legacy and invalid handoff arguments");
       var processes = new FakeProcesses(); var exit = new FakeExit(processes);
       var code = Run(fixture, () => new InstallEngine(new FakeRegistration(), exit), () => SetupOperationLease.TryAcquire(mutex), processes);
       Require(code == 0 && processes.ValidateCalls == 1 && processes.Launches == 1 && exit.Calls == 1 &&
@@ -98,7 +111,7 @@ internal static class UpdateCommandSelfTest
     { ValidateCalls++; if (RefuseOrigin || executable != InstallFiles.At(ticket.Root, InstallFiles.Manager)) throw new IOException("fixture invalid origin"); }
     public bool OriginExited(ManagerUpdateTicket ticket) => Exited;
     public Task WaitForOriginExitAsync(ManagerUpdateTicket ticket, CancellationToken cancellation) => Task.CompletedTask;
-    public void StartManager(string executable, OwnedFile expected)
+    public void StartManager(string executable, OwnedFile expected, ManagerUpdateTicket ticket)
     {
       InstallFiles.Verify(executable, expected); Launches++;
       LaunchedVersion = ManagerUpdateProtocol.Inspect(executable).Manifest.Version;
