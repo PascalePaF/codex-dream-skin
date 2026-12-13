@@ -3,7 +3,7 @@ using System.Text;
 
 namespace CodexDreamSkin.Manager;
 
-internal readonly record struct AutomaticPauseEnvironment(bool OnBattery, bool OtherApplicationFullscreen);
+internal readonly record struct AutomaticPauseEnvironment(bool OnBattery, bool OtherApplicationFullscreen, bool ClientForeground = true);
 
 internal static class AutomaticPausePolicy
 {
@@ -37,17 +37,20 @@ internal static class AutomaticPausePolicy
     var onBattery = GetSystemPowerStatus(out var power) && IsBatteryPower(power.AcLineStatus, power.BatteryFlag);
     var fullscreen = false;
     var foreground = NativeWallpaperWindows.GetForegroundWindow();
-    if (foreground == IntPtr.Zero || foreground == target || foreground == GetShellWindow() || foreground == GetDesktopWindow() ||
+    if (foreground == IntPtr.Zero || foreground == target)
+      return new(onBattery, false);
+    if (foreground == GetShellWindow() || foreground == GetDesktopWindow() ||
         !NativeWallpaperWindows.IsWindowVisible(foreground) || NativeWallpaperWindows.IsIconic(foreground))
-      return new(onBattery, false);
+      return new(onBattery, false, false);
     NativeWallpaperWindows.GetWindowThreadProcessId(foreground, out var process);
-    if (process == 0 || process == targetProcessId || process == Environment.ProcessId) return new(onBattery, false);
+    if (process == 0 || process == targetProcessId) return new(onBattery, false);
+    if (process == Environment.ProcessId) return new(onBattery, false, false);
     if (NativeWallpaperWindows.DwmGetWindowAttribute(foreground, 14, out var cloaked, 4) == 0 && cloaked != 0)
-      return new(onBattery, false);
+      return new(onBattery, false, false);
     var className = new StringBuilder(128);
     _ = GetClassName(foreground, className, className.Capacity);
     if (className.ToString() is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd")
-      return new(onBattery, false);
+      return new(onBattery, false, false);
     var targetMonitor = MonitorFromWindow(target, 2);
     var foregroundMonitor = MonitorFromWindow(foreground, 2);
     if (targetMonitor != IntPtr.Zero && foregroundMonitor == targetMonitor)
@@ -58,7 +61,7 @@ internal static class AutomaticPausePolicy
         if (TryWindowBounds(foreground, out var bounds)) fullscreen = CoversMonitor(ToRectangle(bounds), ToRectangle(info.Monitor));
       }
     }
-    return new(onBattery, fullscreen);
+    return new(onBattery, fullscreen, false);
   }
 
   // Only skip work when an ordinary opaque foreground window covers the complete client.

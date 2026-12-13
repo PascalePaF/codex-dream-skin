@@ -161,8 +161,10 @@ internal sealed class AppSettings
   public bool PauseGenerationWhenFullscreen { get; set; }
   public bool ShowManagerResourceUsage { get; set; } = true;
   public bool LowGpuPlayback { get; set; }
+  public bool AdaptivePlayback { get; set; }
   public int GenerationIdleSeconds { get; set; } = 60;
   public Dictionary<string, WallpaperGroupPlaylist> GroupPlaylists { get; set; } = new(StringComparer.Ordinal);
+  public WallpaperSchedule? WallpaperSchedule { get; set; }
   public List<string> FavoriteWallpaperKeys { get; set; } = new();
   public List<WallpaperEngineReference> WallpaperEngineImports { get; set; } = new();
   public double SidebarFraction { get; set; } = 0.18;
@@ -242,6 +244,7 @@ internal sealed class SettingsStore
           (_hasBaseline && !MatchesBaseline(original)))
         throw new IOException("壁纸库设置尚未读取或已被其他程序修改，请重新打开管理器后再保存。");
       WallpaperLibraryState.Normalize(settings);
+      settings.WallpaperSchedule?.Validate();
       if (previous is not null) PreserveUnknownFields(previous, settings);
       var bytes = JsonSerializer.SerializeToUtf8Bytes(settings, JsonOptions);
       if (bytes.Length > MaximumSettingsBytes)
@@ -280,6 +283,13 @@ internal sealed class SettingsStore
         }
       }
     }
+  }
+
+  internal void VerifyCacheBaseline()
+  {
+    lock (StorageLock)
+      if (!_hasBaseline || !MatchesBaseline(ReadExisting()))
+        throw new IOException("壁纸库已在其他位置更改，请重新打开管理器后再检查缓存。");
   }
 
   private void RememberBaseline(byte[]? bytes)
@@ -326,6 +336,7 @@ internal sealed class SettingsStore
       var settings = JsonSerializer.Deserialize<AppSettings>(jsonBytes.Span, JsonOptions)
         ?? throw new JsonException("Expected a settings object.");
       WallpaperLibraryState.Normalize(settings);
+      settings.WallpaperSchedule?.Validate();
       return settings;
     }
     catch (Exception exception) when (exception is JsonException or ArgumentException or InvalidDataException)
@@ -352,6 +363,15 @@ internal sealed class SettingsStore
   private static void PreserveUnknownFields(AppSettings previous, AppSettings next)
   {
     next.ExtensionData = MergeUnknown(previous.ExtensionData, next.ExtensionData);
+    if (previous.WallpaperSchedule is { } oldSchedule && next.WallpaperSchedule is { } schedule)
+    {
+      schedule.ExtensionData = MergeUnknown(oldSchedule.ExtensionData, schedule.ExtensionData);
+      foreach (var entry in schedule.Entries)
+      {
+        var old = oldSchedule.Entries.FirstOrDefault(candidate => candidate.Id == entry.Id);
+        if (old is not null) entry.ExtensionData = MergeUnknown(old.ExtensionData, entry.ExtensionData);
+      }
+    }
     foreach (var group in next.LibraryGroups)
     {
       var old = previous.LibraryGroups.FirstOrDefault(candidate => candidate.Id == group.Id);

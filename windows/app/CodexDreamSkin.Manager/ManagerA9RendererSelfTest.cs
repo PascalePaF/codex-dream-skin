@@ -45,7 +45,7 @@ internal static class ManagerA9RendererSelfTest
   private static void Cache(string root)
   {
     var project = Path.Combine(root, "steamapps", "workshop", "content", "431960", "123456");
-    var cache = Path.Combine(root, "cache"); Directory.CreateDirectory(cache); Directory.CreateDirectory(project);
+    var cache = Path.Combine(root, "cache", "scene-renders"); Directory.CreateDirectory(cache); Directory.CreateDirectory(project);
     var source = Path.Combine(project, "scene.pkg"); var projectPath = Path.Combine(project, "project.json");
     var sceneBytes = JsonSerializer.SerializeToUtf8Bytes(new { general = new { orthogonalprojection = new { width = 7, height = 3 } } });
     using (var output = File.Create(source)) using (var writer = new BinaryWriter(output, Encoding.UTF8))
@@ -68,6 +68,7 @@ internal static class ManagerA9RendererSelfTest
     var expected = new WallpaperRenderedScene(image, 7, 3, hash);
     Require(renderer.TryReadCached(source) == expected && renderer.TryReadCached(source, requireCurrentSource: true) == expected,
       "Valid exact source/canvas cache did not load.");
+    ManagerCacheReviewSelfTest.ReviewValidRender(cache, image, project, projectPath);
     using (var cancelledRead = new CancellationTokenSource())
     {
       cancelledRead.Cancel();

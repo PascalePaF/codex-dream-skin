@@ -41,6 +41,9 @@ internal sealed partial class DreamSkinService : IDisposable
   internal string NativeDataRoot => _nativeDataRoot;
   internal WallpaperDisplaySession DisplaySession { get; } = new();
   internal void SetLowGpuPlayback(bool enabled) => _wallpaperHost.SetLowGpuPlayback(enabled);
+  internal void SetPlaybackPolicy(bool lowGpu, bool adaptive) => _wallpaperHost.SetPlaybackPolicy(lowGpu, adaptive);
+  internal void ObservePlaybackGpu(double? percentage) => _wallpaperHost.ObservePlaybackGpu(percentage);
+  internal WallpaperAdaptiveStatus? PlaybackStatus => _wallpaperHost.PlaybackStatus;
 
   internal WallpaperAutoRenderMonitor CreateAutoRenderMonitor(WallpaperAutoRenderOptions options) =>
     new(_nativeDataRoot, ListWallpaperEngineAsync, GenerateWallpaperMediaAsync, options, engineRunning: _sceneRenderer.IsEngineRunning);
@@ -130,8 +133,21 @@ internal sealed partial class DreamSkinService : IDisposable
       new WallpaperCacheMaintenance(_nativeDataRoot).Inspect(AddSavedProtection(CacheProtection(externalProtection), cancellation), cancellation).Snapshot, cancellation), token);
   }
 
+  internal Task<CacheReview> PreviewCleanupAsync(IReadOnlyCollection<string> protectedPaths, CacheSelection selection,
+    CancellationToken token)
+  {
+    var external = protectedPaths.ToArray();
+    return TrackPreparation(ct => Task.Run(() =>
+    {
+      var cache = new WallpaperCacheMaintenance(_nativeDataRoot);
+      var inventory = cache.Inspect(AddSavedProtection(CacheProtection(external), ct), ct);
+      return cache.Review(inventory, selection, WorkshopContentRoots, ct);
+    }, ct), token);
+  }
+
   internal async Task<WallpaperCacheCleanupResult> CleanCacheAsync(IReadOnlyCollection<string> protectedPaths,
-    WallpaperAutoRenderMonitor? monitor, CancellationToken token = default)
+    WallpaperAutoRenderMonitor? monitor, CancellationToken token = default, CacheReview? approved = null,
+    Action? verifySettings = null)
   {
     // First drain the monitor, then enter the service gate. The reverse order
     // could deadlock against a monitor job waiting for this same gate.
@@ -142,6 +158,11 @@ internal sealed partial class DreamSkinService : IDisposable
     {
       var cache = new WallpaperCacheMaintenance(_nativeDataRoot);
       var plan = cache.Inspect(AddSavedProtection(CacheProtection(externalProtection), cancellation), cancellation);
+      if (approved != null)
+      {
+        plan = cache.Review(plan, approved.Selection, WorkshopContentRoots, cancellation).Confirm(approved);
+        verifySettings?.Invoke();
+      }
       cancellation.ThrowIfCancellationRequested();
       maintenance?.SuppressBeforeDeletion(plan.Entries.Where(entry => entry.Reclaimable).Select(entry => entry.Path).ToArray(), plan.SourcePaths);
       return cache.Delete(plan, cancellation);

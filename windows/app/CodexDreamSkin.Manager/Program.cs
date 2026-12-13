@@ -388,6 +388,10 @@ internal static class SelfTest
       session.Run(ManagerPlaybackHandoffSelfTest.Run);
       session.Run(ManagerWallpaperHealthSelfTest.Run);
       session.Run(ManagerWallpaperLooksSelfTest.Run);
+      session.Run(ManagerAdaptivePlaybackSelfTest.Run);
+      session.Run(ManagerWallpaperScheduleSelfTest.Run);
+      session.Run(ManagerMigrationSelfTest.Run);
+      session.Run(ManagerCacheReviewSelfTest.Run);
       session.Run(ManagerA13SteamSelfTest.Run);
       session.Run(ManagerA13SettingsSelfTest.Run);
       session.Run(ManagerA13ThumbnailSelfTest.Run);

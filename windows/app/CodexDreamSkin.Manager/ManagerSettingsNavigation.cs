@@ -29,6 +29,8 @@ public partial class ManagerWindow
       new SettingsNavigationEntry("壁纸库", SettingsLibraryHeading),
       new SettingsNavigationEntry("管理器", SettingsManagerHeading),
       new SettingsNavigationEntry("Codex 状态栏", SettingsStatusbarHeading),
+      new SettingsNavigationEntry("定时壁纸", SettingsScheduleHeading),
+      new SettingsNavigationEntry("配置迁移", SettingsMigrationHeading),
       new SettingsNavigationEntry("已保存主题", SettingsThemesHeading),
     };
     SettingsOutline.ItemsSource = _settingsSections;

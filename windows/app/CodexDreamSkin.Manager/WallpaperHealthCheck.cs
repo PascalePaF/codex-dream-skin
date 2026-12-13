@@ -213,8 +213,8 @@ internal sealed class WallpaperHealthCheck(string cache, AppSettings settings, C
     token.ThrowIfCancellationRequested();
     if (video)
     {
-      var frame = WallpaperVideoEncoder.ReadStillFrame(input.Name, token);
-      return Sample(WallpaperStill.Blank(frame), frame.Width, frame.Height);
+      var frame = WallpaperVideoEncoder.InspectStillFrame(input.Name, token);
+      return Sample(frame.Blank, frame.Width, frame.Height);
     }
     var image = WallpaperImageSource.Read(input.Name, new Size(480, 480));
     var blank = WallpaperStill.Blank(image.Pixels, token);

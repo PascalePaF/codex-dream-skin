@@ -103,6 +103,7 @@ internal sealed partial class ManagerViewModel
   internal async Task ReturnToPreviousLookAsync()
   {
     if (!CanReturnToLook || ReturnTarget is not { } target) return;
+    NotifyManualWallpaperAction();
     _recoveringLook = true;
     BeginLibraryOperation();
     var operation = ++_playbackIntent;

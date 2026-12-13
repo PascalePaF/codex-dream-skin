@@ -45,10 +45,16 @@ public partial class ManagerWindow
     RootGrid.PreviewKeyDown += (_, _) => _lastInteractionUtc = DateTime.UtcNow;
     _viewModel.InitializeUpdates(CanInstallUpdate, ReserveUpdateAsync, ReleaseUpdateReservation);
   }
+  internal string? PendingEditorPrompt => SchedulePanel.HasPendingTextEdit
+    ? "请先在「定时壁纸」保存或重置正在编辑的计划。"
+    : MigrationPanel.HasPendingPreview ? "请先在「配置迁移」完成或取消当前操作。" : null;
   private bool CanInstallUpdate()
   {
     if (!Dispatcher.CheckAccess()) return Dispatcher.Invoke(CanInstallUpdate);
-    return !_disposed && !_exitRequested && _viewModel.CanReserveUpdate && !AdvancedPanel.HasPendingTextEdit && !PlaylistPanel.HasPendingTextEdit &&
+    if (_disposed || _exitRequested) return false;
+    var prompt = PendingEditorPrompt;
+    _viewModel.SetUpdateEditorPrompt(prompt);
+    return prompt is null && _viewModel.CanReserveUpdate && !AdvancedPanel.HasPendingTextEdit && !PlaylistPanel.HasPendingTextEdit &&
       _nativePickerDepth == 0 && !System.Windows.Interop.ComponentDispatcher.IsThreadModal &&
       System.Windows.Application.Current?.Windows.Cast<Window>().Any(window => window != this && window.IsVisible) != true &&
       System.Windows.Input.Mouse.Captured is null &&

@@ -13,9 +13,25 @@ internal sealed partial class ManagerViewModel
     get => _settings.AutoDownloadUpdates;
     set { if (value == _settings.AutoDownloadUpdates) return; ChangeSettings(settings => settings.AutoDownloadUpdates = value, nameof(AutoDownloadUpdates)); UpdateUpdateOptions(); }
   }
-  public string UpdateStatusText => UpdateReady && !UpdateIsBusy && HasAnyPlaylistChanges
-    ? $"更新已就绪 · 请先在「播放」中应用轮播或还原草稿。待处理分组：{PendingPlaylistNames}"
-    : _updates?.Status.Text ?? "自动更新尚未启动";
+  private string? _updateEditorPrompt;
+  internal void SetUpdateEditorPrompt(string? prompt)
+  {
+    if (_updateEditorPrompt == prompt) return;
+    _updateEditorPrompt = prompt;
+    Changed(nameof(UpdateStatusText));
+  }
+  public string UpdateStatusText
+  {
+    get
+    {
+      if (UpdateReady && !UpdateIsBusy && !UpdateHasError)
+      {
+        if (_updateEditorPrompt is not null) return "更新已就绪 · " + _updateEditorPrompt;
+        if (HasAnyPlaylistChanges) return $"更新已就绪 · 请先在「播放」中应用轮播或还原草稿。待处理分组：{PendingPlaylistNames}";
+      }
+      return _updates?.Status.Text ?? "自动更新尚未启动";
+    }
+  }
   public string UpdateVersionText => _updates?.Status.Version ?? "";
   public double UpdateProgress => _updates?.Status.Progress ?? 0;
   public bool UpdateIsBusy => _updates?.Status.Busy == true;

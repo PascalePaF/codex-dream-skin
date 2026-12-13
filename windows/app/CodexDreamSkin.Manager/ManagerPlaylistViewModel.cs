@@ -271,6 +271,7 @@ internal sealed partial class ManagerViewModel
   internal Task ApplyPlaylistAsync(PlaylistParameterChoice choice = PlaylistParameterChoice.Ask)
   {
     if (_disposed || _stoppingGeneration || !CanApplyPlaylist || SelectedGroup is not { } group) return Task.CompletedTask;
+    NotifyManualWallpaperAction();
     _playbackIntent++;
     var selected = SelectedWallpaper is { } card ? WallpaperLibraryState.KeyFor(card.Item) : null;
     var members = _playlistEntries.Where(row => row.Included).Select(row => row.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
