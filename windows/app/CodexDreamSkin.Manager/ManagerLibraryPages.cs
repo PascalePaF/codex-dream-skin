@@ -1,0 +1,88 @@
+using System.Collections.ObjectModel;
+
+namespace CodexDreamSkin.Manager;
+
+internal sealed partial class ManagerViewModel
+{
+  // The logical result set is shared by filtering, selection and range operations.
+  // Only this page creates WPF containers. Decoded images have a smaller viewport budget.
+  internal const int LibraryPageSize = 160;
+  private bool _libraryScopePending;
+  public ObservableCollection<WallpaperCard> LibraryPageCards { get; } = new();
+  public int CurrentLibraryPage { get; private set; } = 1;
+  public int LibraryPageCount => Math.Max(1, (Wallpapers.Count + LibraryPageSize - 1) / LibraryPageSize);
+  public bool HasLibraryPages => LibraryPageCount > 1;
+  public bool CanGoBackPage => CurrentLibraryPage > 1;
+  public bool CanGoForwardPage => CurrentLibraryPage < LibraryPageCount;
+  public string LibraryPageLabel => $"{CurrentLibraryPage} / {LibraryPageCount} 页";
+  public bool CanSelectLibraryItems => !_libraryScopePending;
+  internal int LibraryScopeVersion { get; private set; }
+
+  private void BeginLibraryScope()
+  {
+    // Between typing a new query and receiving its results the previous cards
+    // are still visible. Never let batch actions affect that previous scope.
+    _libraryScopePending = true;
+    ClearBatchSelection();
+    Changed(nameof(CanSelectLibraryItems));
+    Changed(nameof(HasBatchMoveTargets));
+  }
+
+  internal void MoveLibraryPage(int page)
+  {
+    if (_disposed || !CanSelectLibraryItems || page == CurrentLibraryPage || page < 1 || page > LibraryPageCount) return;
+    CurrentLibraryPage = page;
+    RefreshLibraryPage();
+    WarmLibraryThumbnails(_lifetime.Token);
+  }
+
+  private void RefreshLibraryPage()
+  {
+    var reset = _libraryScopePending;
+    CurrentLibraryPage = reset ? 1 : Math.Min(CurrentLibraryPage, LibraryPageCount);
+    var page = Wallpapers.Skip((CurrentLibraryPage - 1) * LibraryPageSize).Take(LibraryPageSize).ToArray();
+    if (LibraryPageCards.Count > 0)
+    {
+      var retained = page.ToHashSet();
+      foreach (var card in LibraryPageCards)
+        if (!retained.Contains(card) && !ReferenceEquals(card, SelectedWallpaper)) card.Thumbnail = null;
+    }
+    SynchronizeCards(LibraryPageCards, page);
+    foreach (var card in page) card.IsSelected = card.Key.Equals(SelectedWallpaper?.Key, StringComparison.OrdinalIgnoreCase);
+    if (reset)
+    {
+      _libraryScopePending = false;
+      LibraryScopeVersion++;
+      Changed(nameof(LibraryScopeVersion));
+      Changed(nameof(CanSelectLibraryItems));
+    }
+    Changed(nameof(CurrentLibraryPage)); Changed(nameof(LibraryPageCount)); Changed(nameof(LibraryPageLabel));
+    Changed(nameof(HasLibraryPages)); Changed(nameof(CanGoBackPage)); Changed(nameof(CanGoForwardPage));
+    Changed(nameof(BatchSelectionLabel)); Changed(nameof(SelectAllResultsLabel));
+  }
+
+  private static void SynchronizeCards(ObservableCollection<WallpaperCard> target, IReadOnlyList<WallpaperCard> next)
+  {
+    if (target.SequenceEqual(next)) return;
+    // A large logical index has no item containers. Avoid quadratic moves on a
+    // complete re-sort, while maintaining stable card instances and drafts.
+    if (Math.Max(next.Count, target.Count) > LibraryPageSize)
+    {
+      target.Clear();
+      foreach (var card in next) target.Add(card);
+      return;
+    }
+    // Removing absent cards first preserves surviving containers and scrolling.
+    var retained = next.ToHashSet();
+    for (var index = target.Count - 1; index >= 0; index--)
+      if (!retained.Contains(target[index])) target.RemoveAt(index);
+    for (var index = 0; index < next.Count; index++)
+    {
+      var card = next[index];
+      if (index < target.Count && ReferenceEquals(target[index], card)) continue;
+      var previousIndex = target.IndexOf(card);
+      if (previousIndex >= 0) target.Move(previousIndex, index);
+      else target.Insert(index, card);
+    }
+  }
+}

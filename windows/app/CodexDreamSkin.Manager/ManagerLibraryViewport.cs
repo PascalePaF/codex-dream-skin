@@ -18,7 +18,7 @@ public partial class ManagerWindow
     WallpaperItems.AddHandler(ScrollViewer.ScrollChangedEvent, _thumbnailScrollHandler);
     WallpaperItems.SizeChanged += ThumbnailViewportSizeChanged;
     WallpaperItems.Loaded += ThumbnailViewportLoaded;
-    _viewModel.Wallpapers.CollectionChanged += ThumbnailViewportCollectionChanged;
+    _viewModel.LibraryPageCards.CollectionChanged += ThumbnailViewportCollectionChanged;
     ScheduleThumbnailViewport();
   }
   private void DisposeThumbnailViewport()
@@ -27,7 +27,7 @@ public partial class ManagerWindow
     if (_thumbnailScrollHandler is not null) WallpaperItems.RemoveHandler(ScrollViewer.ScrollChangedEvent, _thumbnailScrollHandler);
     WallpaperItems.SizeChanged -= ThumbnailViewportSizeChanged;
     WallpaperItems.Loaded -= ThumbnailViewportLoaded;
-    _viewModel.Wallpapers.CollectionChanged -= ThumbnailViewportCollectionChanged;
+    _viewModel.LibraryPageCards.CollectionChanged -= ThumbnailViewportCollectionChanged;
     _thumbnailScrollHandler = null;
   }
   private void ThumbnailViewportSizeChanged(object sender, SizeChangedEventArgs args) => ScheduleThumbnailViewport();

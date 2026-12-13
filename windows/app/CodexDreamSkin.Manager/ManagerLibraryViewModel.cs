@@ -18,8 +18,10 @@ internal static class LibraryQuery
     return sort switch
     {
       LibrarySortOrder.Name => result.OrderBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase).ThenBy(item => item.Path, StringComparer.OrdinalIgnoreCase),
-      LibrarySortOrder.Largest => result.OrderByDescending(item => item.Length).ThenBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase),
-      _ => result.OrderByDescending(item => item.LastWriteTime).ThenBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase),
+      LibrarySortOrder.Largest => result.OrderByDescending(item => item.Length).ThenBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase)
+        .ThenBy(item => item.Path, StringComparer.OrdinalIgnoreCase),
+      _ => result.OrderByDescending(item => item.LastWriteTime).ThenBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase)
+        .ThenBy(item => item.Path, StringComparer.OrdinalIgnoreCase),
     };
   }
 }
@@ -43,11 +45,15 @@ internal sealed partial class ManagerViewModel
   }
   public bool IsBatchEditing { get => _batchEditing; private set { if (Set(ref _batchEditing, value)) { NotifyMaintenanceAvailability(); Changed(nameof(BatchCanRemoveFromGroup)); } } }
   public int BatchSelectionCount => _markedKeys.Count;
-  public string BatchSelectionLabel => $"已选 {_markedKeys.Count} 项";
-  public bool HasBatchSelection => _markedKeys.Count > 0 && !IsBatchEditing;
+  public string BatchSelectionLabel => HasLibraryPages
+    ? $"共选 {_markedKeys.Count} 项 · 本页 {LibraryPageCards.Count(card => _markedKeys.Contains(card.Key))} 项"
+    : $"已选 {_markedKeys.Count} 项";
+  public string SelectAllResultsLabel => HasLibraryPages ? $"全选所有页（{Wallpapers.Count}）" : "全选当前结果";
+  public bool HasBatchSelection => _markedKeys.Count > 0 && !IsBatchEditing && CanSelectLibraryItems;
   public bool BatchCanRemoveFromGroup => HasBatchSelection && SelectedGroup?.CanEditMembers == true;
-  private void QueryChanged() { ClearBatchSelection(); _ = ReloadLibraryAsync(); }
-  internal WallpaperCard[] BatchSelection() => Wallpapers.Where(card => _markedKeys.Contains(WallpaperLibraryState.KeyFor(card.Item))).ToArray();
+  public bool HasBatchMoveTargets => SelectedGroup?.IsCustom == true && Groups.Any(group => group.IsCustom && group.Id != SelectedGroup.Id);
+  private void QueryChanged() { BeginLibraryScope(); _ = ReloadLibraryAsync(); }
+  internal WallpaperCard[] BatchSelection() => Wallpapers.Where(card => _markedKeys.Contains(card.Key)).ToArray();
   public bool IsFavorite(WallpaperCard card) => _settings.FavoriteWallpaperKeys.Contains(WallpaperLibraryState.KeyFor(card.Item), StringComparer.OrdinalIgnoreCase);
   public async Task ToggleFavoriteAsync(WallpaperCard card)
   {
@@ -66,36 +72,45 @@ internal sealed partial class ManagerViewModel
   }
   public void MarkWallpaper(WallpaperCard card, bool marked, bool extend = false)
   {
-    if (!Wallpapers.Contains(card)) return;
+    if (!CanSelectLibraryItems || IsBatchEditing || !Wallpapers.Contains(card)) return;
     IsBatchMode = true;
-    var key = WallpaperLibraryState.KeyFor(card.Item);
+    var first = -1;
     if (extend && _markAnchor is { } anchor)
+      for (var index = 0; index < Wallpapers.Count; index++)
+        if (Wallpapers[index].Key.Equals(anchor, StringComparison.OrdinalIgnoreCase)) { first = index; break; }
+    if (first >= 0)
     {
-      var first = Wallpapers.ToList().FindIndex(item => WallpaperLibraryState.KeyFor(item.Item).Equals(anchor, StringComparison.OrdinalIgnoreCase));
       var last = Wallpapers.IndexOf(card);
-      if (first >= 0)
-        for (var index = Math.Min(first, last); index <= Math.Max(first, last); index++)
-          _markedKeys.Add(WallpaperLibraryState.KeyFor(Wallpapers[index].Item));
+      for (var index = Math.Min(first, last); index <= Math.Max(first, last); index++)
+        _markedKeys.Add(Wallpapers[index].Key);
     }
     else
     {
-      if (marked) _markedKeys.Add(key); else _markedKeys.Remove(key);
-      _markAnchor = key;
+      if (marked) _markedKeys.Add(card.Key); else _markedKeys.Remove(card.Key);
+      _markAnchor = card.Key;
     }
     ReconcileBatchSelection();
   }
-  public void SelectVisibleForBatch()
+  public void SelectVisibleForBatch() => MarkBatch(Wallpapers);
+  public void SelectCurrentPageForBatch() => MarkBatch(LibraryPageCards);
+  private void MarkBatch(IEnumerable<WallpaperCard> cards)
   {
+    if (!CanSelectLibraryItems || IsBatchEditing) return;
     IsBatchMode = true;
-    foreach (var card in Wallpapers) _markedKeys.Add(WallpaperLibraryState.KeyFor(card.Item));
+    _markAnchor = null;
+    foreach (var card in cards) _markedKeys.Add(card.Key);
     ReconcileBatchSelection();
   }
   public void ClearBatchSelection() { _markedKeys.Clear(); _markAnchor = null; ReconcileBatchSelection(); }
   private void ReconcileBatchSelection()
   {
-    var visible = Wallpapers.Select(card => WallpaperLibraryState.KeyFor(card.Item)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-    _markedKeys.RemoveWhere(key => !visible.Contains(key));
-    foreach (var card in Wallpapers) card.IsMarked = _markedKeys.Contains(WallpaperLibraryState.KeyFor(card.Item));
+    if (_markedKeys.Count > 0 || _markAnchor is not null)
+    {
+      var visible = Wallpapers.Select(card => card.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+      _markedKeys.RemoveWhere(key => !visible.Contains(key));
+      if (_markAnchor is not null && !visible.Contains(_markAnchor)) _markAnchor = null;
+    }
+    foreach (var card in Wallpapers) card.IsMarked = _markedKeys.Contains(card.Key);
     Changed(nameof(BatchSelectionCount)); Changed(nameof(BatchSelectionLabel)); Changed(nameof(HasBatchSelection));
     Changed(nameof(BatchCanRemoveFromGroup));
   }
@@ -104,6 +119,24 @@ internal sealed partial class ManagerViewModel
     var items = BatchSelection().Select(card => card.Item).ToArray();
     if (items.Length == 0 || IsBatchEditing || !group.CanEditMembers) return;
     await EditBatchAsync(settings => WallpaperLibraryState.AddToGroup(settings, group.Id, items), $"已将 {items.Length} 项加入“{group.Name}”。");
+  }
+  public Task MoveBatchToGroupAsync(LibraryGroup target) =>
+    HasBatchSelection ? MoveToGroupAsync(target, BatchSelection().Select(card => card.Item).ToArray(), batch: true) : Task.CompletedTask;
+  internal Task MoveToGroupAsync(WallpaperCard card, LibraryGroup target) =>
+    Wallpapers.Contains(card) ? MoveToGroupAsync(target, [card.Item], batch: false) : Task.CompletedTask;
+  private Task MoveToGroupAsync(LibraryGroup target, WallpaperItem[] items, bool batch)
+  {
+    var source = SelectedGroup;
+    if (!CanSelectLibraryItems || IsBatchEditing || items.Length == 0 || source?.IsCustom != true ||
+        !target.IsCustom || source.Id == target.Id || !Groups.Any(group => group.Id == target.Id)) return Task.CompletedTask;
+    // One settings transaction. Other groups, favorites and source files stay intact.
+    void Move(AppSettings settings)
+    {
+      WallpaperLibraryState.RemoveFromGroup(settings, source.Id, items);
+      WallpaperLibraryState.AddToGroup(settings, target.Id, items);
+    }
+    var message = $"已将 {items.Length} 项从“{source.Name}”移至“{target.Name}”。";
+    return batch ? EditBatchAsync(Move, message) : EditLibraryAsync(Move, message);
   }
   public async Task RemoveBatchFromGroupAsync()
   {
