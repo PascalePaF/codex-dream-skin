@@ -29,7 +29,9 @@ internal sealed partial class DreamSkinService : IDisposable
   private readonly Func<string, IReadOnlyList<string>, CancellationToken, Task<ProcessResult>> _execute;
   private SavedTheme? _appliedTheme;
   private string? _appliedMediaPath;
-  private readonly Dictionary<long, (SavedTheme Theme, string Path)> _appliedHistory = new();
+  private readonly Dictionary<long, (SavedTheme Theme, string Path, WallpaperItem? Item)> _appliedHistory = new();
+  internal WallpaperItem? ActiveSelection => _wallpaperHost.IsActive && !_wallpaperHost.IsPaused
+    ? _appliedHistory.GetValueOrDefault(_wallpaperHost.ActiveGeneration).Item : null;
   private long? _storeGeneration;
   private CancellationTokenSource? _applyCancellation;
   private IProgress<WallpaperApplyProgress>? _applyProgress;
@@ -257,7 +259,7 @@ internal sealed partial class DreamSkinService : IDisposable
       {
         _appliedTheme = _appliedTheme with { Name = item.Name };
         _previewVideoOwner = _appliedTheme.Kind == WallpaperKind.Video ? (item, _wallpaperHost.ActiveGeneration) : null;
-        _appliedHistory[_wallpaperHost.ActiveGeneration] = (_appliedTheme, _appliedMediaPath!);
+        _appliedHistory[_wallpaperHost.ActiveGeneration] = (_appliedTheme, _appliedMediaPath!, item);
       }
     }
     finally
@@ -348,7 +350,7 @@ internal sealed partial class DreamSkinService : IDisposable
       ReportApplyProgress(94, "正在完成应用…");
       _appliedTheme = theme;
       _appliedMediaPath = mediaPath;
-      _appliedHistory[_wallpaperHost.ActiveGeneration] = (theme, mediaPath);
+      _appliedHistory[_wallpaperHost.ActiveGeneration] = (theme, mediaPath, null);
       _storeGeneration = _wallpaperHost.ActiveGeneration;
       if (rendered is not null) _renderedHistory[_wallpaperHost.ActiveGeneration] = rendered;
       foreach (var generation in _appliedHistory.Keys.Where(key => key != _wallpaperHost.ActiveGeneration &&
@@ -669,7 +671,7 @@ internal sealed partial class DreamSkinService : IDisposable
   public DreamSkinStatus GetStatus()
   {
     var current = _appliedHistory.TryGetValue(_wallpaperHost.ActiveGeneration, out var saved)
-      ? saved : (_appliedTheme, _appliedMediaPath);
+      ? (saved.Theme, saved.Path) : (_appliedTheme, _appliedMediaPath);
     return new DreamSkinStatus(_wallpaperHost.IsActive,
       _clientRunningProbe(), _wallpaperHost.IsPaused,
       current.Item1?.Name, current.Item2, current.Item1?.Kind, _wallpaperHost.RevealPercent,

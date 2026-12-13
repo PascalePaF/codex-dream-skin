@@ -7,10 +7,13 @@ public partial class WallpaperPlaylistPanel : System.Windows.Controls.UserContro
 {
   private sealed record ModeChoice(PlaylistMode Value, string Label);
   public event EventHandler? CloseRequested;
-  internal event RoutedEventHandler? ApplyRequested;
+  internal event Action<PlaylistParameterChoice>? ApplyRequested;
   private ManagerViewModel? Model => DataContext as ManagerViewModel;
   private PlaylistEntry? _editingMember;
   private string? _editingGroup;
+  internal bool HasPendingTextEdit => Model is { CanEditPlaylist: true } model &&
+    (IntervalEditor.Text != model.PlaylistIntervalText ||
+      (model.HasPlaylistDetail && MemberIntervalEditor.Text != model.PlaylistDetailInterval));
   public WallpaperPlaylistPanel()
   {
     InitializeComponent();
@@ -61,6 +64,15 @@ public partial class WallpaperPlaylistPanel : System.Windows.Controls.UserContro
   }
   internal bool CommitEdits() => Model is { } model && model.CommitPlaylistInterval(IntervalEditor.Text) &&
     model.CommitMemberInterval(model.PlaylistDetail, MemberIntervalEditor.Text);
-  private void OnApplyPlayback(object sender, RoutedEventArgs args) => ApplyRequested?.Invoke(this, args);
+  private void OnApplyPlayback(object sender, RoutedEventArgs args) => ApplyRequested?.Invoke(PlaylistParameterChoice.Ask);
+  private void OnUsePreview(object sender, RoutedEventArgs args) => ApplyRequested?.Invoke(PlaylistParameterChoice.Preview);
+  private void OnUseSaved(object sender, RoutedEventArgs args) => ApplyRequested?.Invoke(PlaylistParameterChoice.Saved);
+  private void OnCancelChoice(object sender, RoutedEventArgs args) => Model?.DismissPlaylistChoice();
+  private void OnDiscardDraft(object sender, RoutedEventArgs args)
+  {
+    _editingGroup = null;
+    _editingMember = null;
+    Model?.DiscardPlaylistDraft();
+  }
   private void OnStopPlayback(object sender, RoutedEventArgs args) => Model?.StopPlaylist();
 }

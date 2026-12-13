@@ -37,11 +37,7 @@ internal sealed class CodexStatusbarRuntime : IDisposable
   {
     if (_disposed) return;
     _options = options;
-    if (!options.Enabled)
-    {
-      Stop();
-      _last = Idle("已关闭");
-    }
+    if (!options.Enabled) Stop();
     else if (_session == null)
     {
       _last = Idle("等待 Codex 窗口");
@@ -63,6 +59,7 @@ internal sealed class CodexStatusbarRuntime : IDisposable
   {
     var foreground = new StatusbarForeground();
     var windows = new StatusbarWindowEvidence();
+    var readers = new StatusbarReaderCache();
     using var locator = new StatusbarComposerLocator();
     CodexStatusbarSource? source = null;
     Task<StatusbarSample>? pendingRead = null;
@@ -126,7 +123,7 @@ internal sealed class CodexStatusbarRuntime : IDisposable
           {
             try
             {
-              source ??= new CodexStatusbarSource(token, windows);
+              source ??= new CodexStatusbarSource(token, windows, readers);
               source.Prices = Prices;
               return source.ReadForHeader(currentTitle, currentWindow);
             }
@@ -154,10 +151,16 @@ internal sealed class CodexStatusbarRuntime : IDisposable
           nextVisibilityCheck = clock.Elapsed + TimeSpan.FromMilliseconds(750);
         }
         // Hide a departed conversation before waiting for IPC teardown.
-        if (source != null && pendingRead == null && title == null)
+        if (pendingRead == null)
         {
-          source.Dispose();
-          source = null;
+          if (source != null && !hasConversation)
+          {
+            source.PauseForHide();
+            source.Dispose();
+            source = null;
+          }
+          if (external || !foreground.HasLiveOwner) readers.Clear();
+          else readers.Expire();
         }
         var visibilityTick = Task.Delay(focused || slot.HasValue ? 320 : 1000, token);
         // A completed read can be shown immediately. Continue validating its window/route
@@ -169,7 +172,7 @@ internal sealed class CodexStatusbarRuntime : IDisposable
     finally
     {
       try { if (pendingRead != null) await pendingRead.ConfigureAwait(false); }
-      finally { source?.Dispose(); }
+      finally { source?.Dispose(); readers.Clear(); }
     }
   }
 
@@ -222,6 +225,7 @@ internal sealed class CodexStatusbarRuntime : IDisposable
     if (old != null) { try { old.Cancel(); } catch (ObjectDisposedException) { } }
     _overlay?.Dispose();
     _dashboard.Clear();
+    _last = Idle("已关闭");
     _overlay = null;
   }
 

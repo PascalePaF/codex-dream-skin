@@ -8,7 +8,9 @@ internal sealed partial class ManagerViewModel
   private bool _updateReserved;
   public bool IsUpdateReserved => _updateReserved;
   internal bool CanReserveUpdate => !_disposed && !_stoppingGeneration && !_updateReserved && !IsApplying &&
-    !IsImportQueueBusy && !IsCacheBusy && !IsBatchEditing && _recyclingProjects.Count == 0 && _libraryOperations == 0 && _sceneReferenceSync.IsCompleted && CurrentSettingsHistory?.IsEditing != true;
+    !IsImportQueueBusy && !IsCacheBusy && !IsBatchEditing && _recyclingProjects.Count == 0 && _libraryOperations == 0 &&
+    _sceneReferenceSync.IsCompleted && CurrentSettingsHistory?.IsEditing != true && !HasAnyPlaylistChanges &&
+    _requestedPlayback is null && _playback?.Retry is null && !_playlistSwitching && !_resumingUpdate;
   internal bool ReserveUpdate()
   {
     if (!CanReserveUpdate) return false;
@@ -46,7 +48,7 @@ public partial class ManagerWindow
   private bool CanInstallUpdate()
   {
     if (!Dispatcher.CheckAccess()) return Dispatcher.Invoke(CanInstallUpdate);
-    return !_disposed && !_exitRequested && _viewModel.CanReserveUpdate && !AdvancedPanel.HasPendingTextEdit &&
+    return !_disposed && !_exitRequested && _viewModel.CanReserveUpdate && !AdvancedPanel.HasPendingTextEdit && !PlaylistPanel.HasPendingTextEdit &&
       _nativePickerDepth == 0 && !System.Windows.Interop.ComponentDispatcher.IsThreadModal &&
       System.Windows.Application.Current?.Windows.Cast<Window>().Any(window => window != this && window.IsVisible) != true &&
       System.Windows.Input.Mouse.Captured is null &&

@@ -35,6 +35,8 @@ internal sealed record StatusbarApiCost(int Requests, IReadOnlyList<StatusbarMod
       if (!CaughtUp) coverage += " · 读取中";
       else if (Incomplete || priced < Requests) coverage += " · 部分";
       rows.Add(new("已核算 / 已读", coverage, Section: overview));
+      if (RequestLimitReached)
+        rows.Add(new("计费统计上限", FormattableString.Invariant($"仅计前 {Requests:N0} 个去重请求"), Section: overview));
     }
     if (priced > 0)
     {

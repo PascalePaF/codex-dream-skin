@@ -220,7 +220,7 @@ internal static class ManagerA12UpdateSelfTest
     Require(!launched && !updates.Status.CanInstall && !Directory.Exists(Path.Combine(root, "Updates")) && http.Seen.Count == 1, "Portable run guessed or downloaded an install target.");
     await updates.StopAsync();
   }
-  private static ManagerUpdateInstallation Installation(string root)
+  internal static ManagerUpdateInstallation Installation(string root)
   {
     Directory.CreateDirectory(Path.Combine(root, "payload"));
     var files = new Dictionary<string, ManagerUpdateOwnedFile>(StringComparer.Ordinal);

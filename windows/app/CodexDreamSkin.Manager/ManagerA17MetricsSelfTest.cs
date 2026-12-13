@@ -102,6 +102,7 @@ internal static class ManagerA17MetricsSelfTest
     CheckRequestCache();
     CheckLatestMeasurements();
     CheckApiPricingAndRollout();
+    CheckLongSessionAndResume();
     CheckModelCostDisplay();
   }
 
@@ -427,6 +428,82 @@ internal static class ManagerA17MetricsSelfTest
       finally { paced.Pause(); }
     }
     finally { root.Delete(true); }
+  }
+
+  private static void CheckLongSessionAndResume()
+  {
+    var root = Directory.CreateTempSubdirectory("dreamskin-long-cost-");
+    var file = Path.Combine(root.FullName, "rollout.jsonl");
+    const string header = """{"type":"session_meta","payload":{"id":"main","originator":"Codex Desktop"}}""";
+    const string usage = """{"type":"token_usage_record","payload":{"response_id":"#","model":"gpt-6.3-astra","usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1}}}""";
+    var reader = new StatusbarCostReader(file, "main");
+    StatusbarApiCost All()
+    {
+      for (int i = 0; i < 20; i++)
+        if (reader.Poll() is { CaughtUp: true } result) return result;
+      throw new InvalidOperationException("Long ledger did not advance across bounded reads.");
+    }
+    try
+    {
+      using (var writer = new StreamWriter(file))
+      {
+        writer.WriteLine(header);
+        for (int i = 1; i <= 32768; i++) writer.WriteLine(usage.Replace("#", i.ToString()));
+      }
+      var first = All();
+      Require(first is { Priced: 32768, RequestLimitReached: false }, "Old ledger boundary still exact.");
+      long now = 0;
+      var cache = new StatusbarReaderCache { Now = () => now };
+      cache.Hide(reader);
+      now += StatusbarReaderCache.KeepMilliseconds - 1;
+      var reopened = cache.Open("main", file);
+      Require(reopened.Item1?.Accepted == false && ReferenceEquals(reader, reopened.Item2) &&
+        ReferenceEquals(first, reopened.Item2!.ReadForDisplay()),
+        "Restore holds just the cost cursor, rechecks the file and does not scan unchanged history again.");
+
+      cache.Hide(reader);
+      var changed = usage.Replace("gpt-6.3-astra", "gpt-6.2-sol");
+      File.AppendAllText(file, changed.Replace("#", "1") + "\n" + changed.Replace("#", "32769") + "\n");
+      var next = cache.Open("main", file).Item2!;
+      Require(ReferenceEquals(reader, next) && next.ReadForDisplay() is { Priced: 32769, Requests: 32769,
+        CaughtUp: true, RequestLimitReached: false } cost && cost.Low == 32768 * .000048m + .000012m &&
+        cost.ByModel.Single(m => m.Model == "gpt-6.2-sol").Requests == 1,
+        "A late duplicate stays deduplicated and the first later model contributes to the total immediately.");
+
+      // Fill the remaining capacity using compact unmetered records. The
+      // very last key counts, and a repeat at capacity is not an overflow.
+      using (var writer = new StreamWriter(file, append: true))
+      {
+        for (int i = 32770; i <= StatusbarCostReader.MaxRequests; i++)
+          writer.WriteLine("{\"type\":\"token_usage_record\",\"payload\":{\"response_id\":\"" + i + "\"}}");
+        writer.WriteLine(usage.Replace("#", "1"));
+      }
+      Require(All() is { Requests: StatusbarCostReader.MaxRequests, RequestLimitReached: false },
+        "An old duplicate does not mark the ledger as truncated.");
+      File.AppendAllText(file, usage.Replace("#", "overflow") + "\n");
+      var limited = All();
+      var rows = new List<StatusbarDetailRow>();
+      limited.AddRows(rows);
+      Require(limited is { Requests: StatusbarCostReader.MaxRequests, Priced: 32769, RequestLimitReached: true } &&
+        rows.Any(r => r.Label == "计费统计上限" && r.Value == FormattableString.Invariant($"仅计前 {limited.Requests:N0} 个去重请求")) &&
+        rows.Single(r => r.IsModelTotal).Label == "已读合计", "A hard limit visibly states the exact coverage.");
+
+      cache.Hide(reader);
+      now += StatusbarReaderCache.KeepMilliseconds;
+      Require(!ReferenceEquals(reader, cache.Open("main", file).Item2), "A hidden ledger expires.");
+      cache.Hide(reader);
+      Require(!ReferenceEquals(reader, cache.Open("other", file).Item2), "A different conversation cannot inherit a ledger.");
+      cache.Hide(reader);
+      Require(!ReferenceEquals(reader, cache.Open("main", file + ".replaced").Item2), "A different path cannot inherit a ledger.");
+      cache.Hide(reader);
+      cache.Clear();
+      Require(!ReferenceEquals(reader, cache.Open("main", file).Item2), "Disabling removes the retained cursor.");
+      cache.Hide(reader);
+      File.WriteAllText(file, header + "\n" + usage.Replace("#", "replacement") + "\n");
+      Require(cache.Open("main", file).Item2!.ReadForDisplay() is { Priced: 1, Requests: 1, RequestLimitReached: false },
+        "A replacement resets all covered requests, prices and any previous overflow warning.");
+    }
+    finally { reader.Pause(); File.Delete(file); root.Delete(false); }
   }
 
   private static void CheckModelCostDisplay()

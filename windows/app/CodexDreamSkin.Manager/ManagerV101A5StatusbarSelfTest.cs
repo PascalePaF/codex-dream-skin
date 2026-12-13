@@ -134,12 +134,60 @@ internal static partial class ManagerA17ConversationRouteSelfTest
       Select(Second);
       using (File.Open(Log(Second), FileMode.Open, FileAccess.ReadWrite, FileShare.None)) Unknown();
       Expect(Second, 22, 0);
+      // The newly selected conversation has the same visible title as a
+      // different row. A delayed index must not show the unique old match.
+      Execute(index, $"UPDATE threads SET archived=1 WHERE id!='{First}';");
+      Unknown();
+      Execute(global, "UPDATE settings SET value='{}';");
+      Expect(First, 11, 90); // Legacy clients without a route.
+      onVerification = () => Select(Second);
+      Unknown(); // A route arrived while double-checking the title-only read.
+      onVerification = null;
+      Unknown();
+      Execute(index, $"UPDATE threads SET archived=0 WHERE id!='{First}';");
       ipc.ProcessFrame(JsonSerializer.SerializeToUtf8Bytes(new {
         type = "broadcast", method = "thread-stream-following-changed", sourceClientId = "one",
         @params = new { conversationId = First, hostId = "local", following = true } }));
       Unknown(); // Two conflicting sources for a pair of namesakes.
       Select(First);
       Expect(First, 11, 90);
+      Execute(index, $"UPDATE threads SET archived=1 WHERE id!='{Second}';");
+      Unknown();
+      Execute(index, $"UPDATE threads SET archived=0,name='之前的名称' WHERE id='{First}';");
+      Unknown();
+      Check(src.ReadForHeader("之前的名称", target).ConfirmedThreadId == First);
+      Execute(index, $"DELETE FROM threads WHERE id='{First}';");
+      Unknown();
+      Check(Current().Source == "等待会话索引同步");
+      Execute(index, $"INSERT INTO threads VALUES('{First}',0,'同名','old','{Log(First).Replace("'", "''")}',120);");
+      Expect(First, 11, 90);
+      Execute(index, $"UPDATE threads SET archived=1 WHERE id='{First}';");
+      Select(Second);
+      Unknown(); // Conflict between an active broadcast and the saved route.
+      Execute(index, $"UPDATE threads SET archived=0 WHERE id='{First}';");
+
+      // Hiding closes IPC and DB handles; subsequent sources must verify the
+      // latest desktop route and the physical file before reusing any totals.
+      var recent = new StatusbarReaderCache();
+      StatusbarSample Resume()
+      {
+        using var live = new CodexStatusbarSource(root.FullName, new(), evidence, recent);
+        var sample = live.ReadForHeader("同名", target);
+        live.PauseForHide();
+        return sample;
+      }
+      Select(First);
+      File.AppendAllText(Log(First), Line("token_usage_record", new { response_id = "request-1",
+        model = "gpt-6.3-astra", usage = new { input_tokens = 100, cached_input_tokens = 90,
+          cache_write_input_tokens = 0, output_tokens = 10 } }));
+      var ledger = Resume().Reading.ApiCost;
+      Check(ledger is { Priced: 1 } && ReferenceEquals(ledger, Resume().Reading.ApiCost));
+      Select(Second);
+      Check(Resume() is { ConfirmedThreadId: Second, Reading.ApiCost.Requests: 0 });
+      Select(First);
+      Check(Resume() is { ConfirmedThreadId: First, Reading.ApiCost.Requests: 1 });
+      Write(Log(First), Second, 22, 0);
+      Check(Resume() is { ConfirmedThreadId: null, Reading.ApiCost: null });
     }
     finally
     {

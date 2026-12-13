@@ -86,6 +86,33 @@ public partial class ManagerWindow
       _requestedPreview = null;
       _previewSurface.CloseMedia();
     }
+    ShowPlaybackDetails(null);
+  }
+
+  private WallpaperPlaybackDiagnostics? _shownPlayback;
+  private void ShowPlaybackDetails(WallpaperPlaybackDiagnostics? info)
+  {
+    if (_shownPlayback == info) return;
+    _shownPlayback = info;
+    var (title, detail) = DescribePlayback(info);
+    foreach (var label in new[] { PlaybackDetail, ExpandedPlaybackDetail })
+    {
+      label.Text = title;
+      label.ToolTip = detail;
+      label.Visibility = title.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+  }
+
+  internal static (string Title, string Detail) DescribePlayback(WallpaperPlaybackDiagnostics? info)
+  {
+    if (info is null || info.DecodedSize.IsEmpty) return ("", "");
+    static string Pixels(System.Drawing.Size size) => $"{size.Width} × {size.Height}";
+    var target = info.IsShared ? "壁纸" : "预览";
+    var current = (info.IsProxy ? "节能 " : "原片 ") + Pixels(info.DecodedSize);
+    var note = info.IsPreparing ? "正在准备 " + Pixels(info.TargetSize) : info.Reason;
+    var title = target + " · " + current;
+    if (!string.IsNullOrWhiteSpace(note)) title += " · " + note;
+    return (title, $"原始尺寸 {Pixels(info.SourceSize)}\n{title}" + (info.IsShared ? "\n与正在应用的壁纸共用播放器" : "\n此处仅表示预览的解码尺寸"));
   }
 
   private bool PreviewCovered()
@@ -121,6 +148,7 @@ public partial class ManagerWindow
     }
     if (IsVisible && _requestedPreview is { } request && !ReferenceEquals(request.SharedPlayer, CompatiblePreviewVideo(request.Card)?.Player))
       UpdatePreview();
+    ShowPlaybackDetails(_previewSurface.IsReady ? _previewSurface.PlaybackDiagnostics : null);
     if (!_previewSurface.IsReady) return;
     try
     {

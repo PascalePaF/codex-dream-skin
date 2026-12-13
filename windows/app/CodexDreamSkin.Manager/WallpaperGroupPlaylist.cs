@@ -64,6 +64,15 @@ internal sealed class PlaylistOrder(PlaylistMode mode, string? preferredSingle, 
   private string? _last;
   private bool _started;
 
+  internal string[] RemainingKeys => _remaining.ToArray();
+  internal void Resume(string current, IEnumerable<string> remaining)
+  {
+    _remaining.Clear();
+    _started = true;
+    _last = current;
+    foreach (var key in remaining) _remaining.Enqueue(key);
+  }
+
   public string? Next(IReadOnlyList<string> keys)
   {
     if (keys.Count == 0) return null;

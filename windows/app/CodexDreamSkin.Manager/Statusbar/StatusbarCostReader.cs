@@ -1,5 +1,7 @@
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace CodexDreamSkin.Manager;
@@ -7,11 +9,24 @@ namespace CodexDreamSkin.Manager;
 /// <summary>Incrementally prices requests in one verified desktop rollout. Keeps only metering metadata.</summary>
 internal sealed class StatusbarCostReader(string path, string thread)
 {
-  private const int ReadBudget = 4 * 1024 * 1024, MaxLine = 512 * 1024, MaxRequests = 32768;
+  private const int ReadBudget = 4 * 1024 * 1024, MaxLine = 512 * 1024;
+  internal const int MaxRequests = 262_144;
+  // One fixed-size SHA-256 value per response, including old turns. An LRU
+  // would bill late duplicates twice. Never retain raw response or turn IDs.
+  private readonly record struct Key(long A, long B, long C, long D)
+  {
+    internal static Key Of(string id)
+    {
+      Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+      SHA256.HashData(Encoding.UTF8.GetBytes(id), hash);
+      return new(BinaryPrimitives.ReadInt64BigEndian(hash), BinaryPrimitives.ReadInt64BigEndian(hash[8..]),
+        BinaryPrimitives.ReadInt64BigEndian(hash[16..]), BinaryPrimitives.ReadInt64BigEndian(hash[24..]));
+    }
+  }
   private readonly record struct Plan(string? Model, string? Tier, string? Retention, string? Provider);
-  private readonly Dictionary<string, Plan> _turns = new(StringComparer.Ordinal);
-  private readonly Queue<string> _turnOrder = new();
-  private readonly HashSet<string> _responses = new(StringComparer.Ordinal);
+  private readonly Dictionary<Key, Plan> _turns = new();
+  private readonly Queue<Key> _turnOrder = new();
+  private readonly HashSet<Key> _responses = new();
   private readonly SortedDictionary<string, StatusbarModelCost> _modelCosts = new(StringComparer.Ordinal);
   private long _offset, _length = -1, _latestTotal;
   private DateTime _created, _written;
@@ -24,7 +39,16 @@ internal sealed class StatusbarCostReader(string path, string thread)
   private volatile StatusbarApiCost _display = StatusbarApiCost.Empty;
   private CancellationTokenSource? _stop;
   private Task? _catchUp;
+  private bool _resuming;
   internal bool Idle => _catchUp is not { IsCompleted: false };
+
+  internal bool TryResume(string file, string id)
+  {
+    if (!Idle || !string.Equals(thread, id, StringComparison.OrdinalIgnoreCase) ||
+        !string.Equals(path, file, StringComparison.OrdinalIgnoreCase)) return false;
+    _resuming = true;
+    return true;
+  }
 
   // The single source worker owns scheduling. A backlog gets a small, paced read independent
   // of the visual status timer. Only one worker can advance this file's cursor at a time.
@@ -93,15 +117,16 @@ internal sealed class StatusbarCostReader(string path, string thread)
           (length == _length && _written != written) || !HasPreviousBytes(stream))) Reset();
       bool changedLength = length != _length;
       if (changedLength) StatusbarRollout.SampleFile(stream, length, _fileSample);
-      if (!changedLength && (_offset == length || _waitingForAppend)) return _snapshot;
+      if (!_resuming && !changedLength && (_offset == length || _waitingForAppend)) return _snapshot;
       _length = length; _created = created; _written = written;
-      if ((changedLength || !_verified) && !(_verified = StatusbarRollout.IsDesktopThread(stream, thread)))
+      if ((_resuming || changedLength || !_verified) && !(_verified = StatusbarRollout.IsDesktopThread(stream, thread)))
       {
         Reset();
         _length = length; _created = created; _written = written;
         _waitingForAppend = true;
         return _snapshot;
       }
+      _resuming = false;
       int count = (int)Math.Min(ReadBudget, length - _offset);
       if (count == 0) return _snapshot;
       var buffer = ArrayPool<byte>.Shared.Rent(count);
@@ -150,7 +175,7 @@ internal sealed class StatusbarCostReader(string path, string thread)
     }
     catch (Exception error) when (error is IOException or UnauthorizedAccessException)
     {
-      return _snapshot with { CaughtUp = false };
+      return (_resuming ? StatusbarApiCost.Empty : _snapshot) with { CaughtUp = false };
     }
   }
 
@@ -167,7 +192,7 @@ internal sealed class StatusbarCostReader(string path, string thread)
   {
     _offset = 0; _length = -1; _latestTotal = 0;
     _turns.Clear(); _turnOrder.Clear(); _responses.Clear(); _modelCosts.Clear();
-    _verified = _skipLine = _waitingForAppend = _partial = _requestLimit = _missingUsage = _missingPrice = _assumedStandard = _recordedTier = false;
+    _resuming = _verified = _skipLine = _waitingForAppend = _partial = _requestLimit = _missingUsage = _missingPrice = _assumedStandard = _recordedTier = false;
     _observedTokens = 0;
     _provider = null;
     _snapshot = StatusbarApiCost.Empty;
@@ -203,6 +228,7 @@ internal sealed class StatusbarCostReader(string path, string thread)
 
   private void Observe(ReadOnlyMemory<byte> line)
   {
+    if (_requestLimit) return; // The displayed prefix is final until a reset.
     Record kind = Record.Other;
     try
     {
@@ -215,24 +241,29 @@ internal sealed class StatusbarCostReader(string path, string thread)
       if (kind == Record.Turn)
       {
         if (Text(payload, "turn_id") is not { } turn) return;
-        if (!_turns.ContainsKey(turn))
+        var turnKey = Key.Of(turn);
+        if (!_turns.ContainsKey(turnKey))
         {
           if (_turnOrder.Count == 256) _turns.Remove(_turnOrder.Dequeue());
-          _turnOrder.Enqueue(turn);
+          _turnOrder.Enqueue(turnKey);
         }
-        _turns[turn] = new(Text(payload, "model"), Text(payload, "service_tier"),
+        _turns[turnKey] = new(Text(payload, "model"), Text(payload, "service_tier"),
           Text(payload, "prompt_cache_retention"), Text(payload, "model_provider"));
         return;
       }
       if (Text(payload, "thread_id") is { } id && !string.Equals(id, thread, StringComparison.OrdinalIgnoreCase)) return;
       if (Text(payload, "response_id") is not { } response) { _partial = _missingUsage = true; return; }
-      if (_responses.Contains(response)) return;
-      if (_responses.Count == MaxRequests) { _partial = _requestLimit = true; return; }
-      _responses.Add(response);
+      var key = Key.Of(response);
+      if (_responses.Count == MaxRequests)
+      {
+        if (!_responses.Contains(key)) _partial = _requestLimit = true;
+        return;
+      }
+      if (!_responses.Add(key)) return;
       // Attribute every unique request before examining its usage or looking up a price.
       // The response model takes precedence over the model selected at the start of the turn.
       Plan plan = default;
-      if (Text(payload, "turn_id") is { } turnId) _turns.TryGetValue(turnId, out plan);
+      if (Text(payload, "turn_id") is { } turnId) _turns.TryGetValue(Key.Of(turnId), out plan);
       var model = Text(payload, "model") ?? plan.Model;
       if (Object(payload, "thread_token_usage", out var cumulative) && Number(cumulative, "total_tokens") is { } total)
         _latestTotal = total;

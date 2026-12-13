@@ -50,6 +50,7 @@
         <StackPanel x:Name="DetailSection" IsEnabled="{Binding CanEditPlaylist}" Margin="0,8,0,0">
           <StackPanel.Style><Style TargetType="StackPanel"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers>
             <DataTrigger Binding="{Binding HasPlaylistDetail}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+            <DataTrigger Binding="{Binding IsPlaylistChoicePending}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
           </Style.Triggers></Style></StackPanel.Style>
           <TextBlock Text="{Binding PlaylistDetail.Name, StringFormat=单张时长 · {0}}" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,4"/>
           <StackPanel Orientation="Horizontal">
@@ -62,14 +63,43 @@
         </StackPanel>
         <TextBlock x:Name="PlaylistMessage" Text="{Binding PlaylistStatus}" TextWrapping="Wrap" Margin="0,8,0,0" MaxHeight="62"
                    ToolTip="{Binding PlaylistStatus}" Foreground="{DynamicResource MutedBrush}"/>
-        <TextBlock Text="有未应用的更改" Foreground="{DynamicResource AccentBrush}" FontSize="12" Margin="0,3,0,0"
-                   Visibility="{Binding HasPlaylistChanges, Converter={StaticResource PlaylistVisibility}}"/>
-        <DockPanel Margin="0,8,0,0">
-          <Button x:Name="StopPlaybackButton" DockPanel.Dock="Left" Content="停止播放" Click="OnStopPlayback" MinHeight="38"
-                  Padding="10,4" Margin="0,0,6,0" Visibility="{Binding PlaylistRunning, Converter={StaticResource PlaylistVisibility}}"/>
-          <Button x:Name="PlayButton" Content="应用" IsEnabled="{Binding CanApplyPlaylist}" ToolTip="应用当前分组的播放设置"
-                  Style="{DynamicResource PrimaryButton}" FontWeight="SemiBold" MinHeight="38" Click="OnApplyPlayback"/>
+        <DockPanel Margin="0,4,0,0" Visibility="{Binding HasPlaylistChanges, Converter={StaticResource PlaylistVisibility}}">
+          <Button x:Name="DiscardDraftButton" Content="还原草稿" DockPanel.Dock="Right" IsEnabled="{Binding CanEditPlaylist}"
+                  Style="{DynamicResource QuietButton}" Padding="6,3" MinHeight="27" FontSize="12"
+                  ToolTip="放弃本组未应用的轮播调整，恢复上次保存的设置" Click="OnDiscardDraft"/>
+          <TextBlock Text="有未应用的更改" Foreground="{DynamicResource AccentBrush}" FontSize="12" TextWrapping="Wrap"/>
         </DockPanel>
+        <Border x:Name="ParameterChoice" Margin="0,8,0,0" Padding="10" CornerRadius="8"
+                Background="{DynamicResource CardSurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                Visibility="{Binding IsPlaylistChoicePending, Converter={StaticResource PlaylistVisibility}}">
+          <StackPanel>
+            <TextBlock Text="这张壁纸的预览有改动" FontWeight="SemiBold"/>
+            <TextBlock Text="{Binding SelectedWallpaper.Name}" ToolTip="{Binding SelectedWallpaper.Name}"
+                       TextTrimming="CharacterEllipsis" Foreground="{DynamicResource AccentBrush}" Margin="0,3,0,0"/>
+            <TextBlock Text="{Binding PlaylistPreviewHint}" FontSize="12" TextWrapping="Wrap"
+                       Foreground="{DynamicResource MutedBrush}" Margin="0,5,0,8"/>
+            <UniformGrid Rows="1" Columns="2" IsEnabled="{Binding CanApplyPlaylist}">
+              <Button x:Name="UsePreviewButton" Content="用预览参数" Style="{DynamicResource PrimaryButton}" Click="OnUsePreview"
+                      Padding="4,6" FontSize="12" Margin="0,0,3,0" MinHeight="32"/>
+              <Button x:Name="UseSavedButton" Content="{Binding PlaylistStoredLabel}" Click="OnUseSaved"
+                      Padding="4,6" FontSize="12" Margin="3,0,0,0" MinHeight="32"/>
+            </UniformGrid>
+          </StackPanel>
+        </Border>
+        <Grid Margin="0,8,0,0">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <Button x:Name="StopPlaybackButton" Content="停止播放" Click="OnStopPlayback" MinHeight="38"
+                  Padding="10,4" Margin="0,0,6,0" Visibility="{Binding PlaylistRunning, Converter={StaticResource PlaylistVisibility}}"/>
+          <Grid Grid.Column="1">
+            <Grid.Style><Style TargetType="Grid"><Style.Triggers>
+              <DataTrigger Binding="{Binding IsPlaylistChoicePending}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+            </Style.Triggers></Style></Grid.Style>
+            <Button x:Name="PlayButton" Content="应用轮播" IsEnabled="{Binding CanApplyPlaylist}" ToolTip="应用当前分组的播放设置"
+                    Style="{DynamicResource PrimaryButton}" Padding="8,4" MinHeight="38" Click="OnApplyPlayback"/>
+          </Grid>
+          <Button x:Name="CancelChoiceButton" Grid.Column="1" Content="取消" Click="OnCancelChoice" MinHeight="38" Padding="8,4"
+                  Visibility="{Binding IsPlaylistChoicePending, Converter={StaticResource PlaylistVisibility}}"/>
+        </Grid>
       </StackPanel>
     </Grid>
   </Border>

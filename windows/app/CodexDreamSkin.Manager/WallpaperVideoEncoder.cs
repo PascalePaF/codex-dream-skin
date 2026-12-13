@@ -415,7 +415,7 @@ internal static partial class WallpaperVideoEncoder
     private Com? _writer, _stream;
     private uint _streamIndex;
     private int _frames;
-    public Session(string path, int width, int height)
+    public Session(string path, int width, int height, bool fixtureAudio = false)
     {
       if (!Path.IsPathFullyQualified(path) || !Path.GetExtension(path).Equals(".mp4", StringComparison.OrdinalIgnoreCase) ||
           width < 2 || height < 2 || width > 3840 || height > 3840 || (width & 1) != 0 || (height & 1) != 0 ||
@@ -433,16 +433,27 @@ internal static partial class WallpaperVideoEncoder
         using var output = VideoType(width, height, H264);
         Set32(output, AverageBitrate, Bitrate); Set32(output, Profile, 100);
         Check(Call<AddStream>(_writer, 3)(_writer.Handle, output.Handle, out _streamIndex), "设置 4K / H.264 输出");
+        if (fixtureAudio) _fixtureAudioStream = AddFixtureAudioTrack(_writer);
         using var input = VideoType(width, height, Rgb32); Set32(input, Stride, checked((uint)(width * 4)));
         Check(Call<SetInput>(_writer, 4)(_writer.Handle, _streamIndex, input.Handle, IntPtr.Zero), "连接场景视频像素");
         Check(Call<Simple>(_writer, 5)(_writer.Handle), "开始写入场景视频");
       }
       catch { Dispose(); throw; }
     }
+    private readonly uint? _fixtureAudioStream;
     public void WriteFrame(byte[] pixels, int index, CancellationToken token)
     {
       token.ThrowIfCancellationRequested();
       if (_writer is null || index != _frames || pixels.Length != checked(_width * _height * 4)) throw new InvalidDataException("场景视频帧顺序或大小错误。");
+      WriteSampleAt(_writer, _streamIndex, pixels, index);
+      if (_fixtureAudioStream is uint audio) WriteSampleAt(_writer, audio, FixturePcm, index);
+      _frames++;
+      if (_frames % FramesPerSecond == 0 && new FileInfo(_path).Length > MaximumBytes)
+        throw new InvalidDataException("场景视频超过 128 MiB，已停止并清理本次录制。");
+      token.ThrowIfCancellationRequested();
+    }
+    private static void WriteSampleAt(Com writer, uint stream, byte[] pixels, int index)
+    {
       Check(Native.MFCreateMemoryBuffer((uint)pixels.Length, out var bufferPointer), "准备场景编码缓冲区");
       using var buffer = new Com(bufferPointer);
       Check(Call<LockBuffer>(buffer, 3)(buffer.Handle, out var data, out var maximum, out _), "锁定场景编码缓冲区");
@@ -455,11 +466,7 @@ internal static partial class WallpaperVideoEncoder
       var end = (index + 1) * 10_000_000L / FramesPerSecond;
       Check(Call<SetTime>(sample, 36)(sample.Handle, time), "设置场景帧时间");
       Check(Call<SetTime>(sample, 38)(sample.Handle, end - time), "设置场景帧时长");
-      Check(Call<WriteSample>(_writer, 6)(_writer.Handle, _streamIndex, sample.Handle), "编码场景视频帧");
-      _frames++;
-      if (_frames % FramesPerSecond == 0 && new FileInfo(_path).Length > MaximumBytes)
-        throw new InvalidDataException("场景视频超过 128 MiB，已停止并清理本次录制。");
-      token.ThrowIfCancellationRequested();
+      Check(Call<WriteSample>(writer, 6)(writer.Handle, stream, sample.Handle), "编码场景媒体帧");
     }
     public void Complete(int expectedFrames, CancellationToken token)
     {

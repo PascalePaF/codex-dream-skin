@@ -17,6 +17,7 @@ internal sealed class ManagerUpdateCoordinator : IDisposable
   private readonly Action _release;
   private readonly Action<ManagerUpdateTicket> _launch;
   private readonly Func<DateTime> _utcNow;
+  private readonly Func<ManagerUpdateTicket, ManagerUpdateTicket>? _savePlayback;
   private readonly CancellationTokenSource _stop = new();
   private CancellationTokenSource? _installAttempt;
   private bool _automaticAttempt;
@@ -34,9 +35,11 @@ internal sealed class ManagerUpdateCoordinator : IDisposable
   public event EventHandler? StatusChanged;
   internal ManagerUpdateCoordinator(string version, string executable, GitHubUpdateClient client,
     Func<bool> canInstall, Func<CancellationToken, Task<bool>> reserve, Action release,
-    Action<ManagerUpdateTicket>? launch = null, Func<DateTime>? utcNow = null)
+    Action<ManagerUpdateTicket>? launch = null, Func<DateTime>? utcNow = null,
+    Func<ManagerUpdateTicket, ManagerUpdateTicket>? savePlayback = null)
   { _version = version; _executable = executable; _client = client; _canInstall = canInstall; _reserve = reserve; _release = release;
-    _launch = launch ?? (ticket => Launch(ticket, _stop.Token)); _utcNow = utcNow ?? (() => DateTime.UtcNow); }
+    _launch = launch ?? (ticket => Launch(ticket, _stop.Token)); _utcNow = utcNow ?? (() => DateTime.UtcNow);
+    _savePlayback = savePlayback; }
   public void Start(bool autoCheck, bool autoDownload, bool runTimer = true)
   {
     if (_started) return; _started = true; _autoCheck = autoCheck; _autoDownload = autoDownload;
@@ -212,6 +215,7 @@ internal sealed class ManagerUpdateCoordinator : IDisposable
       var ticket = new ManagerUpdateTicket(1, Guid.NewGuid().ToString("N"), current.Root, current.Manifest.InstallationId,
         _version, current.ManifestSha256, _available.Version, _download!, _available.Setup.Size, _available.Setup.Sha256,
         process.Id, process.StartTime.ToUniversalTime().Ticks, _utcNow().Ticks);
+      if (_savePlayback is not null) ticket = _savePlayback(ticket);
       ManagerUpdateProtocol.WriteNew(ManagerUpdateProtocol.TicketPath(ticket), ticket);
       // Save the backoff before releasing control. A failed Setup is not
       // launched over and over after a restart or while the manager is busy.

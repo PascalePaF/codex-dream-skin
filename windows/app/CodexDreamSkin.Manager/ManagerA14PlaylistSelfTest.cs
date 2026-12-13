@@ -77,7 +77,7 @@ internal static class ManagerA14PlaylistSelfTest
         !model.PlaylistEntries.Single(row => row.Key == paths[2]).Included, "Library search changed full-group playlist membership.");
       Require(!new SettingsStore(store.SettingsPath).Load().GroupPlaylists.ContainsKey(group.Id), "A draft was persisted before Apply.");
       host.Played.Clear();
-      Pump(model.ApplyAsync());
+      Pump(model.ApplyPlaylistAsync());
       var saved = new SettingsStore(store.SettingsPath).Load().GroupPlaylists[group.Id];
       Require(saved.Mode == PlaylistMode.Sequential && saved.IntervalSeconds == 30 && saved.Members!.Count == 2 &&
         saved.Durations![paths[1]] == 60, "Applied per-group choices did not survive reloading settings.");
@@ -103,7 +103,7 @@ internal static class ManagerA14PlaylistSelfTest
         "Scheduled playback wrote new profile data for a wallpaper that had never been applied manually.");
       report.Add("PASS actual shared apply path, per-item saved parameters, complete-group selections independent of search, default and per-item duration, pause/resume and untouched editor history");
       model.PlaylistMode = PlaylistMode.Loop;
-      connected = false; model.RefreshStatus(); Pump(model.ApplyAsync());
+      connected = false; model.RefreshStatus(); Pump(model.ApplyPlaylistAsync());
       clock.Advance(150); Pump(model.TickPlaylistAsync());
       Require(model.PlaylistRunning && host.Played.Count == 2, "Offline client triggered automatic apply.");
       connected = true; model.RefreshStatus(); Pump(model.TickPlaylistAsync());
@@ -112,17 +112,17 @@ internal static class ManagerA14PlaylistSelfTest
       Pump(model.ApplyAsync()); clock.Advance(90); Pump(model.TickPlaylistAsync());
       Require(!model.PlaylistRunning && host.Played.Last() == paths[2], "Manual apply did not take over.");
       window.SetPlaylistOpen(true); Pump(model.PlaylistListingReady);
-      Pump(model.ApplyAsync()); File.Delete(paths[1]);
+      Pump(model.ApplyPlaylistAsync()); File.Delete(paths[1]);
       clock.Advance(30); Pump(model.TickPlaylistAsync());
       Require(host.Played.Last() == paths[0], "A removed source was applied from a stale playlist.");
       model.SelectedGroup = model.Groups.First(item => item.Id == WallpaperLibraryState.AllGroupId);
       Pump(model.ReloadLibraryAsync()); Pump(model.PlaylistListingReady);
       Require(model.PlaylistRunning, "Browsing another group interrupted the applied playlist.");
       model.StopPlaylist();
-      host.Fail = true; Pump(model.ApplyAsync()); host.Fail = false;
+      host.Fail = true; Pump(model.ApplyPlaylistAsync()); host.Fail = false;
       Require(!model.PlaylistRunning && model.PlaylistStatus.Contains("fixture failure"), "A failed item kept retrying or hid its diagnostic.");
       host.Hold();
-      var pending = model.ApplyAsync(); Pump(host.Entered);
+      var pending = model.ApplyPlaylistAsync(); Pump(host.Entered);
       var concurrent = model.TickPlaylistAsync();
       Pump(model.RestoreAsync()); Pump(Task.WhenAll(pending, concurrent));
       Require(!model.PlaylistRunning && !model.IsApplying && !host.IsActive && host.MaxConcurrent == 1,
@@ -153,7 +153,7 @@ internal static class ManagerA14PlaylistSelfTest
     model.PlaylistMode = PlaylistMode.Loop;
     model.SelectPlaylistMembers(true);
     model.CommitPlaylistInterval("30");
-    Pump(model.ApplyAsync());
+    Pump(model.ApplyPlaylistAsync());
     var count = host.Played.Count;
     Require(model.PlaylistRunning && model.PlaylistEntries.Count == 2, "Expected a two-item loop.");
     var next = model.PlaylistEntries.Single(row => row.Key != host.Played[^1]).Key;
@@ -220,25 +220,35 @@ internal static class ManagerA14PlaylistSelfTest
   }
   private static void CheckLayout(ManagerWindow window, Wpf.FrameworkElement view)
   {
-    foreach (var size in new[] { new Wpf.Size(1700, 850), new Wpf.Size(1040, 680), new Wpf.Size(820, 680) })
+    foreach (var size in new[] { new Wpf.Size(1700, 850), new Wpf.Size(1280, 680), new Wpf.Size(1040, 680), new Wpf.Size(820, 680) })
     {
       for (var pass = 0; pass < 3; pass++) { view.Measure(size); view.Arrange(new Wpf.Rect(size)); view.UpdateLayout(); Drain(); }
       var panel = window.PlaylistPanel;
       var bounds = panel.TransformToAncestor(view).TransformBounds(new Wpf.Rect(panel.RenderSize));
       Require(panel.Visibility == Wpf.Visibility.Visible && bounds.Width >= 245 && bounds.Right <= size.Width + 1 &&
-        panel.MembersList.ActualHeight >= 85 && panel.PlayButton.ActualHeight >= 35, "Playback drawer overflow at " + size);
+        panel.MembersList.ActualHeight >= 85 && panel.PlayButton.ActualHeight >= 35,
+        $"Playback drawer overflow at {size}, bounds={bounds}, list={panel.MembersList.ActualHeight}, button={panel.PlayButton.ActualHeight}.");
       Require(panel.IntervalEditor.ActualWidth is >= 90 and <= 120 && panel.IntervalEditor.ActualHeight is >= 28 and <= 36 &&
         panel.MemberIntervalEditor.ActualWidth is >= 90 and <= 120 && panel.MemberIntervalEditor.ActualHeight is >= 28 and <= 36,
         "Group and per-wallpaper duration inputs should stay compact at " + size);
+      foreach (var action in new[] { window.ApplyButton, window.RemoveButton, window.RestoreButton, window.StatusbarTabButton,
+        window.ManagerThemeButton, panel.DiscardDraftButton, panel.PlayButton })
+      {
+        var h = action.ActualHeight; var w = action.ActualWidth;
+        var caption = new Controls.TextBlock { Text = action.Content as string, FontFamily = action.FontFamily,
+          FontWeight = action.FontWeight, FontSize = action.FontSize };
+        caption.Measure(new Wpf.Size(double.PositiveInfinity, double.PositiveInfinity));
+        var icon = action.ContentTemplate is null ? 0 : 23;
+        Require(h >= 26 && w + 1 >= caption.DesiredSize.Width + action.Padding.Left + action.Padding.Right + icon,
+          $"Clipped command at {size}, {action.Name}={w} by {h}.");
+      }
       if (size.Width >= 1280)
       {
         var advancedBounds = window.AdvancedPage.TransformToAncestor(view).TransformBounds(new Wpf.Rect(window.AdvancedPage.RenderSize));
         Require(window.AdvancedPage.Visibility == Wpf.Visibility.Visible && advancedBounds.Right + 4 <= bounds.Left, "Wide drawer did not open to the right of advanced settings.");
       }
       else Require(window.AdvancedPage.Visibility == Wpf.Visibility.Collapsed, "Compact drawer obscured the advanced controls.");
-      var bitmap = new Imaging.RenderTargetBitmap((int)size.Width, (int)size.Height, 96, 96, Media.PixelFormats.Pbgra32);
-      bitmap.Render(view); var encoder = new Imaging.PngBitmapEncoder(); encoder.Frames.Add(Imaging.BitmapFrame.Create(bitmap));
-      using var output = File.Create(Path.Combine(Path.GetTempPath(), $"codex-a14-playlist-{size.Width}.png")); encoder.Save(output);
+      RenderPlaylist(view, size, "codex-a14-playlist");
     }
     window.SetExpandedPreview(true);
     Require(window.ExpandedPreviewPage.Visibility == Wpf.Visibility.Visible && window.PlaylistPanel.Visibility == Wpf.Visibility.Visible,
@@ -246,6 +256,12 @@ internal static class ManagerA14PlaylistSelfTest
     Click(window.PlaylistPanel.ClosePlaylistButton);
     Require(window.AdvancedPage.Visibility == Wpf.Visibility.Visible && window.PlaylistColumn.Width.Value == 0, "Close did not restore advanced.");
     window.SetExpandedPreview(false); window.SetPlaylistOpen(true); Pump(window.ViewModel.PlaylistListingReady);
+  }
+  internal static void RenderPlaylist(Wpf.FrameworkElement view, Wpf.Size size, string prefix)
+  {
+    var bitmap = new Imaging.RenderTargetBitmap((int)size.Width, (int)size.Height, 96, 96, Media.PixelFormats.Pbgra32);
+    bitmap.Render(view); var encoder = new Imaging.PngBitmapEncoder(); encoder.Frames.Add(Imaging.BitmapFrame.Create(bitmap));
+    using var output = File.Create(Path.Combine(Path.GetTempPath(), $"{prefix}-{size.Width}.png")); encoder.Save(output);
   }
   internal static void WriteImage(string path, int seed)
   {
@@ -291,9 +307,9 @@ internal static class ManagerA14PlaylistSelfTest
       try
       {
         token.ThrowIfCancellationRequested();
-        if (Fail) throw new IOException("fixture failure");
         if (WindowPending) { Deferred++; throw new WallpaperConnectionPendingException("fixture: temporary window loss"); }
         _entered.TrySetResult(); if (_gate is not null) await _gate.Task.WaitAsync(token);
+        if (Fail) throw new IOException("fixture failure");
         token.ThrowIfCancellationRequested(); Played.Add(path); Presentation = presentation!;
         IsActive = true; IsPaused = false; ActiveGeneration++;
       }

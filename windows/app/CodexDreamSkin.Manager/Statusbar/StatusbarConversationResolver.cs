@@ -41,7 +41,7 @@ internal sealed class StatusbarConversationResolver(string home, string database
   private readonly StateDatabase.ReadHandle _index = new(), _routes = new();
 
   internal readonly record struct Selection(StateThreadRecord? Thread, bool Ambiguous = false,
-    DesktopRoute? Desktop = null);
+    DesktopRoute? Desktop = null, bool WaitingForIndex = false);
 
   internal Selection Resolve(string? title, ActiveThreadRouteStatus ipc, StatusbarWindowTarget? window)
   {
@@ -58,8 +58,14 @@ internal sealed class StatusbarConversationResolver(string home, string database
         StateDatabase.ReadByIdAndTitle(database, selected, title, _index) is { } direct)
       return new(direct, Desktop: desktop);
 
-    // A different visible title can supersede a delayed selection. This path
-    // also covers legacy clients without either source of thread identifiers.
+    // A fresh or renamed B may not be in the index yet, leaving A as the only
+    // matching title. Never let that turn a verified window's B into A. This
+    // also applies on the second lookup if a route arrived during the read.
+    if (window.HasValue && selected != null)
+      return new(null, WaitingForIndex: allowed && !conflict && ipc.ActiveWindowCount <= 1);
+
+    // Older clients with no window-specific route can still use a unique
+    // visible name. Without a window a broadcast alone can lag behind a rename.
     var candidates = StateDatabase.ReadTitleCandidates(database, title, _index);
     if (candidates.Count == 1 && Guid.TryParseExact(candidates[0].Id, "D", out var id) && id != Guid.Empty)
       return new(candidates[0]);
@@ -71,8 +77,9 @@ internal sealed class StatusbarConversationResolver(string home, string database
     var row = selection.Thread!;
     if (selection.Desktop is not { } before)
     {
-      var next = Resolve(title, ipc, window).Thread;
-      return next?.Id == row.Id && next.RolloutPath == row.RolloutPath;
+      var next = Resolve(title, ipc, window);
+      return next.Thread?.Id == row.Id && next.Thread.RolloutPath == row.RolloutPath &&
+        (window == null || StateDatabase.ReadDesktopRoute(_settings, _routes) == next.Desktop);
     }
     if (window == null || !windows.Accept(window.Value, before, false)) return false;
     return StateDatabase.ReadDesktopRoute(_settings, _routes) == before &&
