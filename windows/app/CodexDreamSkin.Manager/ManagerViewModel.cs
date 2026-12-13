@@ -452,7 +452,10 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     set
     {
       if (value != _settings.SaveParametersOnApply && !_disposed)
+      {
+        DismissPlaylistChoice();
         ChangeSettings(settings => settings.SaveParametersOnApply = value, nameof(SaveParametersOnApply));
+      }
     }
   }
   private void SaveAppliedPresentation(WallpaperItem item, WallpaperPresentation presentation)
@@ -516,8 +519,8 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   }
   public double ApplyProgress { get => _applyProgress; private set => Set(ref _applyProgress, value); }
   public string ApplyStatusText { get => _applyStatusText; private set => Set(ref _applyStatusText, value); }
-  public bool CanApply => _playlistPanelOpen ? CanApplyPlaylist :
-    !IsApplying && !IsCacheBusy && !IsUpdateReserved && SelectedWallpaper is not null;
+  public bool CanApply => !IsApplying && !_playlistSwitching && !IsCacheBusy && !IsUpdateReserved &&
+    !_stoppingGeneration && SelectedWallpaper is not null;
   public bool CanPause => IsApplying || _hasWallpaper || IsPaused;
   public string ClientStatus { get => _clientStatus; private set => Set(ref _clientStatus, value); }
   public string WallpaperStatus { get => _wallpaperStatus; private set => Set(ref _wallpaperStatus, value); }
@@ -1111,10 +1114,12 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   public async Task ApplyAsync()
   {
     if (!CanApply || _disposed) return;
-    if (_playlistPanelOpen) { await ApplyPlaylistAsync(); return; }
-    StopPlaylist();
+    DismissPlaylistChoice();
     FinishSettingsEdit();
-    await ApplySnapshotAsync(SelectedWallpaper!.Item, _draft with { }, _lifetime.Token, ApplySource.Manual);
+    var previous = SuspendForManualApply();
+    var result = await ApplySnapshotAsync(SelectedWallpaper!.Item, _draft with { }, _lifetime.Token, ApplySource.Manual);
+    if (result == ApplyResult.Succeeded) StopPlaylist();
+    else ResumeAfterManualFailure(previous);
   }
 
   private enum ApplySource { Manual, Upgrade, Playlist }
@@ -1515,6 +1520,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   }
   private void DraftChanged()
   {
+    DismissPlaylistChoice();
     _draftRevision++; Changed(nameof(DraftPresentation)); ClearMessage(); ApplyAvailabilityChanged();
   }
   private readonly record struct PresentationSaveFailure(Exception Error, long Revision);

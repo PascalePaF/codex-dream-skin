@@ -57,6 +57,10 @@ internal static class ManagerA15PlaylistSelfTest
       {
         Drain(); Check(button.IsEnabled, "Disabled Apply button: " + button.Name);
         Click(button); Pump(model.TickPlaylistAsync());
+        WaitForApply();
+      }
+      void WaitForApply()
+      {
         var timeout = System.Diagnostics.Stopwatch.StartNew();
         while (model.IsApplying && timeout.Elapsed < TimeSpan.FromSeconds(20)) { Drain(); Thread.Sleep(2); }
         Check(!model.IsApplying, "A wallpaper Apply did not complete."); Drain();
@@ -74,16 +78,17 @@ internal static class ManagerA15PlaylistSelfTest
         !Saved().GroupPlaylists.ContainsKey(second.Id), "Opening, editing or browsing applied or persisted a group draft.");
       var panel = window.PlaylistPanel;
       panel.IntervalEditor.SetCurrentValue(Controls.TextBox.TextProperty, "29 秒");
-      Press(window.ApplyButton);
+      Press(panel.PlayButton);
       Check(host.Played.Count == 0 && !model.PlaylistRunning && model.PlaylistStatus.Contains("30 秒"), "Invalid input started playback.");
       panel.IntervalEditor.SetCurrentValue(Controls.TextBox.TextProperty, "30 秒");
-      Press(window.ApplyButton);
+      Press(panel.PlayButton);
       var applied = Saved().GroupPlaylists[first.Id];
       Check(model.PlaylistRunning && host.Played.SequenceEqual(paths.Take(1)) && !model.HasPlaylistChanges &&
         applied.Mode == PlaylistMode.Loop && applied.IntervalSeconds == 30 && applied.Durations![paths[1]] == 60,
         $"Regular Apply: running={model.PlaylistRunning}, plays={host.Played.Count}, pending={model.HasPlaylistChanges}, " +
         $"mode={applied.Mode}, groupSeconds={applied.IntervalSeconds}, memberSeconds={applied.Durations?.GetValueOrDefault(paths[1])}, status={model.PlaylistStatus}.");
-      report.Add("PASS A14 migration, independent in-memory group drafts, validation and regular preview Apply");
+      Check(model.HasAnyPlaylistChanges, "Applying one group hid another group's unpublished draft.");
+      report.Add("PASS A14 migration, independent in-memory group drafts, validation and explicit playlist Apply");
 
       model.PlaylistEntries[1].Included = false; model.PlaylistMode = PlaylistMode.RepeatOne; model.CommitPlaylistInterval("90");
       SelectGroup(second.Id);
@@ -95,7 +100,7 @@ internal static class ManagerA15PlaylistSelfTest
       Check(host.Played.Count == 3 && host.Played[^1] == paths[0], "Running traversal read an unapplied mode or membership.");
       window.SetPlaylistOpen(true); Pump(model.PlaylistListingReady);
       window.SetExpandedPreview(true);
-      host.Fail = true; Press(window.ExpandedApplyButton); host.Fail = false;
+      host.Fail = true; Press(panel.PlayButton); host.Fail = false;
       Check(model.PlaylistRunning && model.HasPlaylistChanges && model.PlaylistStatus.Contains("fixture failure") &&
         !Saved().GroupPlaylists.ContainsKey(second.Id), "A failed replacement discarded the previous plan, saved bad choices or lost the retry.");
       clock.Advance(30); Pump(model.TickPlaylistAsync());
@@ -110,7 +115,7 @@ internal static class ManagerA15PlaylistSelfTest
       var count = host.Played.Count;
       clock.Advance(44); Pump(model.TickPlaylistAsync()); Check(host.Played.Count == count, "New plan advanced early.");
       clock.Advance(1); Pump(model.TickPlaylistAsync()); Check(host.Played.Count == count + 1, "New draft replaced the submitted time.");
-      Press(window.ExpandedApplyButton);
+      Press(panel.PlayButton);
       Check(Saved().GroupPlaylists[second.Id].IntervalSeconds == 75 && !model.HasPlaylistChanges, "Expanded preview did not commit the latest draft.");
       SelectGroup(first.Id);
       Check(model.HasPlaylistChanges && model.PlaylistMode == PlaylistMode.RepeatOne && !model.PlaylistEntries[1].Included,
@@ -124,8 +129,103 @@ internal static class ManagerA15PlaylistSelfTest
       Press(window.ExpandedApplyButton);
       Check(!model.PlaylistRunning && host.Played.Count == count + 1 && host.Played[^1] == paths[1] && host.Presentation.Brightness == 12,
         "Closing the group editor did not return to ordinary single-wallpaper Apply.");
-      Check(!window.IsVisible && new System.Windows.Interop.WindowInteropHelper(window).Handle == IntPtr.Zero, "Fixture created a desktop window.");
       report.Add("PASS drawer Apply, failed-job retry, in-flight edits, explicit Stop, persisted time and ordinary single-wallpaper Apply");
+
+      window.SetExpandedPreview(false); window.SetPlaylistOpen(true); Pump(model.PlaylistListingReady); Drain();
+      Check(window.ApplyButton.Content as string == "应用壁纸" && window.ExpandedApplyButton.Content as string == "应用壁纸" &&
+        panel.PlayButton.Content as string == "应用轮播", "Preview and schedule commands are ambiguous.");
+      model.PlaylistDetail = model.PlaylistEntries[1];
+      model.CommitMemberInterval(model.PlaylistDetail, "120");
+      panel.IntervalEditor.SetCurrentValue(Controls.TextBox.TextProperty, "29 秒");
+      Check(panel.HasPendingTextEdit && model.HasAnyPlaylistChanges, "Pending schedule edits were not protected from updates.");
+      Press(panel.DiscardDraftButton); Drain();
+      Check(!model.HasAnyPlaylistChanges && !panel.HasPendingTextEdit && model.PlaylistMode == PlaylistMode.Loop &&
+        model.PlaylistIntervalText == "30 秒" && model.PlaylistDetailInterval == "1 分钟" && model.PlaylistEntries.All(row => row.Included),
+        "Discard did not restore interval, mode, overrides and membership.");
+      model.CommitPlaylistInterval("44"); SelectGroup(second.Id); model.CommitPlaylistInterval("42");
+      Press(panel.DiscardDraftButton);
+      Check(model.HasAnyPlaylistChanges && !model.HasPlaylistChanges && model.PlaylistIntervalText == "75 秒",
+        "Discard crossed group boundaries or lost another group's update guard.");
+      SelectGroup(first.Id); Check(model.PlaylistIntervalText == "44 秒", "Switching groups lost a draft.");
+      Press(panel.DiscardDraftButton); Check(!model.HasAnyPlaylistChanges, "An empty draft incorrectly blocked updates.");
+      report.Add("PASS invalid text guard and restoring one group without losing another group's draft");
+
+      var profiles = Path.Combine(root, "native", "wallpaper-presentations.json");
+      WallpaperPresentation? SavedFor(int index) => new WallpaperPresentationProfiles(profiles).Load().GetValueOrDefault(paths[index]);
+      model.SelectedWallpaper = model.Wallpapers.Single(row => row.Item.Path == paths[0]);
+      model.Brightness = 32; model.RevealPercent = 66;
+      var preview = model.DraftPresentation;
+      count = host.Played.Count;
+      Press(panel.PlayButton);
+      Check(model.IsPlaylistChoicePending && model.HasAnyPlaylistChanges && !model.PlaylistRunning && SavedFor(0) is null &&
+        host.Played.Count == count && panel.UseSavedButton.Content as string == "用默认参数", "A draft was silently used or ignored.");
+      CheckChoiceLayout(view, panel);
+      Click(panel.CancelChoiceButton); Drain();
+      Check(!model.IsPlaylistChoicePending && !model.HasAnyPlaylistChanges && model.DraftPresentation == preview &&
+        host.Played.Count == count, "Cancelling changed playback or lost the wallpaper draft.");
+      Press(panel.PlayButton); host.Fail = true; Press(panel.UsePreviewButton); host.Fail = false;
+      Check(!model.PlaylistRunning && SavedFor(0) is null && model.DraftPresentation == preview && host.Played.Count == count,
+        "Failed playback committed the draft before the host accepted it.");
+      Press(panel.PlayButton); model.UndoSettings();
+      Check(!model.IsPlaylistChoicePending && model.RevealPercent != 66, "Undo left a stale playlist prompt.");
+      model.RedoSettings(); Press(panel.PlayButton); Press(panel.UseSavedButton);
+      Check(model.PlaylistRunning && host.Played[^1] == paths[0] && host.Presentation == WallpaperPresentation.Default &&
+        SavedFor(0) is null && model.DraftPresentation == preview && model.CanUndo, "Using defaults applied or discarded a draft.");
+      Press(window.ApplyButton);
+      Check(!model.PlaylistRunning && host.Presentation == preview && SavedFor(0) == preview && model.CanUndo,
+        "With the group panel open, regular preview Apply failed to take over with exactly the visible draft.");
+      model.Brightness = 24; model.SaveParametersOnApply = false;
+      Press(panel.PlayButton);
+      Check(panel.UseSavedButton.Content as string == "用已存参数" && model.PlaylistPreviewHint.Contains("关闭"),
+        "Saved profile or session-only warning missing.");
+      host.Hold(); Click(panel.UsePreviewButton); Pump(host.Entered);
+      model.Brightness = 25; model.SaveParametersOnApply = true; host.Release(); Pump(model.TickPlaylistAsync());
+      Check(model.PlaylistRunning && host.Presentation.Brightness == 24 && SavedFor(0) == preview && model.Brightness == 25,
+        "In-flight settings changed the submitted preview or enabled a write after opt-out.");
+      Press(panel.PlayButton); Press(panel.UseSavedButton);
+      Check(host.Presentation == preview && model.Brightness == 25, "An explicit saved-profile choice used the new preview.");
+      model.SelectedWallpaper = model.Wallpapers.Single(row => row.Item.Path == paths[1]); model.Brightness = 14;
+      Press(panel.PlayButton); Press(panel.UsePreviewButton);
+      Check(host.Played[^1] == paths[0] && host.Presentation == preview && SavedFor(1)?.Brightness == 12,
+        "A later member's preview leaked to the first one or was saved before its own playback.");
+      clock.Advance(30); Pump(model.TickPlaylistAsync());
+      Check(host.Played[^1] == paths[1] && host.Presentation.Brightness == 14 && SavedFor(1)?.Brightness == 14,
+        "The selected member did not save its submitted preview on first successful playback.");
+      report.Add("PASS explicit default / saved / preview choices, undo, cancellation, delayed per-member save and opt-out");
+
+      window.SetExpandedPreview(true); Drain();
+      model.SelectedWallpaper = model.Wallpapers.Single(row => row.Item.Path == paths[0]);
+      count = host.Played.Count;
+      clock.Advance(17); host.Hold(); Click(window.ExpandedApplyButton); Pump(host.Entered);
+      clock.Advance(80); Pump(model.TickPlaylistAsync());
+      host.Fail = true; host.Release();
+      WaitForApply(); host.Fail = false;
+      Check(model.ApplyState == WallpaperApplyState.Failed && model.PlaylistRunning && host.Played.Count == count &&
+        SavedFor(0) == preview, "Failed single-wallpaper Apply stopped playback or saved the draft.");
+      clock.Advance(42); Pump(model.TickPlaylistAsync()); Check(host.Played.Count == count, "Failed manual Apply consumed the prior interval.");
+      clock.Advance(1); Pump(model.TickPlaylistAsync());
+      count++;
+      Check(host.Played.Count == count && host.Played[^1] == paths[0] && host.Presentation == preview,
+        "Failed manual Apply restarted or skipped the preceding schedule.");
+      clock.Advance(12); host.Hold(); var pendingManual = model.ApplyAsync(); Pump(host.Entered);
+      Pump(model.TogglePauseAsync()); Pump(pendingManual);
+      clock.Advance(75); Pump(model.TickPlaylistAsync());
+      Check(model.PlaylistRunning && model.IsPaused && host.Played.Count == count, "Pause during takeover dropped the schedule.");
+      Pump(model.TogglePauseAsync()); Pump(model.TickPlaylistAsync());
+      clock.Advance(17); Pump(model.TickPlaylistAsync()); Check(host.Played.Count == count, "A cancelled takeover consumed paused time.");
+      clock.Advance(1); Pump(model.TickPlaylistAsync());
+      count++;
+      Check(host.Played.Count == count && host.Played[^1] == paths[1], "Cancellation lost the exact remaining interval.");
+      Press(window.ExpandedApplyButton);
+      Check(!model.PlaylistRunning && host.Played[^1] == paths[0] && host.Presentation.Brightness == 25 && SavedFor(0)?.Brightness == 25,
+        "Expanded preview applied the schedule instead of the selected single wallpaper.");
+      Press(panel.PlayButton); host.Hold(); pendingManual = model.ApplyAsync(); Pump(host.Entered);
+      Pump(model.RestoreAsync()); Pump(pendingManual);
+      count = host.Played.Count; clock.Advance(90); Pump(model.TickPlaylistAsync());
+      Check(!model.PlaylistRunning && host.Played.Count == count && !host.IsActive && host.MaxConcurrent == 1,
+        "Restoring while a manual takeover was in flight revived a cancelled schedule.");
+      report.Add("PASS failed and cancelled single-wallpaper takeovers retain the exact remaining time, Restore explicitly stops");
+      Check(!window.IsVisible && new System.Windows.Interop.WindowInteropHelper(window).Handle == IntPtr.Zero, "Fixture created a desktop window.");
       // A final group change schedules thumbnail reads of the same temporary images.
       // Let these readers finish before the fixture removes their directory.
       Pump(model.ThumbnailsReady);
@@ -141,6 +241,24 @@ internal static class ManagerA15PlaylistSelfTest
       SettingsStore.EnsureNoReparsePoints(root);
       foreach (var file in Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories)) SettingsStore.EnsureNoReparsePoints(file);
       Directory.Delete(root, recursive: true);
+    }
+  }
+  private static void CheckChoiceLayout(Wpf.FrameworkElement view, WallpaperPlaylistPanel panel)
+  {
+    foreach (var size in new[] { new Wpf.Size(820, 680), new Wpf.Size(1040, 680), new Wpf.Size(1580, 800) })
+    {
+      for (var pass = 0; pass < 3; pass++) { view.Measure(size); view.Arrange(new Wpf.Rect(size)); view.UpdateLayout(); Drain(); }
+      foreach (var button in new[] { panel.UsePreviewButton, panel.UseSavedButton, panel.CancelChoiceButton })
+      {
+        var bounds = button.TransformToAncestor(view).TransformBounds(new Wpf.Rect(button.RenderSize));
+        var label = new Controls.TextBlock { Text = button.Content as string, FontSize = button.FontSize,
+          FontFamily = button.FontFamily, FontWeight = button.FontWeight };
+        label.Measure(new Wpf.Size(double.PositiveInfinity, double.PositiveInfinity));
+        Check(bounds.Width >= label.DesiredSize.Width + button.Padding.Left + button.Padding.Right &&
+          bounds.Right <= size.Width + 1 && bounds.Bottom <= size.Height + 1 && panel.MembersList.ActualHeight > 60,
+          $"Playlist draft choice clipped at {size}, {button.Name}={bounds}.");
+      }
+      RenderPlaylist(view, size, "codex-a8-playlist-choice");
     }
   }
   private static void Check(bool valid, string issue)

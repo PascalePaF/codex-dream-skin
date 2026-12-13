@@ -352,6 +352,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
       return true;
     }
     if (_viewModel.IsSettingsPage) { GoBackFromSettings(); return true; }
+    if (_viewModel.IsPlaylistChoicePending) { _viewModel.DismissPlaylistChoice(); return true; }
     if (_playlistOpen) { SetPlaylistOpen(false); return true; }
     if (_advancedOpen) { SetAdvancedOpen(false); return true; }
     if (_expandedPreview) { SetExpandedPreview(false); return true; }
@@ -735,11 +736,11 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   }
   private void OnBackToLibrary(object sender, RoutedEventArgs args) { SetExpandedPreview(false); _viewModel.IsSettingsPage = false; }
   private void OnDismissMessage(object sender, RoutedEventArgs args) => _viewModel.ClearMessage();
+  private bool CommitWallpaperEdits() =>
+    RevealEditor.CommitEdit() && ExpandedRevealEditor.CommitEdit() && AdvancedPanel.CommitEdits();
   private async void OnApply(object sender, RoutedEventArgs args)
   {
-    var valid = _playlistOpen ? PlaylistPanel.CommitEdits() :
-      RevealEditor.CommitEdit() && ExpandedRevealEditor.CommitEdit() && AdvancedPanel.CommitEdits();
-    if (valid) await _viewModel.ApplyAsync();
+    if (CommitWallpaperEdits()) await _viewModel.ApplyAsync();
   }
   private async void OnTogglePause(object sender, RoutedEventArgs args) => await _viewModel.TogglePauseAsync();
   private async void OnRemove(object sender, RoutedEventArgs args) => await _viewModel.RemoveAsync();
