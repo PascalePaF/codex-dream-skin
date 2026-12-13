@@ -1,8 +1,17 @@
 namespace CodexDreamSkin.Manager;
 
+internal sealed record WallpaperPlaybackDiagnostics(Size SourceSize, Size DecodedSize, Size TargetSize,
+  bool IsProxy, bool IsPreparing, bool SourceHasAudio, bool IsShared, string Reason);
+
 internal static class WallpaperPlaybackSizing
 {
   private static readonly int[] LongEdges = [480, 640, 960, 1280, 1600, 1728, 1920, 2560, 3200, 3840, 5120, 7680];
+  internal const int LowGpuLongEdge = 1280;
+
+  // A preview's forced silence and the host's temporary preparation mute are
+  // not the user's playback choice. Both cache lookup and encoding use this rule.
+  internal static bool AllowMutedAudio(WallpaperPresentation presentation, bool lowGpu) =>
+    lowGpu && presentation.IsMuted;
 
   // Dimensions refer to physical pixels. Geometry is always computed from the original,
   // even when a decoder supplies a smaller frame for this particular screen.
@@ -21,9 +30,9 @@ internal static class WallpaperPlaybackSizing
     double scale = Math.Max(required.Width / (double)source.Width, required.Height / (double)source.Height);
     int sourceEdge = Math.Max(source.Width, source.Height);
     double requested = sourceEdge * scale;
-    if (lowGpu) requested = Math.Min(1280, requested);
+    if (lowGpu) requested = Math.Min(LowGpuLongEdge, requested);
     var edge = Array.Find(LongEdges, x => x >= requested);
-    if (edge == 0 || edge >= sourceEdge || (edge >= sourceEdge * .86 && (!lowGpu || sourceEdge <= 1280))) return source;
+    if (edge == 0 || edge >= sourceEdge || (edge >= sourceEdge * .86 && (!lowGpu || sourceEdge <= LowGpuLongEdge))) return source;
     int Dimension(int original) => 2 * (int)Math.Ceiling(original * (edge / (double)sourceEdge) / 2);
     var sized = new Size(Dimension(source.Width), Dimension(source.Height));
     return lowGpu || sized.Width >= required.Width && sized.Height >= required.Height ? sized : source;

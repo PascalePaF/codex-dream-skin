@@ -5,9 +5,14 @@ using System.Text.RegularExpressions;
 
 namespace CodexDreamSkin.Manager;
 
+// Only fixed, path-free messages from this exception may be used as UI hints.
+internal sealed class PlaybackLimitException(string message) : IOException(message);
+
 internal static class WallpaperPlaybackProxy
 {
-  internal sealed record Cached(FileStream Lease, Size SourceSize, Size DecodedSize, TimeSpan Duration);
+  internal sealed record Cached(FileStream Lease, Size SourceSize, Size DecodedSize, TimeSpan Duration, bool SourceHasAudio);
+  internal sealed record Preparation(FileStream? Lease, string Reason, bool SourceHasAudio = false);
+  private const long MaximumSourceBytes = 512L * 1024 * 1024;
   private const long MaximumCacheBytes = 512L * 1024 * 1024;
   private static readonly SemaphoreSlim Encoder = new(1);
   private static readonly Regex CacheName = new(
@@ -31,7 +36,8 @@ internal static class WallpaperPlaybackProxy
   private static string Key(Stream source, Size size, CancellationToken token) =>
     string.Create(CultureInfo.InvariantCulture, $"v1-{FileKey(Digest(source, token))}-{size.Width}x{size.Height}-");
 
-  private static FileStream? OpenVerified(string cache, string key, CancellationToken token)
+  private static FileStream? OpenVerified(string cache, string key, WallpaperVideoEncoder.PlaybackInfo original,
+    Size wanted, CancellationToken token)
   {
     foreach (var entry in new DirectoryInfo(cache).EnumerateFiles(key + "*.mp4"))
     {
@@ -42,7 +48,9 @@ internal static class WallpaperPlaybackProxy
       var file = entry.OpenRead();
       try
       {
-        if (OutputDigest(entry.Name) != Digest(file, token)) { file.Dispose(); continue; }
+        if (OutputDigest(entry.Name) != Digest(file, token) ||
+            WallpaperVideoEncoder.GetPlaybackInfo(file.Name) is not { } copy || !original.MatchesSilentCopy(copy, wanted))
+        { file.Dispose(); continue; }
         file.Position = 0;
         try { File.SetLastWriteTimeUtc(entry.FullName, DateTime.UtcNow); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
@@ -65,17 +73,26 @@ internal static class WallpaperPlaybackProxy
       if (!Directory.Exists(cache) || !Directory.EnumerateFiles(cache, "v1-*.mp4").Any()) return null;
       SettingsStore.EnsureNoReparsePoints(source);
       using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read);
-      if (input.Length is < 16 or > 512L * 1024 * 1024 || WallpaperVideoEncoder.GetSilentPlaybackInfo(source) is not { } info) return null;
+      if (input.Length is < 16 or > MaximumSourceBytes || WallpaperVideoEncoder.GetPlaybackInfo(source) is not { } info ||
+          info.HasAudio && !WallpaperPlaybackSizing.AllowMutedAudio(presentation, lowGpu)) return null;
       var wanted = WallpaperPlaybackSizing.Choose(info.Size, viewport, presentation, lowGpu);
       if (wanted == info.Size) return null;
-      var lease = OpenVerified(cache, Key(input, wanted, token), token);
-      return lease == null ? null : new Cached(lease, info.Size, wanted, info.Duration);
+      var lease = OpenVerified(cache, Key(input, wanted, token), info, wanted, token);
+      return lease == null ? null : new Cached(lease, info.Size, wanted, info.Duration, info.HasAudio);
     }
     catch (Exception error) when (OptionalFailure(error)) { return null; }
   }
 
   internal static async Task<string?> GetOrCreateAsync(string cacheRoot, string validatedPath,
     Size originalSize, Size proxySize, CancellationToken token)
+  {
+    var result = await PrepareAsync(cacheRoot, validatedPath, originalSize, proxySize, false, token).ConfigureAwait(false);
+    using var lease = result.Lease;
+    return lease?.Name;
+  }
+
+  internal static async Task<Preparation> PrepareAsync(string cacheRoot, string validatedPath,
+    Size originalSize, Size proxySize, bool allowMutedAudio, CancellationToken token)
   {
     token.ThrowIfCancellationRequested();
     if (!Path.IsPathFullyQualified(cacheRoot) || !Path.IsPathFullyQualified(validatedPath) ||
@@ -85,18 +102,21 @@ internal static class WallpaperPlaybackProxy
         proxySize.Width >= originalSize.Width || proxySize.Height >= originalSize.Height ||
         proxySize.Width > 4096 || proxySize.Height > 4096 || (proxySize.Width & 1) != 0 || (proxySize.Height & 1) != 0 ||
         Math.Abs(proxySize.Width * (double)originalSize.Height / (proxySize.Height * (double)originalSize.Width) - 1) > .01)
-      return null;
+      return new(null, "文件格式或画面尺寸不适合生成播放副本");
 
     await Encoder.WaitAsync(token).ConfigureAwait(false);
     try
     {
-      return await Task.Run(() => FindOrEncode(cacheRoot, validatedPath, originalSize, proxySize, token), token).ConfigureAwait(false);
+      return await Task.Run(() => FindOrEncode(cacheRoot, validatedPath, originalSize, proxySize, allowMutedAudio, token), token).ConfigureAwait(false);
     }
-    catch (Exception ex) when (OptionalFailure(ex)) { return null; }
+    catch (PlaybackLimitException error) { return new(null, error.Message); }
+    catch (InvalidDataException) { return new(null, "格式或时间轴不兼容，保留原片"); }
+    catch (COMException) { return new(null, "当前解码器无法生成播放副本"); }
+    catch (Exception ex) when (OptionalFailure(ex)) { return new(null, "无法使用播放缓存，保留原片"); }
     finally { Encoder.Release(); }
   }
 
-  private static string? FindOrEncode(string root, string source, Size original, Size wanted, CancellationToken token)
+  private static Preparation FindOrEncode(string root, string source, Size original, Size wanted, bool allowMutedAudio, CancellationToken token)
   {
     var cache = Path.Combine(root, "playback-proxies");
     SettingsStore.EnsureNoReparsePoints(cache);
@@ -105,37 +125,48 @@ internal static class WallpaperPlaybackProxy
     // Hold the original read-only throughout hashing and conversion. A replaced
     // source therefore cannot publish frames under an earlier content key.
     using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read);
-    if (input.Length is < 16 or > 512L * 1024 * 1024) return null;
+    if (input.Length > MaximumSourceBytes) return new(null, "原片超过 512 MiB，保留原片");
+    if (input.Length < 16) return new(null, "视频文件不完整");
     Span<byte> header = stackalloc byte[12];
     input.ReadExactly(header);
-    if (!header[4..8].SequenceEqual("ftyp"u8)) return null;
+    if (!header[4..8].SequenceEqual("ftyp"u8) || WallpaperVideoEncoder.GetPlaybackInfo(source) is not { } info ||
+        info.Size != original) return new(null, "视频编码、画面或轨道不兼容，保留原片");
+    // Check eligibility even on a cache hit. A previous mute selection must
+    // never make a silent rendition eligible for an audible playback request.
+    if (info.HasAudio && !allowMutedAudio) return new(null, "已保留原片音轨", true);
     input.Position = 0;
     var key = Key(input, wanted, token);
-    using (var cached = OpenVerified(cache, key, token))
-      if (cached != null) return cached.Name;
-    if (!ReserveSpace(cache, token)) return null;
+    if (OpenVerified(cache, key, info, wanted, token) is { } cached) return new(cached, "", info.HasAudio);
+    if (!ReserveSpace(cache, token)) return new(null, "播放缓存可用空间不足，保留原片");
     var temporary = Path.Combine(cache, $"pending-{Guid.NewGuid():N}.mp4");
     try
     {
-      if (!WallpaperVideoEncoder.CreatePlaybackProxy(source, original, wanted, temporary, token)) return null;
+      if (!WallpaperVideoEncoder.CreatePlaybackProxy(source, original, wanted, temporary, allowMutedAudio, token))
+        return new(null, "播放副本的画面或时间轴校验未通过");
       string hash;
       using (var output = File.OpenRead(temporary))
       {
-        if (output.Length is <= 0 or > WallpaperVideoEncoder.MaximumBytes) return null;
+        if (output.Length <= 0) return new(null, "播放副本没有有效画面");
+        if (output.Length > WallpaperVideoEncoder.MaximumBytes) return new(null, "播放副本超过 128 MiB，保留原片");
         hash = Digest(output, token);
       }
       token.ThrowIfCancellationRequested();
       string final = Path.Combine(cache, key + FileKey(hash) + ".mp4");
       SettingsStore.EnsureNoReparsePoints(final);
-      // Other manager processes can race on the same source. Only accept their
-      // already-published file if its complete contents match.
+      // Other managers or cache maintenance can race the handover. Pin the
+      // verified result until the player has finished with it.
       try { File.Move(temporary, final); }
-      catch (IOException) when (File.Exists(final))
+      catch (IOException) when (File.Exists(final)) { }
+      SettingsStore.EnsureNoReparsePoints(final);
+      var lease = File.OpenRead(final);
+      try
       {
-        using var other = File.OpenRead(final);
-        if (other.Length > WallpaperVideoEncoder.MaximumBytes || Digest(other, token) != hash) return null;
+        if (lease.Length > WallpaperVideoEncoder.MaximumBytes || Digest(lease, token) != hash)
+        { lease.Dispose(); return new(null, "播放缓存校验未通过，保留原片"); }
+        lease.Position = 0;
+        return new(lease, "", info.HasAudio);
       }
-      return final;
+      catch { lease.Dispose(); throw; }
     }
     finally { TryDelete(temporary); }
   }

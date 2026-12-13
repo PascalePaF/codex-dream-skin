@@ -12,23 +12,34 @@ internal static partial class WallpaperVideoEncoder
     new("dbfbe4d7-0740-4ee0-8192-850ab0e21935"), new("3e23d450-2c75-4d25-a00e-b91670d12327"),
     new("c21b8ee5-b956-4071-8daf-325edf5cab11")];
 
-  private readonly record struct PlaybackFormat(Size Size, ulong Rate, long DurationTicks)
+  private static readonly Guid Audio = new("73647561-0000-0010-8000-00aa00389b71");
+  [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+  private delegate int SelectStream(IntPtr self, uint index, int selected);
+
+  private readonly record struct PlaybackFormat(Size Size, ulong Rate, long DurationTicks, bool HasAudio)
   {
     public double Fps => (Rate >> 32) / (double)(uint)Rate;
+    public PlaybackInfo Info => new(Size, TimeSpan.FromTicks(DurationTicks), Fps, HasAudio);
   }
 
-  // A proxy is optional. Preserve unsupported tracks, display metadata and HDR by
-  // leaving the original in the player whenever this path cannot represent them.
+  // Accept a single video, optionally accompanied by one audio track in either
+  // order. Do not treat an alternate video, subtitles or unknown streams as audio.
   private static PlaybackFormat? GetPlaybackFormat(Com reader, Com media)
   {
     const int InvalidStreamNumber = unchecked((int)0xc00d36b3);
-    for (uint index = 0; index <= 1; index++)
+    bool hasVideo = false, hasAudio = false;
+    for (uint index = 0; index <= 2; index++)
     {
       int hr = Call<GetNativeType>(reader, 5)(reader.Handle, index, 0, out var track);
-      if (track != IntPtr.Zero) Marshal.Release(track);
-      if (index == 0 && hr < 0 || index == 1 && hr != InvalidStreamNumber) return null;
+      using var type = track != IntPtr.Zero ? new Com(track) : null;
+      if (hr == InvalidStreamNumber) break;
+      if (hr < 0 || type == null || index == 2) return null;
+      var major = GetGuid(type, MajorType);
+      if (major == Video && !hasVideo) hasVideo = true;
+      else if (major == Audio && !hasAudio) hasAudio = true;
+      else return null;
     }
-    if (GetGuid(media, Subtype) != H264 || GetOptional32(media, Rotation) is > 0 ||
+    if (!hasVideo || GetGuid(media, Subtype) != H264 || GetOptional32(media, Rotation) is > 0 ||
         GetOptional32(media, Interlace) is > 2 and not 7 || GetOptional32(media, TransferFunction) is >= 12 ||
         GetOptional32(media, Profile) is > 100) return null;
     var aspectKey = PixelAspect;
@@ -36,15 +47,22 @@ internal static partial class WallpaperVideoEncoder
         ((uint)aspect == 0 || (aspect >> 32) != (uint)aspect)) return null;
     var dims = Get64(media, FrameSize);
     var size = new Size(checked((int)(dims >> 32)), checked((int)(dims & uint.MaxValue)));
-    if (size.Width <= 0 || size.Height <= 0 || size.Width > 8192 || size.Height > 8192 ||
-        (long)size.Width * size.Height > 8192L * 4320 ||
+    if (size.Width > 8192 || size.Height > 8192 || (long)size.Width * size.Height > 8192L * 4320)
+      throw new PlaybackLimitException("画面超出 8K 播放副本上限，保留原片");
+    if (size.Width <= 0 || size.Height <= 0 ||
         VisibleOriginalArea(media, size.Width, size.Height, size) != new Rectangle(Point.Empty, size)) return null;
     var rate = Get64(media, FrameRate);
-    if ((uint)rate == 0 || (rate >> 32) / (double)(uint)rate is < 1 or > 120) return null;
+    if ((uint)rate == 0 || (rate >> 32) / (double)(uint)rate is < 1 or > 120)
+      throw new PlaybackLimitException("帧率不在 1 至 120 fps 范围内，保留原片");
     var key = Duration;
     Check(Call<GetPresentation>(reader, 12)(reader.Handle, uint.MaxValue, ref key, out var value), "读取播放视频时长");
-    try { return value.Kind == 21 && value.Integer is > 0 and <= 3_000_000_000L
-      ? new(size, rate, value.Integer) : null; }
+    try
+    {
+      if (value.Kind != 21 || value.Integer <= 0) return null;
+      if (value.Integer > TimeSpan.FromMinutes(5).Ticks)
+        throw new PlaybackLimitException("视频超过 5 分钟，保留原片");
+      return new(size, rate, value.Integer, hasAudio);
+    }
     finally { Native.PropVariantClear(ref value); }
   }
 
@@ -65,46 +83,77 @@ internal static partial class WallpaperVideoEncoder
     return new Com(ptr);
   }
 
+  internal readonly record struct PlaybackInfo(Size Size, TimeSpan Duration, double Fps, bool HasAudio)
+  {
+    internal bool MatchesSilentCopy(PlaybackInfo copy, Size wanted) =>
+      !copy.HasAudio && copy.Size == wanted && Math.Abs(copy.Fps - Fps) < .01 &&
+      Math.Abs((copy.Duration - Duration).Ticks) <= TimeSpan.TicksPerSecond / Fps + 10;
+  }
+
   // Read native track metadata without allocating a decoder or reading any video samples.
-  internal static (Size Size, TimeSpan Duration)? GetSilentPlaybackInfo(string source)
+  internal static PlaybackInfo? GetPlaybackInfo(string source)
   {
     using var runtime = new MediaRuntime();
     using var reader = OpenPlaybackReader(source, false);
     using var native = NativeVideoType(reader);
-    return GetPlaybackFormat(reader, native) is { } format
-      ? (format.Size, TimeSpan.FromTicks(format.DurationTicks)) : null;
+    return GetPlaybackFormat(reader, native)?.Info;
   }
 
   internal static bool CreatePlaybackProxy(string source, Size original, Size outputSize, string destination,
-    CancellationToken token)
+    bool allowMutedAudio, CancellationToken token)
   {
     token.ThrowIfCancellationRequested();
     using var runtime = new MediaRuntime();
     using var reader = OpenPlaybackReader(source, true);
     using var native = NativeVideoType(reader);
-    if (GetPlaybackFormat(reader, native) is not { } format || format.Size != original) return false;
+    if (GetPlaybackFormat(reader, native) is not { } format || format.Size != original ||
+        (format.HasAudio && !allowMutedAudio)) return false;
+    // Deselect before reading any samples. Otherwise the reader can accumulate
+    // a queue of audio samples for the entire movie while only video is drained.
+    if (format.HasAudio)
+      Check(Call<SelectStream>(reader, 4)(reader.Handle, AudioStream, 0), "仅解码播放副本的视频轨道");
     using var resized = VideoType(outputSize.Width, outputSize.Height, Nv12);
     Set64(resized, FrameRate, format.Rate);
     foreach (var key in ColorAttributes)
       if (GetOptional32(native, key) is uint value) Set32(resized, key, value);
     Check(Call<ReaderSetType>(reader, 7)(reader.Handle, VideoStream, IntPtr.Zero, resized.Handle), "设置播放副本的显示尺寸");
-    Check(Call<GetCurrentType>(reader, 6)(reader.Handle, VideoStream, out var actualPtr), "核对播放副本的像素格式");
-    using var actual = new Com(actualPtr);
-    var dimensions = ((ulong)outputSize.Width << 32) | (uint)outputSize.Height;
-    if (GetGuid(actual, Subtype) != Nv12 || Get64(actual, FrameSize) != dimensions) return false;
+    Check(Call<GetCurrentType>(reader, 6)(reader.Handle, VideoStream, out var proposedPtr), "核对播放副本的目标尺寸");
+    using var proposed = new Com(proposedPtr);
+    if (GetGuid(proposed, Subtype) != Nv12 ||
+        Get64(proposed, FrameSize) != (((ulong)outputSize.Width << 32) | (uint)outputSize.Height)) return false;
     // The sink is closed before reopening for validation, including on cancellation.
-    EncodePlaybackSamples(reader, actual, format, outputSize, destination, token);
+    EncodePlaybackSamples(reader, format, outputSize, destination, token);
     token.ThrowIfCancellationRequested();
     using var verify = OpenPlaybackReader(destination, false);
     using var encoded = NativeVideoType(verify);
-    return GetPlaybackFormat(verify, encoded) is { } result && result.Size == outputSize &&
-      Math.Abs(result.Fps - format.Fps) < .01 &&
-      Math.Abs(result.DurationTicks - format.DurationTicks) <= 10_000_000d / format.Fps + 10;
+    return GetPlaybackFormat(verify, encoded) is { } result && format.Info.MatchesSilentCopy(result.Info, outputSize);
   }
 
-  private static void EncodePlaybackSamples(Com reader, Com actual, PlaybackFormat format, Size size,
+  private static void EncodePlaybackSamples(Com reader, PlaybackFormat format, Size size,
     string destination, CancellationToken token)
   {
+    // Some decoders finish negotiating the resized NV12 format only on the
+    // first sample. Pin and validate that type before creating the writer.
+    token.ThrowIfCancellationRequested();
+    Check(Call<ReadSample>(reader, 9)(reader.Handle, VideoStream, 0, out _, out var flags, out var stamp, out var samplePtr), "读取播放视频首帧");
+    using var firstSample = samplePtr == IntPtr.Zero ? null : new Com(samplePtr);
+    if ((flags & ~(uint)(2 | 0x20 | 256)) != 0)
+      throw new InvalidDataException("播放视频首帧的轨道无效。");
+    if ((flags & 0x20) != 0)
+    {
+      using var native = NativeVideoType(reader);
+      if (GetPlaybackFormat(reader, native) != format) throw new InvalidDataException("原片的播放格式发生改变。");
+    }
+    Check(Call<GetCurrentType>(reader, 6)(reader.Handle, VideoStream, out var actualPtr), "核对播放副本的像素格式");
+    using var actual = new Com(actualPtr);
+    var dimensions = ((ulong)size.Width << 32) | (uint)size.Height;
+    var rate = Get64(actual, FrameRate);
+    if (GetGuid(actual, MajorType) != Video || GetGuid(actual, Subtype) != Nv12 ||
+        Get64(actual, FrameSize) != dimensions || (uint)rate == 0 ||
+        (rate >> 32) * (uint)format.Rate != (format.Rate >> 32) * (uint)rate ||
+        GetOptional32(actual, Rotation) is > 0 || GetOptional32(actual, TransferFunction) is >= 12 ||
+        VisibleOriginalArea(actual, size.Width, size.Height, size) != new Rectangle(Point.Empty, size))
+      throw new InvalidDataException("解码器返回了不同的播放尺寸或格式。");
     using var attrs = Attributes();
     Set32(attrs, HardwareTransforms, 1);
     SetGuid(attrs, ContainerType, Mp4Container);
@@ -124,28 +173,32 @@ internal static partial class WallpaperVideoEncoder
     var frameTicks = 10_000_000d / format.Fps;
     long first = -1, last = -1;
     int frames = 0;
-    while (true)
+    void Write(Com sample, long stamp)
     {
       token.ThrowIfCancellationRequested();
-      Check(Call<ReadSample>(reader, 9)(reader.Handle, VideoStream, 0, out _, out var flags, out var stamp, out var samplePtr), "读取播放视频帧");
+      if (first < 0) first = stamp;
+      // Preserve real presentation times. Defer variable-rate or discontinuous
+      // material to its source instead of re-timing frames to the average rate.
+      if (first < 0 || stamp <= last || Math.Abs((stamp - first) - frames * frameTicks) > frameTicks * .25 + 10)
+        throw new InvalidDataException("源视频使用可变帧率或不连续时间戳。");
+      Check(Call<SetTime>(sample, 36)(sample.Handle, stamp - first), "保留播放时间");
+      Check(Call<WriteSample>(writer, 6)(writer.Handle, video, sample.Handle), "写入播放视频帧");
+      frames++;
+      last = stamp;
+      if (frames > 36_002) throw new PlaybackLimitException("视频帧数超过限制，保留原片");
+      if (frames % 30 == 0 && new FileInfo(destination).Length > MaximumBytes)
+        throw new PlaybackLimitException("播放副本超过 128 MiB，保留原片");
+    }
+    if (firstSample != null) { Write(firstSample, stamp); firstSample.Dispose(); }
+    else if ((flags & 0x20) == 0) throw new InvalidDataException("播放视频缺少首帧。");
+    while ((flags & 2) == 0)
+    {
+      token.ThrowIfCancellationRequested();
+      Check(Call<ReadSample>(reader, 9)(reader.Handle, VideoStream, 0, out _, out flags, out stamp, out samplePtr), "读取播放视频帧");
       using var sample = samplePtr == IntPtr.Zero ? null : new Com(samplePtr);
       if ((flags & ~(uint)(2 | 256)) != 0) throw new InvalidDataException("视频中途改变了轨道或格式。");
-      if (sample is not null)
-      {
-        if (first < 0) first = stamp;
-        // Preserve real presentation times. Defer variable-rate or discontinuous
-        // material to its source instead of re-timing frames to the average rate.
-        if (first < 0 || stamp <= last || Math.Abs((stamp - first) - frames * frameTicks) > frameTicks * .25 + 10)
-          throw new InvalidDataException("源视频使用可变帧率或不连续时间戳。");
-        Check(Call<SetTime>(sample, 36)(sample.Handle, stamp - first), "保留播放时间");
-        Check(Call<WriteSample>(writer, 6)(writer.Handle, video, sample.Handle), "写入播放视频帧");
-        frames++;
-        last = stamp;
-        if (frames > 36_002 || frames % 30 == 0 && new FileInfo(destination).Length > MaximumBytes)
-          throw new InvalidDataException("播放副本超过缓存限制。");
-      }
-      if ((flags & 2) != 0) break;
-      if (sample is null) throw new InvalidDataException("源视频含有未读取的间隔。");
+      if (sample != null) Write(sample, stamp);
+      else if ((flags & 2) == 0) throw new InvalidDataException("源视频含有未读取的间隔。");
     }
     if (frames < 1 || Math.Abs(frames * frameTicks - format.DurationTicks) > frameTicks + 10)
       throw new InvalidDataException("播放副本未覆盖完整视频。");

@@ -10,7 +10,12 @@ internal static class ManagerA9VideoSelfTest
     Geometry();
     var root = Path.Combine(AppContext.BaseDirectory, "a9-video-fixture-" + Guid.NewGuid().ToString("N"));
     SettingsStore.EnsureNoReparsePoints(root); Directory.CreateDirectory(root);
-    try { Task.Run(() => Codec(root)).GetAwaiter().GetResult(); Cancellation(root); FingerprintCache(root); }
+    try
+    {
+      Task.Run(() => Codec(root)).GetAwaiter().GetResult();
+      Cancellation(root); FingerprintCache(root);
+      ManagerV101A8PlaybackSelfTest.Run();
+    }
     finally
     {
       var prefix = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;

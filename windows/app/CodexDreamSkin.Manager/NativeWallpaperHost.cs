@@ -138,6 +138,9 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       candidate.PlaybackFailed += OnPlaybackFailed;
       await candidate.PrepareAsync(path, kind, _cacheRoot, cancellationToken, original);
       await candidate.ConfirmPlaybackAsync(cancellationToken);
+      if (kind == WallpaperKind.Video && requested.IsMuted != Presentation.IsMuted && _target?.Same(target) == true &&
+          SharePlayingVideo() is { } previous)
+        await candidate.FollowPreviousPlaybackAsync(previous, cancellationToken);
       cancellationToken.ThrowIfCancellationRequested();
       ObjectDisposedException.ThrowIf(_disposed, this);
       candidate.ThrowIfFailed();
@@ -568,6 +571,9 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
 
     public Task ConfirmPlaybackAsync(CancellationToken token) =>
       _surface?.ConfirmPlaybackAsync(token) ?? Task.CompletedTask;
+
+    public Task FollowPreviousPlaybackAsync(SharedWallpaperVideo previous, CancellationToken token) =>
+      _surface?.FollowPreviousPlaybackAsync(previous, token) ?? Task.CompletedTask;
 
     public void ThrowIfFailed()
     {
