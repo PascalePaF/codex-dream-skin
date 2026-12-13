@@ -138,6 +138,7 @@ internal sealed partial class ManagerViewModel
   private void NotifyPlaylistAvailability()
   {
     Changed(nameof(CanEditPlaylist)); Changed(nameof(CanApplyPlaylist)); Changed(nameof(CanApply));
+    NotifyLookActions();
   }
   private void NotifyPlaylistInputs()
   {

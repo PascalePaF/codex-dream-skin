@@ -43,7 +43,7 @@ internal sealed partial class ManagerViewModel
     get => _batchMode;
     set { if (!Set(ref _batchMode, value)) return; if (!value) ClearBatchSelection(); }
   }
-  public bool IsBatchEditing { get => _batchEditing; private set { if (Set(ref _batchEditing, value)) { NotifyMaintenanceAvailability(); Changed(nameof(BatchCanRemoveFromGroup)); } } }
+  public bool IsBatchEditing { get => _batchEditing; private set { if (Set(ref _batchEditing, value)) { NotifyMaintenanceAvailability(); NotifyLookActions(); Changed(nameof(BatchCanRemoveFromGroup)); } } }
   public int BatchSelectionCount => _markedKeys.Count;
   public string BatchSelectionLabel => HasLibraryPages
     ? $"共选 {_markedKeys.Count} 项 · 本页 {LibraryPageCards.Count(card => _markedKeys.Contains(card.Key))} 项"

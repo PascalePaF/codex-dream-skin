@@ -563,9 +563,13 @@
             BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0">
       <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel x:Name="SmallPreviewContent" Margin="18,16,18,14">
-          <Grid Margin="0,0,0,12"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+          <Grid Margin="0,0,0,12"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
             <TextBlock Text="预览" Style="{StaticResource PanelHeading}" />
-            <Button x:Name="AdvancedToggleButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE9E9;" Grid.Column="1" Content="高级" Style="{StaticResource PanelCommand}" Click="OnToggleAdvanced" />
+            <local:CompareWallpaperButton x:Name="CompareOriginalButton" Content="原图" Grid.Column="1"
+                     PressedChanged="ComparePressedChanged" Padding="7,0" Margin="0,0,5,0" IsEnabled="{Binding CanCopyLook}"
+                     Style="{StaticResource PanelCommand}" AutomationProperties.Name="按住对比原图"
+                     ToolTip="按住暂时关闭调色和显示优化，松开恢复。构图与透出不变。" />
+            <Button x:Name="AdvancedToggleButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE9E9;" Grid.Column="2" Content="高级" Style="{StaticResource PanelCommand}" Click="OnToggleAdvanced" />
           </Grid>
           <local:WallpaperAspectFrame><local:ArtworkFrame x:Name="SmallPreviewFrame" Background="{DynamicResource PreviewCanvasBrush}" CornerRadius="11"
              Cursor="Hand" MouseLeftButtonUp="OnExpandPreview" ToolTip="放大预览">
@@ -641,6 +645,10 @@
               <Button x:Name="RemoveButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE74D;" Content="移除壁纸" Style="{StaticResource DangerButton}" Height="39" Padding="4,6" Margin="0,0,5,0" Click="OnRemove" />
               <Button x:Name="RestoreButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE72C;" Grid.Column="1" Content="恢复原样" Style="{StaticResource SuccessButton}" Height="39" Padding="4,6" Margin="5,0,0,0" Click="OnRestore" />
             </Grid>
+            <Button x:Name="ReturnLookButton" Style="{StaticResource PanelCommand}" Margin="0,8,0,0"
+                    Visibility="{Binding HasPreviousLook, Converter={StaticResource BoolVisibility}}"
+                    IsEnabled="{Binding CanReturnToLook}" ToolTip="{Binding PreviousLookHint}" Click="OnReturnLook"
+                    ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE7A7;" Content="回到上次应用" />
           </StackPanel>
           <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,14,0,10" />
           <Grid Margin="0,0,0,6"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="72" /></Grid.ColumnDefinitions>
@@ -684,6 +692,9 @@
             <Button x:Name="CanvasZoomOut" Content="−" Width="32" Padding="0" Style="{StaticResource PanelCommand}" Click="OnCanvasZoomOut" ToolTip="缩小" AutomationProperties.Name="缩小预览" />
             <TextBlock x:Name="CanvasZoomLabel" Text="100%" Width="46" TextAlignment="Center" VerticalAlignment="Center" ToolTip="以完整显示窗口为 100%" />
             <Button x:Name="CanvasZoomIn" Content="+" Width="32" Padding="0" Style="{StaticResource PanelCommand}" Click="OnCanvasZoomIn" ToolTip="放大" AutomationProperties.Name="放大预览" />
+            <local:CompareWallpaperButton x:Name="ExpandedCompareOriginalButton" Content="按住对比" PressedChanged="ComparePressedChanged"
+                      ToolTip="按住查看原图色彩，松开恢复当前预览" IsEnabled="{Binding CanCopyLook}"
+                      Style="{StaticResource PanelCommand}" Margin="6,0,0,0" />
             <Button x:Name="CanvasFitButton" Content="全图" Style="{StaticResource PanelCommand}" Margin="6,0,0,0" Click="OnCanvasFit" ToolTip="缩放并居中，显示整个窗口" AutomationProperties.Name="显示完整预览" />
             <CheckBox x:Name="CanvasHandTool" Content="手掌" IsChecked="True" Style="{StaticResource LibraryFilterChip}" Margin="6,0,0,0"
                       Checked="OnCanvasHandChanged" Unchecked="OnCanvasHandChanged" ToolTip="按住左键拖动画布，也可按住鼠标中键拖动" AutomationProperties.Name="手掌平移工具" />
@@ -739,6 +750,9 @@
               <ComboBox x:Name="ExpandedDisplayModeSelector" AutomationProperties.Name="显示优化" DisplayMemberPath="Label" SelectedValuePath="Value"
                         SelectedValue="{Binding DisplayMode, Mode=TwoWay}" />
             </StackPanel>
+            <Button x:Name="ExpandedReturnLookButton" Content="上次应用" Click="OnReturnLook" ToolTip="{Binding PreviousLookHint}"
+                    Visibility="{Binding HasPreviousLook, Converter={StaticResource BoolVisibility}}" IsEnabled="{Binding CanReturnToLook}"
+                    Height="34" Padding="9,0" Margin="0,0,8,4" VerticalAlignment="Bottom" />
             <Button x:Name="ExpandedPauseButton" Content="暂停 / 恢复" Click="OnTogglePause" IsEnabled="{Binding CanPause}"
                     Height="34" Padding="10,0" Margin="0,0,8,4" VerticalAlignment="Bottom" />
             <Button x:Name="ExpandedApplyButton" Content="应用壁纸" Style="{StaticResource PrimaryButton}" Click="OnApply" IsEnabled="{Binding CanApply}"
@@ -762,7 +776,7 @@
     <Border x:Name="AdvancedPage" Grid.Row="1" Grid.Column="6" Grid.RowSpan="2" Background="{DynamicResource SurfaceBrush}" Visibility="Collapsed"
             BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0">
       <local:AdvancedWallpaperPanel x:Name="AdvancedPanel" PlaylistRequested="OnPlaylistRequested" ResetRequested="OnResetAdvanced" ValidationFailed="OnAdvancedValidationFailed"
-          UndoRequested="OnUndoSettings" RedoRequested="OnRedoSettings"
+          UndoRequested="OnUndoSettings" RedoRequested="OnRedoSettings" CopyLookRequested="OnCopyLook" PasteLookRequested="OnPasteLook"
           SettingsEditStarted="OnSettingsEditStarted" SettingsEditCompleted="OnSettingsEditCompleted" />
     </Border>
 
@@ -854,6 +868,7 @@
                 <Button Content="重新生成已清理项目" Click="OnResumeCleaned" IsEnabled="{Binding CanManageCache}" Margin="0,0,0,8" />
               </WrapPanel>
               <TextBlock Text="{Binding CacheResult}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,8,0,0" />
+              <local:WallpaperHealthPanel Margin="0,20,0,0" />
             </StackPanel>
           </Border>
           <TextBlock x:Name="SettingsUpdateHeading" Text="软件更新" Style="{StaticResource SettingsHeading}" />

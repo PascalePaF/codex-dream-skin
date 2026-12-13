@@ -675,6 +675,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   public async Task StopAutoRenderAsync()
   {
     _stoppingGeneration = true; NotifyAutoRenderProperties();
+    _wallpaperHealth?.Cancel();
     StopPlaylist();
     await _playlistWork;
     var failures = new List<Exception>();
@@ -1138,7 +1139,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     else ResumeAfterManualFailure(previous);
   }
 
-  private enum ApplySource { Manual, Upgrade, Playlist }
+  private enum ApplySource { Manual, Upgrade, Playlist, Return }
   private enum ApplyResult { Succeeded, WindowPending, Cancelled, Failed }
 
   private async Task<ApplyResult> ApplySnapshotAsync(WallpaperItem item, WallpaperPresentation presentation, CancellationToken token, ApplySource source)
@@ -1146,6 +1147,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     if (_disposed || IsApplying || IsCacheBusy || IsUpdateReserved) return ApplyResult.Cancelled;
     var revision = _draftRevision;
     var remember = source == ApplySource.Manual && SaveParametersOnApply;
+    var before = CurrentLook();
     IsApplying = true;
     ApplyProgress = 0;
     ApplyState = WallpaperApplyState.Applying;
@@ -1161,6 +1163,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
           ApplyStatusText = progress.Message;
         }));
       if (remember) SaveAppliedPresentation(item, presentation);
+      RememberLook(before, item, presentation);
       ApplyProgress = 100;
       ApplyState = WallpaperApplyState.Succeeded;
       ApplyStatusText = "应用成功";
@@ -1260,6 +1263,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     var status = _service.GetStatus();
     ClientRunning = status.CodexRunning;
     _runtimeStatusError = !string.IsNullOrWhiteSpace(status.RuntimeError);
+    ReconcileFailedLook();
     WallpaperAutomaticallyPaused = !string.IsNullOrWhiteSpace(status.AutomaticPauseReason);
     Changed(nameof(WallpaperHasError));
     ClientStatus = ClientHasError ? "Codex 连接异常" : status.CodexRunning ? "Codex 已打开" : "Codex 未打开";
