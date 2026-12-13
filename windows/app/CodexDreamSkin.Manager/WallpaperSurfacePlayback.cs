@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Media = System.Windows.Media;
 
 namespace CodexDreamSkin.Manager;
@@ -139,6 +138,7 @@ internal sealed partial class WallpaperPreviewSurface
         candidateLease = copy.Lease;
         token.ThrowIfCancellationRequested();
         video.SourceHasAudio |= copy.SourceHasAudio;
+        if (candidateLease != null) video.VerifiedDuration = copy.Duration;
         if (candidateLease == null)
         {
           video.ProxyReason = copy.Reason;
@@ -194,17 +194,18 @@ internal sealed partial class WallpaperPreviewSurface
       if (new Size(next.NaturalVideoWidth, next.NaturalVideoHeight) != wanted ||
           (!original && next.HasAudio) || (original && video.SourceHasAudio && !next.HasAudio) ||
           !next.NaturalDuration.HasTimeSpan || !active.NaturalDuration.HasTimeSpan ||
-          Math.Abs((next.NaturalDuration.TimeSpan - active.NaturalDuration.TimeSpan).TotalMilliseconds) > 100)
+          !SameTimeline(next.NaturalDuration.TimeSpan, active.NaturalDuration.TimeSpan, video.VerifiedDuration))
         throw new InvalidDataException("播放副本的尺寸、音轨或时长与原片不符。");
 
       // Keep the existing picture and sound until the new decoder is producing real
       // frames at the same point of the loop. The second player stays muted until handover.
-      next.ScrubbingEnabled = true;
-      await SynchronizeAsync(next, () => active, () => failed, recovering, token);
+      // Keep this short-lived clock reference out of the closure shared by
+      // the new player's events. Otherwise every switch retains all earlier players.
+      static Func<Media.MediaPlayer> ClockFor(Media.MediaPlayer player) => () => player;
+      await SynchronizeAsync(next, ClockFor(active), () => failed, video.VerifiedDuration, recovering, token);
       token.ThrowIfCancellationRequested();
       if (!ReferenceEquals(_content, video) || !ReferenceEquals(video.Player, active) || !video.Playing ||
           video.Disposed || video.Drawing is not Media.VideoDrawing drawing) return;
-      next.ScrubbingEnabled = false;
       ConfigurePlayer(next, Presentation, allowAudio: false);
       drawing.Player = next; // The drawing keeps its original coordinate system and all user adjustments.
       var previousLease = video.PlaybackLease;
@@ -264,7 +265,8 @@ internal sealed partial class WallpaperPreviewSurface
         !string.Equals(previous.SourcePath, SourcePath, StringComparison.OrdinalIgnoreCase) ||
         video.SourceSize != previous.Size || !next.NaturalDuration.HasTimeSpan ||
         !previous.CurrentPlayer.NaturalDuration.HasTimeSpan ||
-        (next.NaturalDuration.TimeSpan - previous.CurrentPlayer.NaturalDuration.TimeSpan).Duration() > TimeSpan.FromMilliseconds(100))
+        !SameTimeline(next.NaturalDuration.TimeSpan, previous.CurrentPlayer.NaturalDuration.TimeSpan,
+          video.VerifiedDuration > TimeSpan.Zero ? video.VerifiedDuration : previous.VerifiedDuration))
       return;
     // The managed theme path may be reused for a different video. Compare the
     // private copies only for a mute handover. A direct original is pinned by
@@ -276,9 +278,8 @@ internal sealed partial class WallpaperPreviewSurface
     else if (previous.CopyPath != video.CachePath) return;
     token.ThrowIfCancellationRequested();
     if (video.Failure != null) throw video.Failure;
-    next.ScrubbingEnabled = true;
-    await SynchronizeAsync(next, () => previous.CurrentPlayer, () => video.Failure, false, token);
-    next.ScrubbingEnabled = false;
+    await SynchronizeAsync(next, () => previous.CurrentPlayer, () => video.Failure,
+      video.VerifiedDuration > TimeSpan.Zero ? video.VerifiedDuration : previous.VerifiedDuration, false, token);
     ConfigurePlayer(next, Presentation, allowAudio: false);
   }
 
@@ -299,53 +300,6 @@ internal sealed partial class WallpaperPreviewSurface
       if (!a.AsSpan(0, count).SequenceEqual(b.AsSpan(0, count))) return false;
     }
     return true;
-  }
-
-  private async Task SynchronizeAsync(Media.MediaPlayer next, Func<Media.MediaPlayer> active,
-    Func<Exception?> failure, bool recovering, CancellationToken token)
-  {
-    next.Position = active().Position;
-    next.Play();
-    var started = Stopwatch.StartNew();
-    var preceding = next.Position;
-    var lastAdjustment = TimeSpan.Zero;
-    var duration = next.NaturalDuration.TimeSpan;
-    int advancing = 0;
-    bool synchronized = false;
-    while (started.Elapsed < TimeSpan.FromSeconds(5))
-    {
-      await Task.Delay(35, token);
-      if (failure() is { } error) throw error;
-      var now = next.Position;
-      var advance = now - preceding;
-      if (advance < -duration / 2) advance += duration;
-      if (advance.TotalMilliseconds is > 1 and < 400) advancing++;
-      preceding = now;
-      // The shortest signed distance across the loop boundary, positive when the new clock lags.
-      var lag = active().Position - now;
-      if (lag > duration / 2) lag -= duration;
-      else if (lag < -duration / 2) lag += duration;
-      if (advancing >= 2 && (recovering || lag.Duration() <= TimeSpan.FromMilliseconds(90)))
-      { synchronized = true; break; }
-      // MP4 seeking may land on an earlier keyframe. Repeated seeks can keep
-      // landing on the same keyframe forever. Let the muted standby catch up or
-      // slow down; only the requested rate ever becomes audible or visible.
-      if (!recovering && advancing >= 2 && started.Elapsed - lastAdjustment >= TimeSpan.FromMilliseconds(180) &&
-          lag.Duration() > TimeSpan.FromMilliseconds(90))
-      {
-        var adjustment = Math.CopySign(Math.Clamp(lag.Duration().TotalSeconds * 2, .3, 2), lag.TotalSeconds);
-        var rate = Math.Clamp(active().SpeedRatio + adjustment, .15, 4);
-        if (Math.Abs(next.SpeedRatio - rate) > .08) next.SpeedRatio = rate;
-        lastAdjustment = started.Elapsed;
-      }
-    }
-    if (!synchronized)
-    {
-      var mismatch = new InvalidDataException("播放副本尚未与原片同步。");
-      mismatch.Data["source-ms"] = (int)active().Position.TotalMilliseconds;
-      mismatch.Data["standby-ms"] = (int)next.Position.TotalMilliseconds;
-      throw mismatch;
-    }
   }
 
   private static void ClosePlayer(Media.MediaPlayer player)

@@ -9,6 +9,7 @@ internal sealed record SharedWallpaperVideo(WpfMedia.MediaPlayer Player, Size Si
 {
   internal WpfMedia.VideoDrawing? LiveDrawing { get; init; }
   internal string? CopyPath { get; init; }
+  internal TimeSpan VerifiedDuration { get; init; }
   internal Func<WallpaperPlaybackDiagnostics?>? ReadDiagnostics { get; init; }
   internal WallpaperPlaybackDiagnostics? PlaybackDiagnostics => ReadDiagnostics?.Invoke();
   internal WpfMedia.MediaPlayer CurrentPlayer => LiveDrawing?.Player ?? Player;
@@ -58,6 +59,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
     ? new SharedWallpaperVideo(player, content.SourceSize, path) {
         LiveDrawing = content.Drawing as WpfMedia.VideoDrawing,
         CopyPath = content.CachePath,
+        VerifiedDuration = content.VerifiedDuration,
         ReadDiagnostics = () => ReferenceEquals(content, _content) ? PlaybackDiagnostics : null,
       } : null;
   internal double ActualPlaybackSpeed => _content?.Player?.SpeedRatio ?? Presentation.PlaybackSpeed;
@@ -264,6 +266,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
             !MatchesVerifiedDuration(player.NaturalDuration.TimeSpan, cached.Duration)))
           throw new InvalidDataException("播放副本的尺寸、音轨或时长与原片不符。");
         video.SourceSize = cached?.SourceSize ?? video.DecodedSize;
+        video.VerifiedDuration = cached?.Duration ?? TimeSpan.Zero;
         video.SourceHasAudio = cached?.SourceHasAudio ?? player.HasAudio;
         NativeWallpaperHost.ValidateSourceSize(video.SourceSize);
         drawing.Rect = new Wpf.Rect(0, 0, video.SourceSize.Width, video.SourceSize.Height);
@@ -598,6 +601,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
     public SharedWallpaperVideo? BorrowedVideo;
     public WpfMedia.Drawing? Drawing;
     public Size SourceSize, DecodedSize;
+    public TimeSpan VerifiedDuration;
     public string? CachePath, ValidatedVideoPath;
     public bool ProxyFailed, SourceHasAudio;
     public string ProxyReason = "";

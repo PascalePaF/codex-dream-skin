@@ -181,6 +181,7 @@ internal static class ManagerAdaptivePlaybackSelfTest
     await surface.LoadAsync(path, WallpaperKind.Video);
     await surface.ConfirmPlaybackAsync(default);
     surface.Play();
+    var originalRef = new WeakReference(surface.SharePlayingVideo()!.CurrentPlayer);
     void Apply(long time, AutomaticPauseEnvironment env)
     {
       policy.Update(time, Large, presentation, surface.PlaybackDiagnostics!, env);
@@ -200,6 +201,7 @@ internal static class ManagerAdaptivePlaybackSelfTest
     var first = watch.ElapsedMilliseconds;
     Require(surface.ActualIsMuted && surface.PlaybackDiagnostics is { IsProxy: true, SourceHasAudio: true } reduced &&
       reduced.DecodedSize == Small, "A stable pressure reduction failed: " + surface.PlaybackDiagnostics);
+    var proxyRef = new WeakReference(surface.SharePlayingVideo()!.CurrentPlayer);
     var copy = Directory.EnumerateFiles(folder, "*.mp4").Single();
     // Cache hits intentionally refresh last-write time. Keep the actual file
     // pinned against replacement and validate its creation time and contents.
@@ -214,6 +216,7 @@ internal static class ManagerAdaptivePlaybackSelfTest
     var audio = watch.ElapsedMilliseconds;
     Require(!surface.ActualIsMuted && surface.PlaybackDiagnostics is { IsProxy: false } restored &&
       restored.DecodedSize == original && surface.SharePlayingVideo()?.CurrentPlayer.HasAudio == true, "Unmute lost the original audio or frame dimensions.");
+    await VerifyAdvancing(surface);
     presentation = presentation with { IsMuted = true };
     surface.SetPresentation(presentation);
     watch.Restart();
@@ -223,7 +226,49 @@ internal static class ManagerAdaptivePlaybackSelfTest
       File.GetCreationTimeUtc(copy) == copyTime && fingerprint.SequenceEqual(SHA256.HashData(File.ReadAllBytes(copy))) &&
       digest.SequenceEqual(SHA256.HashData(File.ReadAllBytes(path))),
       "A subsequent power change re-encoded the same target or modified the original.");
-    return $"PASS H.264 + silent AAC {original.Width}x{original.Height} to 1280x720 in {first} ms, audio restored in {audio} ms, same copy reused in {watch.ElapsedMilliseconds} ms";
+    var reused = watch.ElapsedMilliseconds;
+    // Start the handover with less than a quarter of a second left on
+    // a short, accelerated loop. The final decoder must actually advance.
+    presentation = presentation with { PlaybackSpeed = 1.5 };
+    surface.SetPresentation(presentation);
+    var player = surface.SharePlayingVideo()!.CurrentPlayer;
+    player.Position = player.NaturalDuration.TimeSpan * .88;
+    await Task.Delay(60);
+    surface.SetPresentation(presentation with { IsMuted = false });
+    await AwaitReady(surface);
+    Require(!surface.ActualIsMuted && surface.ActualPlaybackSpeed == 1.5 &&
+      surface.PlaybackDiagnostics is { IsProxy: false } end && end.DecodedSize == original &&
+      surface.SharePlayingVideo()?.CurrentPlayer.HasAudio == true,
+      "Sound, speed or size changed during a loop-edge handover.");
+    await VerifyAdvancing(surface);
+    // Collect in this isolated self-test only. A reference held by the event
+    // handlers of the current player used to retain every previous decoder.
+    for (var i = 0; i < 6 && (originalRef.IsAlive || proxyRef.IsAlive); i++)
+    {
+      await Task.Delay(150);
+      GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
+    }
+    Require(!originalRef.IsAlive && !proxyRef.IsAlive && surface.IsPlaying,
+      "Playback event handlers retained a previous decoder.");
+    await VerifyAdvancing(surface);
+    return $"PASS H.264 + silent AAC {original.Width}x{original.Height} to 1280x720 in {first} ms, audio restored in {audio} ms, same copy reused in {reused} ms, 1.5x loop and retirement verified";
+  }
+
+  private static async Task VerifyAdvancing(WallpaperPreviewSurface surface)
+  {
+    var current = surface.SharePlayingVideo()!.CurrentPlayer;
+    var previous = current.Position;
+    var advancing = 0;
+    var watch = Stopwatch.StartNew();
+    while (advancing < 2 && watch.Elapsed < TimeSpan.FromSeconds(3))
+    {
+      await Task.Delay(40);
+      surface.ThrowIfFailed();
+      var now = current.Position;
+      if ((now - previous).TotalMilliseconds > 1) advancing++;
+      previous = now;
+    }
+    Require(advancing >= 2 && current == surface.SharePlayingVideo()?.CurrentPlayer, "Playhead froze after switching audio.");
   }
 
   private static async Task AwaitReady(WallpaperPreviewSurface surface)

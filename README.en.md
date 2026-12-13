@@ -6,7 +6,7 @@ Image and video wallpapers for a normally launched official Codex desktop window
 
 [简体中文](README.md) · [Downloads](https://github.com/PascalePaF/codex-dream-skin/releases) · [Changes](CUSTOM_CHANGELOG.md) · [Issues](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.1.A10**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
+This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.1.A11**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
 
 ## Features
 
@@ -42,7 +42,10 @@ This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-D
 - Resizable three-pane layout, uncropped thumbnails and five fitting modes.
 - 0–100% wallpaper reveal, integer snapping, inline numbers, keyboard and focused mouse-wheel adjustments.
 - Per-wallpaper display modes compensate dark/light official backgrounds or reduce visual interference for reading.
-- Cache inspection and unused-output cleanup, configurable generation budgets and AC/idle/fullscreen scheduling controls.
+- Opt into adaptive video playback based on sustained GPU readings, viewport size, foreground activity and power. Disable it to restore your manual preference.
+- Schedule a wallpaper with its saved preview or advance a group on selected weekdays in local time. The manager must be running. Paused, sleeping and unavailable clients skip the slot.
+- Transfer groups, favorites, saved adjustments, playlists and status bar appearance. The file includes group names and media identifiers. Add matching wallpapers on the destination first, preview matches, then confirm the backed-up merge.
+- Preview cache cleanup by category and age. Confirmation checks the candidate set again. Configure generation budgets and AC, idle or fullscreen controls.
 - GitHub stable updates with verified downloads, idle installation and manager restart; manual checks and one-hour deferral.
 - Collapsible advanced groups for exposure, temperature, tint, highlights, shadows, whites, blacks, vibrance, brightness, contrast, saturation, hue and gamma, shared by image and video previews.
 - Minus/plus fine adjustment alongside sliders, direct input, keyboard and focused wheel control; scaling, position, playback speed, mute, and battery/fullscreen automatic pause remain available.

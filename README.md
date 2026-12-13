@@ -6,7 +6,7 @@
 
 [English](README.en.md) · [下载安装包](https://github.com/PascalePaF/codex-dream-skin/releases) · [版本记录](CUSTOM_CHANGELOG.md) · [问题反馈](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.1.A10**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
+这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.1.A11**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
 
 ## 效果图
 
@@ -121,7 +121,10 @@
 - 可拖动三栏布局、完整比例缩略图、五种适配方式。
 - 壁纸透出 0–100%，支持整数吸附、直接输入、键盘和滚轮。
 - 针对官方深色、浅色界面提供壁纸优先和阅读优先显示优化，按壁纸独立保存。
-- 设置中查看和清理闲置壁纸缓存、调整缓存上限，控制接通电源、空闲与全屏情况下的自动生成。
+- 「设置 → 性能控制」可开启智能调节。管理器结合持续 GPU 负载、窗口、前后台与供电情况选择解码尺寸。关闭后恢复手动偏好。
+- 「设置 → 定时壁纸」按本机时间和星期切换当前壁纸参数快照，或在指定分组内逐张切换。需开启定时切换并保持管理器运行。暂停、休眠或客户端未打开时跳过。
+- 「设置 → 配置迁移」导出分组、收藏、已存参数、播放配置和状态栏外观。文件含分组名和壁纸标识。目标电脑先添加对应壁纸，确认匹配后备份并合并。
+- 「设置 → 缓存管理」按类别和时间查看可清理范围。先预览再确认，清单变化时停止。可调整缓存上限，控制接通电源、空闲与全屏情况下的自动生成。
 - GitHub 正式版本检查、下载校验、空闲安装与管理器重启；支持手动更新及延后一小时。
 - 高级面板分组提供曝光、色温、色调、高光、阴影、白色色阶、黑色色阶、自然饱和度及原有亮度、对比度、饱和度、色相、Gamma；图片和视频共用实时预览效果。
 - 高级数值支持「− / ＋」逐步微调、直接输入、滑块、键盘和聚焦滚轮；保留缩放、位置、视频速度、静音，以及电池/其他应用全屏时自动暂停。
