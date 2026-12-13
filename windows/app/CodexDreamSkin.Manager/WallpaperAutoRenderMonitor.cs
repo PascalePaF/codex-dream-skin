@@ -237,6 +237,7 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
       _performancePauseReason = null;
       var now = _clock.UtcNow;
       if (now < _discoveryRetry) { Publish(WallpaperAutoRenderPhase.WaitingRetry, "等待下次扫描重试", next: _discoveryRetry); return false; }
+      var pass = new InspectionPass();
       if (forceScan || now - _lastScan >= ScanInterval)
       {
         Publish(WallpaperAutoRenderPhase.Scanning, "正在检查已下载壁纸…");
@@ -250,7 +251,7 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
           Publish(WallpaperAutoRenderPhase.WaitingRetry, "壁纸扫描失败，稍后重试", next: _discoveryRetry); return false;
         }
         token.ThrowIfCancellationRequested();
-        var ready = await ScanAsync(discovered, options, token).ConfigureAwait(false);
+        var ready = await Task.Run(() => Scan(discovered, options, pass, token), token).ConfigureAwait(false);
         if (options.AutoCatalog && ready.Count > 0) DownloadsReady?.Invoke(ready);
         _lastScan = now; _discoveryFailures = 0; _discoveryRetry = DateTimeOffset.MinValue;
         _discoveryFailure = null; RefreshLatestFailure();
@@ -274,7 +275,8 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
         var failureStage = FailureStage.Source;
         try
         {
-          var current = await Task.Run(() => Inspect(item, token, job.SteamManifestObserved), token).ConfigureAwait(false);
+          var current = pass.Projects.TryGetValue(job.Key, out var seen) ? seen :
+            await Task.Run(() => Inspect(item, token, job.SteamManifestObserved, pass), token).ConfigureAwait(false);
           if (Observe(job, current, now)) { SaveState(); continue; }
           if (job.SourceFingerprint.Length == 0 || IsSourceFailure(job) || !_verifiedSources.TryGetValue(job.Key, out var verifiedMetadata) || verifiedMetadata != current.Fingerprint)
           {
@@ -335,6 +337,10 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
           _performancePauseReason = ReadPerformanceReason(options);
           if (_performancePauseReason is not null)
           { Publish(WallpaperAutoRenderPhase.WaitingConditions, _performancePauseReason); return false; }
+          // A library scan is only scheduling evidence. Steam may have replaced
+          // the manifest or changed this download since that observation.
+          var before = await Task.Run(() => Inspect(item, token, job.SteamManifestObserved), token).ConfigureAwait(false);
+          if (Observe(job, before, _clock.UtcNow)) { SaveState(); continue; }
           job.AttemptKey = requestKey;
           job.NextAttemptUtc = now + TimeSpan.FromSeconds(30); SaveState();
           Publish(WallpaperAutoRenderPhase.Generating, "正在准备本地成品…", item.Name);
@@ -383,13 +389,19 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
         catch (Exception error)
         {
           if (_manifestFault is not null) throw;
-          RecordFailure(job, error, failureStage); SaveState();
+          RecordFailure(job, error, failureStage); RefreshLatestFailure(); SaveState();
           Publish(WallpaperAutoRenderPhase.WaitingRetry, "生成失败，稍后自动重试", item.Name, next: job.NextAttemptUtc);
           return true; // Other eligible projects may proceed before this retry.
         }
       }
-      var pending = _present.Keys.Select(key => _jobs[key]).Where(job => IsPending(job, options)).ToArray();
-      if (!canGenerate) { PublishPassive(); return false; }
+      var pending = CurrentJobs.Where(job => IsPending(job, options)).ToArray();
+      if (!canGenerate)
+      {
+        // Catalog-only scans also need fresh counts and current errors.
+        Publish(options.Enabled ? WallpaperAutoRenderPhase.Paused : WallpaperAutoRenderPhase.Disabled,
+          options.Enabled ? "后台生成已暂停" : "后台监测已关闭");
+        return false;
+      }
       if (waitingForEngine)
       {
         Publish(WallpaperAutoRenderPhase.WaitingConditions, "等待打开 Wallpaper Engine，随后自动补全场景");
@@ -400,7 +412,7 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
       if (_steamWaiting.Count > 0 && pending.All(job => _steamWaiting.Contains(job.Key) || job.NextAttemptUtc > _clock.UtcNow))
       { Publish(WallpaperAutoRenderPhase.WaitingStable, "Steam 正在更新下载记录，稍后会自动重新检查"); return false; }
       Publish(pending.Length == 0 ? WallpaperAutoRenderPhase.Idle : waitingRetry ? WallpaperAutoRenderPhase.WaitingRetry : WallpaperAutoRenderPhase.WaitingStable,
-        pending.Length == 0 ? (_jobs.Values.Any(job => IsSuppressed(job, options)) ? "已清理项目暂缓生成，可手动恢复" : "后台监测中") : waitingRetry ? "生成失败，等待下次自动重试" : "等待文件稳定或 Steam 完成下载", next: retry);
+        pending.Length == 0 ? (CurrentJobs.Any(job => IsSuppressed(job, options)) ? "已清理项目暂缓生成，可手动恢复" : "后台监测中") : waitingRetry ? "生成失败，等待下次自动重试" : "等待文件稳定或 Steam 完成下载", next: retry);
       return false;
     }
     catch (OperationCanceledException) when (token.IsCancellationRequested || generation != Generation)
@@ -450,7 +462,8 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
     }
   }
 
-  private async Task<IReadOnlyList<WallpaperEngineItem>> ScanAsync(IReadOnlyList<WallpaperEngineItem> items, WallpaperAutoRenderOptions options, CancellationToken token)
+  private IReadOnlyList<WallpaperEngineItem> Scan(IReadOnlyList<WallpaperEngineItem> items, WallpaperAutoRenderOptions options,
+    InspectionPass pass, CancellationToken token)
   {
     if (items.Count > MaximumJobs) throw new InvalidDataException("已下载壁纸数量超过后台队列上限。");
     var present = new Dictionary<string, WallpaperEngineItem>(StringComparer.Ordinal);
@@ -477,7 +490,7 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
         if (!catalog.TryAdd(key, observed)) continue;
         try
         {
-          var observation = await Task.Run(() => Inspect(item, token, observed.SteamManifestObserved), token).ConfigureAwait(false);
+          var observation = InspectValidated(item, token, observed.SteamManifestObserved, pass);
           Observe(observed, observation, _clock.UtcNow);
           if (ReadyForCatalog(observed, _clock.UtcNow)) ready.Add(item);
         }
@@ -497,7 +510,8 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
       if (_clock.UtcNow < job.NextAttemptUtc && job.LastFailure is not null && !IsSourceFailure(job)) continue;
       try
       {
-        var observation = await Task.Run(() => Inspect(item, token, job.SteamManifestObserved), token).ConfigureAwait(false);
+        var observation = InspectValidated(item, token, job.SteamManifestObserved, pass);
+        pass.Projects.Add(key, observation);
         _steamWaiting.Remove(key);
         if (IsSourceFailure(job) && job.NextAttemptUtc != DateTimeOffset.MinValue)
         { job.NextAttemptUtc = DateTimeOffset.MinValue; changed = true; }
@@ -507,6 +521,18 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
       catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
       catch (SteamWorkshopBusyException) { changed |= MarkSteamWaiting(job); }
       catch (Exception error) { _steamWaiting.Remove(key); RecordFailure(job, error, FailureStage.Source); changed = true; }
+    }
+    token.ThrowIfCancellationRequested();
+    // Keep durable products, provenance, suppression and retry history. If a
+    // removed project returns it must establish stability and verify bytes again.
+    foreach (var job in _jobs.Values)
+    {
+      if (present.ContainsKey(job.Key)) continue;
+      if (job.Observations != 0) { job.Observations = 0; changed = true; }
+      if (!_present.ContainsKey(job.Key)) continue;
+      _verifiedSources.Remove(job.Key);
+      foreach (var artifact in job.Artifacts) _verified.Remove(artifact.Path);
+      _announced.Remove(job.Key + ":" + job.CompletedKey);
     }
     _catalogObservations = catalog;
     _present = present;
@@ -532,6 +558,7 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
       return true;
     }
     if (job.Downloading) { job.Downloading = false; job.StableSinceUtc = now; job.Observations = 1; return true; }
+    if (job.Observations == 0) job.StableSinceUtc = now;
     if (job.Observations < 2) { job.Observations++; return true; }
     return steamObserved;
   }
@@ -556,12 +583,15 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
     if (!IsSourceFailure(job) || job.LastFailure is null) return;
     ResetFailure(job); SaveState(); RefreshLatestFailure();
   }
+  private IEnumerable<Job> CurrentJobs => _present.Keys.Select(key => _jobs[key]);
   private void RefreshLatestFailure() => _latestFailure = _manifestFault ?? _cycleFailure ?? _discoveryFailure ?? _scanFailure ??
-    _jobs.Values.Where(value => value.LastFailure is not null).OrderByDescending(value => value.FailedAtUtc).FirstOrDefault()?.LastFailure;
+    CurrentJobs.Where(value => value.LastFailure is not null).OrderByDescending(value => value.FailedAtUtc).FirstOrDefault()?.LastFailure;
   private void RecordFailure(Job job, Exception error, FailureStage stage)
   {
     job.Failures = Math.Min(20, job.Failures + 1); job.FailedAtUtc = _clock.UtcNow;
-    job.LastFailure = Clean(error.Message); job.FailureStage = stage; job.NextAttemptUtc = _clock.UtcNow + Backoff(job.Failures); RefreshLatestFailure();
+    // Refresh the active error once after discovery, not once per item if a
+    // shared Steam manifest is malformed.
+    job.LastFailure = Clean(error.Message); job.FailureStage = stage; job.NextAttemptUtc = _clock.UtcNow + Backoff(job.Failures);
   }
   private static TimeSpan Backoff(int failures) => TimeSpan.FromSeconds(Math.Min(1800, 30 * (1 << Math.Clamp(failures - 1, 0, 6))));
   private static string RequestKey(Job job, WallpaperAutoRenderOptions options) => job.SourceFingerprint.Length == 0 ? "pending"
@@ -593,13 +623,13 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
     WallpaperAutoRenderSnapshot snapshot;
     lock (_sync)
     {
-      var pending = _present.Keys.Select(key => _jobs[key]).Where(job => IsPending(job, _options)).ToArray();
-      snapshot = new(phase, _jobs.Values.Count(job => !IsSuppressed(job, _options) && job.CompletedKey.Length > 0 && job.CompletedKey == RequestKey(job, _options)),
+      var pending = CurrentJobs.Where(job => IsPending(job, _options)).ToArray();
+      snapshot = new(phase, CurrentJobs.Count(job => !IsSuppressed(job, _options) && job.CompletedKey.Length > 0 && job.CompletedKey == RequestKey(job, _options)),
         Math.Max(0, pending.Length - (phase == WallpaperAutoRenderPhase.Generating ? 1 : 0)),
         pending.Count(job => job.Observations < 2 || _clock.UtcNow - job.StableSinceUtc < StableInterval || job.Downloading) +
           _steamWaiting.Count(key => pending.All(job => job.Key != key)),
         name, progress, stage, _latestFailure, _cacheBytes, _options.Enabled, _paused, next)
-      { PerformancePauseReason = _performancePauseReason, SuppressedCount = _jobs.Values.Count(job => IsSuppressed(job, _options)) };
+      { PerformancePauseReason = _performancePauseReason, SuppressedCount = CurrentJobs.Count(job => IsSuppressed(job, _options)) };
       _snapshot = snapshot;
     }
     NotifyStatus(snapshot);
@@ -763,9 +793,15 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
       throw new InvalidDataException("后台壁纸来源类型无效。");
     SettingsStore.EnsureNoReparsePoints(media);
   }
-  private static Observation Inspect(WallpaperEngineItem item, CancellationToken token, bool requireSteamManifest = false)
+  private static Observation Inspect(WallpaperEngineItem item, CancellationToken token, bool requireSteamManifest = false,
+    InspectionPass? pass = null)
   {
     ValidateItem(item);
+    return InspectValidated(item, token, requireSteamManifest, pass);
+  }
+  private static Observation InspectValidated(WallpaperEngineItem item, CancellationToken token, bool requireSteamManifest,
+    InspectionPass? pass)
+  {
     var media = new FileInfo(item.MediaPath);
     if (!media.Exists || media.Length <= 0) throw new IOException("壁纸源文件尚未下载完成。");
     var limit = item.Kind == WallpaperKind.Scene ? 512L * 1024 * 1024 : 128L * 1024 * 1024;
@@ -784,7 +820,7 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
       var text = Path.GetRelativePath(item.ProjectDirectory, file.FullName).ToUpperInvariant() + "\0" + file.Length + "\0" + file.LastWriteTimeUtc.Ticks + "\n";
       hash.AppendData(Encoding.UTF8.GetBytes(text));
     }
-    var steam = ReadSteamState(item, token, requireSteamManifest);
+    var steam = ReadSteamState(item, token, requireSteamManifest, pass);
     hash.AppendData(Encoding.UTF8.GetBytes("steam-project-revision\0" + steam.Revision));
     return new(Convert.ToHexString(hash.GetHashAndReset()), steam.Downloading, steam.Present);
   }
@@ -916,20 +952,52 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
     else if (element.ValueKind == JsonValueKind.Array) foreach (var value in element.EnumerateArray()) UniqueFields(value);
   }
 
-  private static SteamObservation ReadSteamState(WallpaperEngineItem item, CancellationToken token, bool required)
+  // Single-cycle, serial use only. One stable double read and parse per
+  // library, including a busy or malformed result. Never reuse a pass for a
+  // manual import, a post-hash check or either side of the actual renderer.
+  private sealed class InspectionPass
+  {
+    internal readonly Dictionary<string, Observation> Projects = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Lazy<ValveNode?>> _libraries = new(StringComparer.OrdinalIgnoreCase);
+
+    internal ValveNode? Read(string path, CancellationToken token)
+    {
+      token.ThrowIfCancellationRequested();
+      if (!_libraries.TryGetValue(path, out var snapshot))
+      {
+        // Bound the number of simultaneously retained 4 MiB manifest trees.
+        if (_libraries.Count >= 4) _libraries.Clear();
+        _libraries[path] = snapshot = new(() => ReadManifest(path, token));
+      }
+      return snapshot.Value;
+    }
+  }
+  private static ValveNode? ReadManifest(string path, CancellationToken token)
+  {
+    var bytes = SteamWorkshopSnapshot.ReadIfPresent(path, false, token);
+    if (bytes is null) return null;
+    string text;
+    try { text = new UTF8Encoding(false, true).GetString(bytes); }
+    catch (DecoderFallbackException error) { throw new InvalidDataException("Steam 下载记录不是有效的 UTF-8 文本。", error); }
+    var root = new ValveReader(text).Read();
+    if (!root.Children.TryGetValue("AppWorkshop", out var app)) throw new InvalidDataException("Steam 下载状态格式无效，等待下次检查。");
+    return app;
+  }
+  private static SteamObservation ReadSteamState(WallpaperEngineItem item, CancellationToken token, bool required,
+    InspectionPass? pass)
   {
     var workshop = Directory.GetParent(item.WorkshopRoot)?.Parent?.FullName ?? throw new InvalidDataException("Steam Workshop 路径无效。");
     var downloading = Path.Combine(workshop, "downloads", "431960", item.WorkshopId);
     SettingsStore.EnsureNoReparsePoints(downloading);
     var inProgress = Directory.Exists(downloading) && Directory.EnumerateFileSystemEntries(downloading).Any();
     var acf = Path.Combine(workshop, "appworkshop_431960.acf");
-    var bytes = SteamWorkshopSnapshot.ReadIfPresent(acf, required, token);
-    if (bytes is null) return new("unknown", inProgress, false); // A source without Steam history still requires two stable observations.
-    string text;
-    try { text = new UTF8Encoding(false, true).GetString(bytes); }
-    catch (DecoderFallbackException error) { throw new InvalidDataException("Steam 下载记录不是有效的 UTF-8 文本。", error); }
-    var root = new ValveReader(text).Read();
-    if (!root.Children.TryGetValue("AppWorkshop", out var app)) throw new InvalidDataException("Steam 下载状态格式无效，等待下次检查。");
+    var app = pass == null ? ReadManifest(acf, token) : pass.Read(acf, token);
+    if (app == null)
+    {
+      // The manifest is shared, but each project has its own Steam history.
+      if (required) throw new SteamWorkshopBusyException();
+      return new("unknown", inProgress, false);
+    }
     app.Children.TryGetValue("WorkshopItemsInstalled", out var installed);
     app.Children.TryGetValue("WorkshopItemDetails", out var details);
     var hasInstalled = installed?.Children.TryGetValue(item.WorkshopId, out _) == true;

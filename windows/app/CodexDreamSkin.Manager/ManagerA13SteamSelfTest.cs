@@ -20,6 +20,10 @@ internal static class ManagerA13SteamSelfTest
       report.Add("PASS locked or temporarily missing Steam manifest waits without persistent failure / no rendering until fresh stable observations / complete cache survives and is reused");
       IndependentLibraries(root).GetAwaiter().GetResult();
       report.Add("PASS one exclusively locked Steam library does not block a stable project in another library");
+      SharedLibrary(root).GetAwaiter().GetResult();
+      report.Add("PASS a shared manifest retains per-project requirements regardless of lookup order");
+      RemovedProjects(root).GetAwaiter().GetResult();
+      report.Add("PASS removed projects stop affecting status, preserve history across restart and retry after stable rediscovery");
       MalformedAndDiscovery(root).GetAwaiter().GetResult();
       report.Add("PASS malformed, duplicate and invalid-UTF8 Steam data fail closed / empty rebuilding manifest waits / verified repair clears only resolved source errors / discovery recovery clears its own error");
       PersistedRecovery(root).GetAwaiter().GetResult();
@@ -163,6 +167,63 @@ internal static class ManagerA13SteamSelfTest
     f.FailProject = null; f.Clock.Advance(30); await monitor.PollOnceAsync();
     Require(monitor.Snapshot.CompletedCount == 2 && monitor.Snapshot.LatestFailure is null && f.Requests.Count == 3,
       "The independent real failure was not cleared after its own successful retry.");
+  }
+  private static async Task SharedLibrary(string root)
+  {
+    await using var f = new Fixture(root, "mixed-history");
+    var existing = f.Add("library", "15001");
+    f.WriteManifests();
+    var monitor = f.Monitor();
+    await monitor.PollOnceAsync();
+    File.Delete(f.Manifest(existing));
+    var added = f.Add("library", "15002");
+    f.Clock.Advance(30); await monitor.PollOnceAsync();
+    f.Items.Reverse();
+    f.Clock.Advance(30); await monitor.PollOnceAsync();
+    Require(f.Requests.Count == 1 && f.Requests[0].Item == added && monitor.Snapshot.WaitingCount == 1 &&
+      monitor.Snapshot.LatestFailure == null && f.Job(existing)["SteamManifestObserved"]!.GetValue<bool>(),
+      "An optional missing manifest must not allow the previously verified Steam project to render.");
+    f.WriteManifests();
+    await monitor.PollOnceAsync(); f.Clock.Advance(20);
+    await monitor.PollOnceAsync(); await monitor.PollOnceAsync();
+    Require(monitor.Snapshot.CompletedCount == 2 && monitor.Snapshot.WaitingCount == 0,
+      "The next scan did not pick up the repaired manifest for both projects.");
+  }
+  private static async Task RemovedProjects(string root)
+  {
+    await using var f = new Fixture(root, "removed");
+    var good = f.Add("library", "16001"); var failed = f.Add("library", "16002");
+    f.WriteManifests(); f.FailProject = failed.WorkshopId;
+    var monitor = f.Monitor();
+    await monitor.PollOnceAsync(); f.Clock.Advance(20);
+    await monitor.PollOnceAsync(); await monitor.PollOnceAsync();
+    const string failure = "private renderer failed";
+    Require(monitor.Snapshot is { LatestFailure: failure, CompletedCount: 1, QueuedCount: 1 },
+      "The private renderer failure was not visible.");
+    var hashes = f.ArtifactHashes();
+    f.Items.Remove(failed); await monitor.PollOnceAsync();
+    Require(monitor.Snapshot is { LatestFailure: null, CompletedCount: 1, QueuedCount: 0 } &&
+      f.Job(failed)["LastFailure"]!.GetValue<string>() == failure, "Removing a job erased history or left a stale failure.");
+    f.Items.Clear(); await monitor.PollOnceAsync();
+    Require(monitor.Snapshot is { LatestFailure: null, CompletedCount: 0, WaitingCount: 0 } &&
+      f.Job(good)["CompletedKey"]!.GetValue<string>().Length > 0 && f.ArtifactHashes() == hashes,
+      "The empty current queue still counted a removed project or deleted its product.");
+    await monitor.DisposeAsync(); monitor = f.Monitor(); await monitor.PollOnceAsync();
+    Require(monitor.Snapshot is { LatestFailure: null, CompletedCount: 0, QueuedCount: 0 },
+      "Restart resurrected an absent project.");
+    f.Items.Add(failed); f.Items.Add(good); await monitor.PollOnceAsync();
+    Require(monitor.Snapshot.LatestFailure == failure && f.Requests.Count == 2,
+      "Returning before the retry deadline hid a real failure or bypassed retry backoff.");
+    f.FailProject = null;
+    f.Clock.Advance(30); await monitor.PollOnceAsync();
+    Require(f.Requests.Count == 2, "The returned source was trusted without fresh stable observations.");
+    f.Clock.Advance(20); await monitor.PollOnceAsync(); await monitor.PollOnceAsync();
+    Require(monitor.Snapshot is { LatestFailure: null, CompletedCount: 2, QueuedCount: 0 } &&
+      f.Requests.Count == 3 && f.Requests[^1].Item == failed, "Only the returned failed project should have regenerated.");
+    monitor.UpdateOptions(new(Enabled: false, GenerateVideo: false, AutoCatalog: true));
+    f.Items.Clear(); await monitor.PollOnceAsync();
+    Require(monitor.Snapshot is { Phase: WallpaperAutoRenderPhase.Disabled, CompletedCount: 0, LatestFailure: null },
+      "Catalog-only scans retained old queue counts.");
   }
   private sealed class Clock : IWallpaperAutoRenderClock
   {

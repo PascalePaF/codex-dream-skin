@@ -22,6 +22,7 @@ internal static class ManagerA9AutoRenderSelfTest
       Test("serial queue, monotonic progress and isolated completion callbacks", () => SerialAsync(root));
       Test("Steam manifest/download readiness and malformed-state retry", () => SteamAsync(root));
       Test("per-project Steam manifest changes, latest-version readiness and unrelated update isolation", () => SteamRevisionAsync(root));
+      Test("scan snapshot is not trusted before generation or when a render finishes", () => SteamRenderChecksAsync(root));
       Test("bounded exponential backoff and original-video preservation", () => RetryAndVideoAsync(root));
       Test("pause cancellation, options replacement and awaited shutdown cleanup", () => CancellationAsync(root));
       Test("cache reservation, disabled monitoring and non-destructive capacity recovery", () => CapacityAsync(root));
@@ -181,6 +182,41 @@ internal static class ManagerA9AutoRenderSelfTest
       "Malformed Steam state was treated as a completed download.");
     fixture.SteamState(item, "new", "new"); fixture.Clock.Advance(10); await monitor.PollOnceAsync();
     fixture.Clock.Advance(20); await monitor.PollOnceAsync(); Require(fixture.Requests.Count == 3, "A repaired Steam state did not recover.");
+  }
+
+  private static async Task SteamRenderChecksAsync(string root)
+  {
+    await using var fixture = new Fixture(root, "steam-render-checks");
+    var item = fixture.AddScene("1251");
+    fixture.SteamState(item, "one", "one");
+    var available = false;
+    var monitor = fixture.Monitor(new(AutoCatalog: true), () => available);
+    var announced = 0;
+    monitor.ItemCompleted += (_, _) => announced++;
+    await monitor.PollOnceAsync(); fixture.Clock.Advance(20); await monitor.PollOnceAsync();
+    Require(monitor.Snapshot.Phase == WallpaperAutoRenderPhase.WaitingConditions && fixture.Requests.Count == 0,
+      "The project should be stable and waiting for its renderer.");
+    available = true;
+    void ChangeAfterScan(IReadOnlyList<WallpaperEngineItem> _) => fixture.SteamState(item, "one", "two");
+    monitor.DownloadsReady += ChangeAfterScan;
+    await monitor.PollOnceAsync();
+    monitor.DownloadsReady -= ChangeAfterScan;
+    Require(fixture.Requests.Count == 0 && monitor.Snapshot.WaitingCount == 1,
+      "A stale scan started a job after Steam changed the project.");
+    fixture.SteamState(item, "two", "two");
+    await monitor.PollOnceAsync(); fixture.Clock.Advance(20);
+    fixture.Handler = (request, _, _) =>
+    {
+      fixture.SteamState(item, "two", "three");
+      return Task.FromResult(fixture.WriteProducts(request));
+    };
+    await monitor.PollOnceAsync();
+    Require(fixture.Requests.Count == 1 && announced == 0 && monitor.Snapshot.CompletedCount == 0,
+      "A Steam change during rendering published a stale result.");
+    fixture.SteamState(item, "three", "three"); fixture.Handler = null;
+    await monitor.PollOnceAsync(); fixture.Clock.Advance(20); await monitor.PollOnceAsync();
+    Require(fixture.Requests.Count == 2 && announced == 1 && monitor.Snapshot.CompletedCount == 1,
+      "Fresh scans failed to render the stable replacement exactly once.");
   }
 
   private static async Task RetryAndVideoAsync(string root)
