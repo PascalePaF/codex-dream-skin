@@ -7,7 +7,7 @@ using System.Text.Json;
 namespace CodexDreamSkin.Manager;
 
 /// <summary>Incrementally prices requests in one verified desktop rollout. Keeps only metering metadata.</summary>
-internal sealed class StatusbarCostReader(string path, string thread)
+internal sealed partial class StatusbarCostReader(string path, string thread)
 {
   private const int ReadBudget = 4 * 1024 * 1024, MaxLine = 512 * 1024;
   internal const int MaxRequests = 262_144;
@@ -18,7 +18,12 @@ internal sealed class StatusbarCostReader(string path, string thread)
     internal static Key Of(string id)
     {
       Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-      SHA256.HashData(Encoding.UTF8.GetBytes(id), hash);
+      if (id.Length <= 96)
+      {
+        Span<byte> bytes = stackalloc byte[96 * 3];
+        SHA256.HashData(bytes[..Encoding.UTF8.GetBytes(id, bytes)], hash);
+      }
+      else SHA256.HashData(Encoding.UTF8.GetBytes(id), hash);
       return new(BinaryPrimitives.ReadInt64BigEndian(hash), BinaryPrimitives.ReadInt64BigEndian(hash[8..]),
         BinaryPrimitives.ReadInt64BigEndian(hash[16..]), BinaryPrimitives.ReadInt64BigEndian(hash[24..]));
     }
@@ -26,7 +31,7 @@ internal sealed class StatusbarCostReader(string path, string thread)
   private readonly record struct Plan(string? Model, string? Tier, string? Retention, string? Provider);
   private readonly Dictionary<Key, Plan> _turns = new();
   private readonly Queue<Key> _turnOrder = new();
-  private readonly HashSet<Key> _responses = new();
+  private readonly ResponseIndex _responses = new();
   private readonly SortedDictionary<string, StatusbarModelCost> _modelCosts = new(StringComparer.Ordinal);
   private long _offset, _length = -1, _latestTotal;
   private DateTime _created, _written;
@@ -253,13 +258,11 @@ internal sealed class StatusbarCostReader(string path, string thread)
       }
       if (Text(payload, "thread_id") is { } id && !string.Equals(id, thread, StringComparison.OrdinalIgnoreCase)) return;
       if (Text(payload, "response_id") is not { } response) { _partial = _missingUsage = true; return; }
-      var key = Key.Of(response);
-      if (_responses.Count == MaxRequests)
+      switch (_responses.Remember(Key.Of(response)))
       {
-        if (!_responses.Contains(key)) _partial = _requestLimit = true;
-        return;
+        case Admission.Duplicate: return;
+        case Admission.Full: _partial = _requestLimit = true; return;
       }
-      if (!_responses.Add(key)) return;
       // Attribute every unique request before examining its usage or looking up a price.
       // The response model takes precedence over the model selected at the start of the turn.
       Plan plan = default;

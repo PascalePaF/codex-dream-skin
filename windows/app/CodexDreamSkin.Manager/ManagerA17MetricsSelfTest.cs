@@ -476,7 +476,10 @@ internal static class ManagerA17MetricsSelfTest
       {
         for (int i = 32770; i <= StatusbarCostReader.MaxRequests; i++)
           writer.WriteLine("{\"type\":\"token_usage_record\",\"payload\":{\"response_id\":\"" + i + "\"}}");
-        writer.WriteLine(usage.Replace("#", "1"));
+        // Replay old IDs, including entries on both sides of a page
+        // boundary, in reverse order after reaching capacity.
+        foreach (var index in new[] { StatusbarCostReader.MaxRequests, 196608, 32769, 32768, 8193, 1025, 1024, 1 })
+          writer.WriteLine(usage.Replace("#", index.ToString()));
       }
       Require(All() is { Requests: StatusbarCostReader.MaxRequests, RequestLimitReached: false },
         "An old duplicate does not mark the ledger as truncated.");
@@ -499,7 +502,8 @@ internal static class ManagerA17MetricsSelfTest
       cache.Clear();
       Require(!ReferenceEquals(reader, cache.Open("main", file).Item2), "Disabling removes the retained cursor.");
       cache.Hide(reader);
-      File.WriteAllText(file, header + "\n" + usage.Replace("#", "replacement") + "\n");
+      // A new recording can reuse a response ID from the previous recording.
+      File.WriteAllText(file, header + "\n" + usage.Replace("#", "1024") + "\n");
       Require(cache.Open("main", file).Item2!.ReadForDisplay() is { Priced: 1, Requests: 1, RequestLimitReached: false },
         "A replacement resets all covered requests, prices and any previous overflow warning.");
     }
