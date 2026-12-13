@@ -109,6 +109,7 @@ public partial class ManagerResourceStatus : Controls.UserControl, IDisposable
 
   internal void Present(ManagerResourceReading sample)
   {
+    if (!_disposed && DataContext is ManagerViewModel owner) owner.ObservePlaybackGpu(sample.Gpu);
     var cpuText = ManagerResourceReading.Percent(sample.Cpu);
     var gpuText = ManagerResourceReading.Percent(sample.Gpu);
     var memoryText = sample.Memory;

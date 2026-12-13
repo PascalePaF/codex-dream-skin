@@ -20,10 +20,61 @@ internal sealed partial class ManagerViewModel
     get => _settings.LowGpuPlayback;
     set
     {
-      if (_disposed || value == LowGpuPlayback) return;
+      if (_disposed || !CanSetManualPlayback || value == LowGpuPlayback) return;
       ChangeSettings(s => s.LowGpuPlayback = value, nameof(LowGpuPlayback), invalidatePlaylist: false);
-      _service.SetLowGpuPlayback(_settings.LowGpuPlayback);
+      InitializePlaybackPolicy();
     }
+  }
+  public bool AdaptivePlayback
+  {
+    get => _settings.AdaptivePlayback;
+    set
+    {
+      if (_disposed || value == AdaptivePlayback) return;
+      ChangeSettings(s => s.AdaptivePlayback = value, nameof(AdaptivePlayback), invalidatePlaylist: false);
+      Changed(nameof(CanSetManualPlayback));
+      InitializePlaybackPolicy();
+    }
+  }
+  public bool CanSetManualPlayback => !AdaptivePlayback;
+  private bool _effectiveLowGpuPlayback;
+  public bool EffectiveLowGpuPlayback => _effectiveLowGpuPlayback;
+  private string _playbackDecision = "";
+  public string PlaybackDecision => _playbackDecision;
+  internal void InitializePlaybackPolicy()
+  {
+    _service.SetPlaybackPolicy(LowGpuPlayback, AdaptivePlayback);
+    RefreshPlaybackDecision();
+  }
+  internal void ObservePlaybackGpu(double? percentage)
+  {
+    if (_disposed || !AdaptivePlayback) return;
+    _service.ObservePlaybackGpu(ShowManagerResourceUsage ? percentage : null);
+    RefreshPlaybackDecision();
+  }
+  internal void RefreshPlaybackDecision()
+  {
+    if (_disposed) return;
+    var status = _service.PlaybackStatus;
+    var reduced = AdaptivePlayback ? status?.Reduced == true : LowGpuPlayback;
+    Set(ref _effectiveLowGpuPlayback, reduced, nameof(EffectiveLowGpuPlayback));
+    Set(ref _playbackDecision, DescribePlaybackDecision(AdaptivePlayback, reduced, status), nameof(PlaybackDecision));
+  }
+
+  internal static string DescribePlaybackDecision(bool adaptive, bool reduced, WallpaperAdaptiveStatus? status)
+  {
+    var mode = (adaptive ? "智能 · " : "手动 · ") + (reduced ? "低 GPU" : "按需播放");
+    if (status?.Video is not { } video)
+      return mode + " · 应用动态壁纸后显示实际解码尺寸。";
+    if (status.Reason.Length > 0) mode += " · " + status.Reason;
+    if (adaptive && !status.HasGpuReading) mode += " · GPU 暂无读数，按窗口和供电判断";
+    static string Pixels(Size size) => $"{size.Width} × {size.Height}";
+    var detail = video.IsProxy ? $"副本 {Pixels(video.DecodedSize)}（原片 {Pixels(video.SourceSize)}）" :
+      $"原片 {Pixels(video.DecodedSize)}";
+    if (video.IsPreparing) detail += " · 正在准备 " + Pixels(video.TargetSize);
+    else if (video.Reason.Length > 0 && (status.Reason.Length == 0 || !video.Reason.StartsWith(status.Reason, StringComparison.Ordinal)))
+      detail += " · " + video.Reason;
+    return mode + "\n实际解码 · " + detail;
   }
   public string CacheSummary => _cacheSummary;
   public string CacheResult => _cacheResult;

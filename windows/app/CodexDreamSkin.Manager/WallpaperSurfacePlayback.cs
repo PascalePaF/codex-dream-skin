@@ -9,13 +9,16 @@ internal sealed partial class WallpaperPreviewSurface
   private Size _requestedDecode;
   private CancellationTokenSource? _resolutionChange;
   private bool _lowGpuPlayback;
+  private bool _adaptivePlayback;
   private string? _previewPlaybackCache;
   internal bool LowGpuPlayback => _lowGpuPlayback;
 
-  internal void SetLowGpuPlayback(bool enabled)
+  internal void SetLowGpuPlayback(bool enabled) => SetPlaybackPolicy(enabled, false);
+  internal void SetPlaybackPolicy(bool enabled, bool adaptive)
   {
-    if (_lowGpuPlayback == enabled) return;
+    if (_lowGpuPlayback == enabled && _adaptivePlayback == adaptive) return;
     _lowGpuPlayback = enabled;
+    _adaptivePlayback = adaptive;
     UpdatePlaybackResolution();
   }
 
@@ -77,7 +80,7 @@ internal sealed partial class WallpaperPreviewSurface
           WallpaperFitMode.Tile => "平铺使用原片",
           _ when !CanProxyContainer(video) => "仅 MP4 支持播放副本",
           _ when video.SourceHasAudio && !Presentation.IsMuted => "保留原片音轨",
-          _ when video.SourceHasAudio && !_lowGpuPlayback => "静音并开启低 GPU 可降低解码尺寸",
+          _ when video.SourceHasAudio && !_lowGpuPlayback => _adaptivePlayback ? "" : "静音并开启低 GPU 可降低解码尺寸",
           _ => "当前尺寸无需缩小",
         };
       }
@@ -122,10 +125,15 @@ internal sealed partial class WallpaperPreviewSurface
       bool original = wanted == video.SourceSize;
       bool recovering = original && video.ProxyFailed;
       var path = video.ValidatedVideoPath!;
+      // A size-only promotion can wait for a monitor crossing to settle.
+      // Never delay unmute, native-size modes or recovery from a failed copy.
+      if (original && _adaptivePlayback && !recovering && !video.SourceHasAudio &&
+          Presentation.Fit is not (WallpaperFitMode.Center or WallpaperFitMode.Tile))
+        await Task.Delay(1800, token);
       if (!original)
       {
         // A drag across monitor boundaries should not create a separate job at each resize.
-        await Task.Delay(500, token);
+        await Task.Delay(_adaptivePlayback ? 1800 : 500, token);
         var copy = await WallpaperPlaybackProxy.PrepareAsync(_previewPlaybackCache ?? _cacheRoot, path, video.SourceSize,
           wanted, CanUseMutedAudio, token);
         candidateLease = copy.Lease;

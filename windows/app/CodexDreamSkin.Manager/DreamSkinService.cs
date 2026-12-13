@@ -41,6 +41,9 @@ internal sealed partial class DreamSkinService : IDisposable
   internal string NativeDataRoot => _nativeDataRoot;
   internal WallpaperDisplaySession DisplaySession { get; } = new();
   internal void SetLowGpuPlayback(bool enabled) => _wallpaperHost.SetLowGpuPlayback(enabled);
+  internal void SetPlaybackPolicy(bool lowGpu, bool adaptive) => _wallpaperHost.SetPlaybackPolicy(lowGpu, adaptive);
+  internal void ObservePlaybackGpu(double? percentage) => _wallpaperHost.ObservePlaybackGpu(percentage);
+  internal WallpaperAdaptiveStatus? PlaybackStatus => _wallpaperHost.PlaybackStatus;
 
   internal WallpaperAutoRenderMonitor CreateAutoRenderMonitor(WallpaperAutoRenderOptions options) =>
     new(_nativeDataRoot, ListWallpaperEngineAsync, GenerateWallpaperMediaAsync, options, engineRunning: _sceneRenderer.IsEngineRunning);
