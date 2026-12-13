@@ -40,9 +40,12 @@ public partial class ManagerWindow
   }
   internal void StartAutomaticUpdates()
   {
-    RootGrid.PreviewMouseDown += (_, _) => _lastInteractionUtc = DateTime.UtcNow;
-    RootGrid.PreviewMouseWheel += (_, _) => _lastInteractionUtc = DateTime.UtcNow;
-    RootGrid.PreviewKeyDown += (_, _) => _lastInteractionUtc = DateTime.UtcNow;
+    foreach (var surface in new[] { RootGrid, EditorPanels })
+    {
+      surface.PreviewMouseDown += (_, _) => _lastInteractionUtc = DateTime.UtcNow;
+      surface.PreviewMouseWheel += (_, _) => _lastInteractionUtc = DateTime.UtcNow;
+      surface.PreviewKeyDown += (_, _) => _lastInteractionUtc = DateTime.UtcNow;
+    }
     _viewModel.InitializeUpdates(CanInstallUpdate, ReserveUpdateAsync, ReleaseUpdateReservation);
   }
   internal string? PendingEditorPrompt => SchedulePanel.HasPendingTextEdit
@@ -56,9 +59,9 @@ public partial class ManagerWindow
     _viewModel.SetUpdateEditorPrompt(prompt);
     return prompt is null && _viewModel.CanReserveUpdate && !AdvancedPanel.HasPendingTextEdit && !PlaylistPanel.HasPendingTextEdit &&
       _nativePickerDepth == 0 && !System.Windows.Interop.ComponentDispatcher.IsThreadModal &&
-      System.Windows.Application.Current?.Windows.Cast<Window>().Any(window => window != this && window.IsVisible) != true &&
+      System.Windows.Application.Current?.Windows.Cast<Window>().Any(window => window != this && window != _editorWindow && window.IsVisible) != true &&
       System.Windows.Input.Mouse.Captured is null &&
-      !EnumerateVisuals(RootGrid).OfType<InlineEditText>().Any(editor => editor.IsEditing) &&
+      !EditingFields().Any() &&
       (_allowImmediateUpdate || DateTime.UtcNow - _lastInteractionUtc >= TimeSpan.FromSeconds(30));
   }
   private async Task<bool> ReserveUpdateAsync(CancellationToken token)
@@ -68,14 +71,14 @@ public partial class ManagerWindow
     if (!RevealEditor.CommitEdit() || !ExpandedRevealEditor.CommitEdit() || !AdvancedPanel.CommitEdits()) return false;
     AdvancedPanel.EndEditingGestures();
     if (!_viewModel.ReserveUpdate()) return false;
-    RootGrid.IsEnabled = false;
+    RootGrid.IsEnabled = EditorPanels.IsEnabled = false;
     return true;
   }
   private void ReleaseUpdateReservation()
   {
     if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(ReleaseUpdateReservation); return; }
     _viewModel.ReleaseUpdateReservation();
-    if (!_disposed) RootGrid.IsEnabled = true;
+    if (!_disposed) RootGrid.IsEnabled = EditorPanels.IsEnabled = true;
   }
   private async void OnCheckUpdates(object sender, RoutedEventArgs args) => await _viewModel.CheckForUpdatesAsync();
   private async void OnInstallUpdate(object sender, RoutedEventArgs args)

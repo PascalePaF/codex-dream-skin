@@ -106,6 +106,8 @@ internal static class ManagerA15PreviewSelfTest
         new System.Windows.Interop.WindowInteropHelper(window).Handle == IntPtr.Zero,
         "Leaving the expanded preview lost the shared surface, retained large-canvas geometry or created an HWND.");
       report.Add("PASS fallback uses the selected wallpaper's aspect; fractional DPI and partial clipping preserve the physical overlay; shared player retained");
+      ManagerEditorWindowSelfTest.Verify(window);
+      report.Add("PASS independent editor, stable library and enlarged canvas, right-side playback, dragging, DPI, hiding and restoring");
     }
     catch (Exception error) { report.Add("FAIL " + error); throw; }
     finally

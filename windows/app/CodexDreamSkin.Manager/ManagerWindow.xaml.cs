@@ -342,10 +342,22 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   }
   private void OnWindowPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs args)
   {
-    if (HandleShortcut(args.Key, System.Windows.Input.Keyboard.Modifiers, args.OriginalSource as DependencyObject)) args.Handled = true;
+    if (!args.Handled && HandleShortcut(args.Key, System.Windows.Input.Keyboard.Modifiers, args.OriginalSource as DependencyObject, args.IsRepeat))
+      args.Handled = true;
   }
-  internal bool HandleShortcut(System.Windows.Input.Key key, System.Windows.Input.ModifierKeys modifiers, DependencyObject? focusSource = null)
+  internal bool HandleShortcut(System.Windows.Input.Key key, System.Windows.Input.ModifierKeys modifiers,
+    DependencyObject? focusSource = null, bool repeat = false)
   {
+    if (key == System.Windows.Input.Key.M && modifiers == System.Windows.Input.ModifierKeys.None)
+    {
+      focusSource ??= System.Windows.Input.Keyboard.FocusedElement as DependencyObject;
+      if (!_expandedPreview || _viewModel.IsSettingsPage || _viewModel.IsPlaylistChoicePending ||
+          FindAncestor<System.Windows.Controls.Primitives.TextBoxBase>(focusSource) is not null ||
+          FindAncestor<System.Windows.Controls.PasswordBox>(focusSource) is not null ||
+          FindAncestor<System.Windows.Controls.ComboBox>(focusSource) is not null) return false;
+      if (!repeat) CanvasHandTool.IsChecked = CanvasHandTool.IsChecked != true;
+      return true;
+    }
     if (key == System.Windows.Input.Key.F && modifiers == System.Windows.Input.ModifierKeys.Control)
     { FocusSearch(); return true; }
     if (modifiers == System.Windows.Input.ModifierKeys.Control && key is System.Windows.Input.Key.Z or System.Windows.Input.Key.Y)
@@ -359,7 +371,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
       return true;
     }
     if (key != System.Windows.Input.Key.Escape || modifiers != System.Windows.Input.ModifierKeys.None) return false;
-    var editing = EnumerateVisuals(RootGrid).OfType<InlineEditText>().Where(editor => editor.IsEditing).ToArray();
+    var editing = EditingFields().ToArray();
     if (editing.Length > 0)
     {
       foreach (var editor in editing) editor.CancelEdit();
@@ -372,6 +384,9 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     if (_expandedPreview) { SetExpandedPreview(false); return true; }
     return false;
   }
+  private IEnumerable<InlineEditText> EditingFields() =>
+    (_editorsAttached ? EnumerateVisuals(RootGrid).Concat(EnumerateVisuals(EditorPanels)) : EnumerateVisuals(RootGrid))
+      .OfType<InlineEditText>().Where(editor => editor.IsEditing);
   private static IEnumerable<DependencyObject> EnumerateVisuals(DependencyObject root)
   {
     yield return root;

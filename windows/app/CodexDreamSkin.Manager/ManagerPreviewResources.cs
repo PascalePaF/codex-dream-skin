@@ -117,7 +117,7 @@ public partial class ManagerWindow
 
   private bool PreviewCovered()
   {
-    if (IsActive || !IsVisible || PresentationSource.FromVisual(this) is not HwndSource source) return false;
+    if (IsActive || _editorWindow?.IsActive == true || !IsVisible || PresentationSource.FromVisual(this) is not HwndSource source) return false;
     var view = _expandedPreview ? ExpandedPreviewHost : SmallPreviewHost;
     if (!view.IsVisible || view.ActualWidth <= 0 || view.ActualHeight <= 0) return false;
     var tl = view.PointToScreen(new System.Windows.Point());
