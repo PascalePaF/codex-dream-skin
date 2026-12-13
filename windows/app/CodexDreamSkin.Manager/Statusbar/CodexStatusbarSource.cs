@@ -18,7 +18,7 @@ internal sealed class CodexStatusbarSource : IDisposable
   private readonly CodexIpcActiveThreadMonitor _ipc;
   private readonly CancellationToken _stop;
   private readonly StatusbarConversationResolver _resolver;
-  private readonly StatusbarReaderCache _recent = new();
+  private readonly StatusbarReaderCache _recent;
   internal StatusbarPriceCatalog Prices { get; set; } = StatusbarPriceCatalog.Bundled;
   private readonly StatusbarChildContextReader _childContexts;
   private StatusbarRollout? _reader;
@@ -31,8 +31,9 @@ internal sealed class CodexStatusbarSource : IDisposable
   private readonly Dictionary<string, DateTime> _otherThreads = new(StringComparer.OrdinalIgnoreCase);
   private DateTime _nextLookup;
 
-  public CodexStatusbarSource(CancellationToken stop = default, StatusbarWindowEvidence? windows = null)
-    : this(ProfileRoot(), new CodexIpcActiveThreadMonitor(), windows)
+  public CodexStatusbarSource(CancellationToken stop = default, StatusbarWindowEvidence? windows = null,
+    StatusbarReaderCache? recent = null)
+    : this(ProfileRoot(), new CodexIpcActiveThreadMonitor(), windows, recent)
   {
     _stop = stop;
     _ipc.Start();
@@ -45,13 +46,15 @@ internal sealed class CodexStatusbarSource : IDisposable
       ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex") : home;
   }
 
-  internal CodexStatusbarSource(string home, CodexIpcActiveThreadMonitor ipc, StatusbarWindowEvidence? windows = null)
+  internal CodexStatusbarSource(string home, CodexIpcActiveThreadMonitor ipc, StatusbarWindowEvidence? windows = null,
+    StatusbarReaderCache? recent = null)
   {
     var root = Path.GetFullPath(Environment.ExpandEnvironmentVariables(home));
     if (root.StartsWith(@"\\", StringComparison.Ordinal)) throw new IOException("需要本机 Codex 数据目录。");
     _sessions = Path.Combine(root, "sessions");
     _database = Path.Combine(root, "state_5.sqlite");
     _resolver = new(root, _database, windows ?? new());
+    _recent = recent ?? new();
     _ipc = ipc;
     _aliases = SessionAliases(_sessions);
     if (_aliases.Length == 0) throw new IOException("需要本机 Codex 数据目录。");
@@ -71,6 +74,7 @@ internal sealed class CodexStatusbarSource : IDisposable
         return result;
     }
     Clear();
+    if (selection.WaitingForIndex) return new(new(), "等待会话索引同步");
     if (selection.Ambiguous && window.HasValue) return new(new(), "同名对话待确认");
     return new(new(), string.IsNullOrWhiteSpace(title) && route.ActiveWindowCount > 1 ? "多个窗口正在显示会话" : "等待当前会话记录");
   }
@@ -262,6 +266,10 @@ internal sealed class CodexStatusbarSource : IDisposable
     _nextChildLookup = default;
     _nextLookup = default;
   }
+
+  // The owner disposes this source immediately afterwards, closing IPC and
+  // SQLite. A new source verifies the route and file again on restore.
+  internal void PauseForHide() => _recent.Hide(_reader?.Accepted == true ? _cost : null);
 
   public void Dispose()
   {

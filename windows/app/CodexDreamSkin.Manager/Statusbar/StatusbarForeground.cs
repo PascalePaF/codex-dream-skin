@@ -15,6 +15,7 @@ internal sealed class StatusbarForeground
   private readonly Func<StatusbarWindowTarget?>? _discover;
   private readonly Func<IntPtr, uint, bool>? _isAlive;
   private bool _selected;
+  internal bool HasLiveOwner => _selected;
   private long _nextDiscovery;
 
   public StatusbarForeground() : this(IsOfficialMainWindow, ReadOwner, () => DiscoverUnique(IsOfficialMainWindow),

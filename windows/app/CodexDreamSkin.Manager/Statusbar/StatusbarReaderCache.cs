@@ -7,6 +7,31 @@ internal sealed class StatusbarReaderCache
 {
   private sealed record Entry(string Id, string Path, StatusbarRollout Metrics, StatusbarCostReader Costs);
   private readonly List<Entry> _paused = new(2);
+  private StatusbarCostReader? _hidden;
+  private long _expires;
+  internal const int KeepMilliseconds = 2 * 60 * 1000;
+  internal Func<long> Now { get; init; } = static () => Environment.TickCount64;
+
+  // A hidden window does not need a metrics reader, IPC, database handles
+  // or a background catch-up task. Retain just one in-memory cost cursor.
+  internal void Hide(StatusbarCostReader? costs)
+  {
+    costs?.Pause();
+    _paused.Clear();
+    _hidden = costs;
+    _expires = Now() + KeepMilliseconds;
+  }
+
+  internal void Expire()
+  {
+    if (_hidden != null && Now() >= _expires) _hidden = null;
+  }
+
+  internal void Clear()
+  {
+    _paused.Clear();
+    _hidden = null;
+  }
 
   internal void Suspend(string? id, string? path, StatusbarRollout? metrics, StatusbarCostReader? costs)
   {
@@ -19,6 +44,12 @@ internal sealed class StatusbarReaderCache
   internal (StatusbarRollout?, StatusbarCostReader?) Open(string? id, string? path)
   {
     if (id == null || path == null) return (null, null);
+    Expire();
+    if (_hidden is { } held)
+    {
+      _hidden = null;
+      if (held.TryResume(path, id)) return (new StatusbarRollout(path, id), held);
+    }
     for (int i = 0; i < _paused.Count; i++)
     {
       var entry = _paused[i];
