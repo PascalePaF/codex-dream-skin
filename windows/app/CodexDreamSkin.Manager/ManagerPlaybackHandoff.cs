@@ -19,11 +19,18 @@ internal sealed record ManagerPlaybackHandoff(int Schema, string Id, string Inst
   internal static string Identity(WallpaperItem item) => Digest(FormattableString.Invariant(
     $"{Key(WallpaperLibraryState.KeyFor(item))}|{item.Length}|{item.LastWriteTime.ToUniversalTime().Ticks}"));
   internal static string Parameters(WallpaperPresentation options) => Digest(WallpaperPresentationStorage.Serialize(options));
-  internal static string Options(WallpaperGroupPlaylist playlist) => Digest(JsonSerializer.Serialize(new {
-    playlist.Mode, playlist.IntervalSeconds,
-    Members = playlist.Members?.Select(Key).Order(StringComparer.Ordinal).ToArray(),
-    Durations = playlist.Durations?.Select(pair => new { Id = Key(pair.Key), pair.Value }).OrderBy(row => row.Id, StringComparer.Ordinal).ToArray()
-  }));
+  internal static string Options(WallpaperGroupPlaylist playlist)
+  {
+    var options = new {
+      playlist.Mode, playlist.IntervalSeconds,
+      Members = playlist.Members?.Select(Key).Order(StringComparer.Ordinal).ToArray(),
+      Durations = playlist.Durations?.Select(pair => new { Id = Key(pair.Key), pair.Value }).OrderBy(row => row.Id, StringComparer.Ordinal).ToArray()
+    };
+    // Preserve the exact A13 digest for an in-flight upgrade with no overrides.
+    return playlist.LoopIntervalSeconds is null && playlist.ShuffleIntervalSeconds is null
+      ? Digest(JsonSerializer.Serialize(options))
+      : Digest(JsonSerializer.Serialize(new { Options = options, playlist.LoopIntervalSeconds, playlist.ShuffleIntervalSeconds }));
+  }
 
   private static string FileAt(string cache, string id) => ManagerUpdateProtocol.Child(cache, "playback-" + id + ".json");
   internal ManagerUpdateTicket Save(ManagerUpdateTicket ticket)
@@ -93,7 +100,7 @@ internal sealed partial class ManagerViewModel
   private long _playbackIntent;
   internal string? UpgradePlaybackToken { private get; init; }
   private string PendingPlaylistNames => string.Join("、", Groups.Where(group =>
-    (IsPlaylistChoicePending && group.Id == SelectedGroup?.Id) ||
+    ((IsPlaylistChoicePending || HasIntervalError) && group.Id == PlaylistTargetId) ||
     (_playlistDrafts.TryGetValue(group.Id, out var draft) && !draft.HasSameOptions(SavedPlaylist(group.Id)))).Select(group => group.Name));
 
   internal ManagerUpdateTicket SaveUpdatePlayback(ManagerUpdateTicket ticket)

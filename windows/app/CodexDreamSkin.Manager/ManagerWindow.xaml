@@ -647,8 +647,8 @@
                        FontSize="12" TextWrapping="Wrap" Margin="0,5,0,0" />
           </StackPanel>
           <StackPanel x:Name="AppButtons" Margin="0,12,0,0">
-            <Button x:Name="ApplyButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE73E;" Content="应用壁纸" Style="{StaticResource PrimaryButton}" Height="47" FontSize="14" IsEnabled="{Binding CanApply}" Click="OnApply"
-                    ToolTip="单独应用预览中的壁纸，成功后停止轮播" />
+            <Button x:Name="ApplyButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE73E;" Content="{Binding PreviewApplyLabel}" Style="{StaticResource PrimaryButton}" Height="47" FontSize="14" IsEnabled="{Binding CanApplyPreview}" Click="OnApply"
+                    ToolTip="{Binding PreviewApplyHint}" />
             <Button x:Name="PauseButton" ContentTemplate="{StaticResource ActionWithIcon}" Height="41" Margin="0,9,0,0" FontSize="14" IsEnabled="{Binding CanPause}" Click="OnTogglePause">
               <Button.Style><Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
                 <Setter Property="Tag" Value="&#xE769;" /><Setter Property="Content" Value="暂停壁纸" />
@@ -657,7 +657,12 @@
               </Style></Button.Style>
             </Button>
             <Grid Margin="0,9,0,0"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
-              <Button x:Name="RemoveButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE74D;" Content="移除壁纸" Style="{StaticResource DangerButton}" Height="39" Padding="4,6" Margin="0,0,5,0" Click="OnRemove" />
+              <Button x:Name="RemoveButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE74D;" Content="移除壁纸" Style="{StaticResource DangerButton}" Height="39" Padding="4,6" Margin="0,0,5,0" Click="OnRemove"
+                      Visibility="{Binding UsePreviewGroup, Converter={StaticResource BoolVisibility}, ConverterParameter=Invert}" />
+              <Button x:Name="QuickStopButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE71A;" Content="停止播放"
+                      Height="39" Padding="4,6" Margin="0,0,5,0" Click="OnQuickStop" IsEnabled="{Binding PlaylistRunning}"
+                      Visibility="{Binding UsePreviewGroup, Converter={StaticResource BoolVisibility}}"
+                      ToolTip="停止当前轮播，保留正在显示的壁纸和分组。" />
               <Button x:Name="RestoreButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE72C;" Grid.Column="1" Content="恢复原样" Style="{StaticResource SuccessButton}" Height="39" Padding="4,6" Margin="5,0,0,0" Click="OnRestore" />
             </Grid>
             <Button x:Name="ReturnLookButton" Style="{StaticResource PanelCommand}" Margin="0,8,0,0"
@@ -665,7 +670,28 @@
                     IsEnabled="{Binding CanReturnToLook}" ToolTip="{Binding PreviousLookHint}" Click="OnReturnLook"
                     ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE7A7;" Content="回到上次应用" />
           </StackPanel>
-          <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,14,0,10" />
+          <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,15,0,12"/>
+          <StackPanel x:Name="QuickPlaylist" AutomationProperties.Name="简易播放">
+            <DockPanel>
+              <TextBlock Text="播放分组" Style="{StaticResource FieldLabel}" Margin="0,0,12,0"/>
+              <ComboBox x:Name="QuickGroupSelector" AutomationProperties.Name="播放分组" IsSynchronizedWithCurrentItem="False"
+                        ItemsSource="{Binding PreviewPlaybackGroups}" SelectedValuePath="Id" DisplayMemberPath="Name"
+                        SelectedValue="{Binding PreviewPlaybackGroupId, Mode=TwoWay}"
+                        ToolTip="{Binding PreviewApplyHint}"/>
+            </DockPanel>
+            <StackPanel x:Name="QuickPlaybackOptions" Visibility="{Binding UsePreviewGroup, Converter={StaticResource BoolVisibility}}">
+              <DockPanel Margin="0,9,0,0">
+                <TextBlock Text="播放顺序" Style="{StaticResource FieldLabel}" Margin="0,0,12,0"/>
+                <ComboBox x:Name="QuickOrderSelector" AutomationProperties.Name="播放顺序" IsSynchronizedWithCurrentItem="False"
+                          ItemsSource="{Binding PlaybackOrders}" SelectedValuePath="Value" DisplayMemberPath="Label"
+                          SelectedValue="{Binding PlaylistMode, Mode=TwoWay}" IsEnabled="{Binding CanEditPlaylist}"/>
+              </DockPanel>
+              <local:PlaylistIntervals x:Name="QuickIntervals"/>
+              <TextBlock Text="{Binding PreviewGroupSummary}" Margin="0,5,0,0" FontSize="12" TextWrapping="Wrap"
+                         Foreground="{DynamicResource AccentBrush}"/>
+            </StackPanel>
+          </StackPanel>
+          <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,12,0,10"/>
           <Grid Margin="0,0,0,6"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="72" /></Grid.ColumnDefinitions>
             <TextBlock Text="壁纸透出" FontWeight="SemiBold" />
             <Border Grid.Column="1" HorizontalAlignment="Right" Background="{DynamicResource SelectionBrush}" CornerRadius="7" Width="64" IsHitTestVisible="False" />
@@ -771,8 +797,8 @@
                     Height="34" Padding="9,0" Margin="0,0,8,4" VerticalAlignment="Bottom" />
             <Button x:Name="ExpandedPauseButton" Content="暂停 / 恢复" Click="OnTogglePause" IsEnabled="{Binding CanPause}"
                     Height="34" Padding="10,0" Margin="0,0,8,4" VerticalAlignment="Bottom" />
-            <Button x:Name="ExpandedApplyButton" Content="应用壁纸" Style="{StaticResource PrimaryButton}" Click="OnApply" IsEnabled="{Binding CanApply}"
-                    ToolTip="单独应用预览中的壁纸，成功后停止轮播"
+            <Button x:Name="ExpandedApplyButton" Content="{Binding PreviewApplyLabel}" Style="{StaticResource PrimaryButton}" Click="OnApply" IsEnabled="{Binding CanApplyPreview}"
+                    ToolTip="{Binding PreviewApplyHint}"
                     Height="34" MinWidth="80" Padding="10,0" Margin="0,0,0,4" VerticalAlignment="Bottom" />
           </local:WrappingActionBar>
           <StackPanel Grid.Row="2" Grid.ColumnSpan="3">

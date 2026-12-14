@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
 
 namespace CodexDreamSkin.Manager;
 
@@ -9,21 +10,40 @@ internal sealed class WallpaperGroupPlaylist
   public const int MinimumSeconds = 30;
   public const int MaximumSeconds = 7 * 24 * 60 * 60;
   public int IntervalSeconds { get; set; } = 300;
+  // An absent override inherits the group interval, including on upgrades.
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public int? LoopIntervalSeconds { get; set; }
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public int? ShuffleIntervalSeconds { get; set; }
   public PlaylistMode Mode { get; set; }
   // Null includes the whole group when Apply is pressed. A running queue
   // keeps its submitted membership. An empty list selects no wallpapers.
   public List<string>? Members { get; set; }
   public Dictionary<string, int>? Durations { get; set; }
 
+  [JsonIgnore]
+  internal int EffectiveIntervalSeconds => Mode switch {
+    PlaylistMode.Loop => LoopIntervalSeconds ?? IntervalSeconds,
+    PlaylistMode.Shuffle => ShuffleIntervalSeconds ?? IntervalSeconds,
+    _ => IntervalSeconds
+  };
+
+  internal static bool ValidIntervals(int interval, int? loop, int? shuffle) =>
+    interval is >= MinimumSeconds and <= MaximumSeconds &&
+    loop is not (< MinimumSeconds or > MaximumSeconds) &&
+    shuffle is not (< MinimumSeconds or > MaximumSeconds);
+
   internal WallpaperGroupPlaylist Copy() => new() {
     IntervalSeconds = IntervalSeconds, Mode = Mode,
+    LoopIntervalSeconds = LoopIntervalSeconds, ShuffleIntervalSeconds = ShuffleIntervalSeconds,
     Members = Members?.ToList(),
     Durations = Durations is null ? null : new(Durations, StringComparer.OrdinalIgnoreCase)
   };
 
   internal bool HasSameOptions(WallpaperGroupPlaylist other)
   {
-    if (Mode != other.Mode || IntervalSeconds != other.IntervalSeconds || (Members is null) != (other.Members is null)) return false;
+    if (Mode != other.Mode || IntervalSeconds != other.IntervalSeconds || LoopIntervalSeconds != other.LoopIntervalSeconds ||
+        ShuffleIntervalSeconds != other.ShuffleIntervalSeconds || (Members is null) != (other.Members is null)) return false;
     if (Members is not null && !Members.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(other.Members!)) return false;
     return (Durations?.Count ?? 0) == (other.Durations?.Count ?? 0) &&
       (Durations is null || Durations.All(pair => other.Durations?.GetValueOrDefault(pair.Key) == pair.Value));

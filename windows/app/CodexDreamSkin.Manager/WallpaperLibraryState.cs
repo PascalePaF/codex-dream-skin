@@ -168,7 +168,7 @@ internal static class WallpaperLibraryState
       }
       var playlist = entry.Value;
       if (playlist is null || !Enum.IsDefined(playlist.Mode) ||
-          playlist.IntervalSeconds is < WallpaperGroupPlaylist.MinimumSeconds or > WallpaperGroupPlaylist.MaximumSeconds)
+          !WallpaperGroupPlaylist.ValidIntervals(playlist.IntervalSeconds, playlist.LoopIntervalSeconds, playlist.ShuffleIntervalSeconds))
         throw new InvalidDataException("分组播放设置无效。");
       if (playlist.Durations is { } intervals)
       {

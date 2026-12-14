@@ -772,9 +772,12 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     RevealEditor.CommitEdit() && ExpandedRevealEditor.CommitEdit() && AdvancedPanel.CommitEdits();
   private async void OnApply(object sender, RoutedEventArgs args)
   {
-    if (CommitWallpaperEdits()) await _viewModel.ApplyAsync();
+    if (!_viewModel.CanApplyPreview || !CommitWallpaperEdits()) return;
+    if (_viewModel.UsePreviewGroup && _playlistOpen && !PlaylistPanel.CommitEdits()) return;
+    await _viewModel.ApplyPreviewAsync();
   }
   private async void OnTogglePause(object sender, RoutedEventArgs args) => await _viewModel.TogglePauseAsync();
+  private void OnQuickStop(object sender, RoutedEventArgs args) => _viewModel.StopPlaylist();
   private async void OnRemove(object sender, RoutedEventArgs args) => await _viewModel.RemoveAsync();
   private async void OnRestore(object sender, RoutedEventArgs args)
   { RevealEditor.CancelEdit(); ExpandedRevealEditor.CancelEdit(); AdvancedPanel.CancelEdits(); await _viewModel.RestoreAsync(); }
