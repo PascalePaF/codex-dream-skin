@@ -13,7 +13,9 @@ internal static partial class WallpaperMigration
   internal sealed record Item(Identity Identity, WallpaperPresentation? Parameters);
   internal sealed record Identity(string? WorkshopId, long Size, string? Sha256);
   internal sealed record Group(string Role, string Name, int[] Members, Playlist? Playback);
-  internal sealed record Playlist(PlaylistMode Mode, int Interval, int[]? Members, Duration[] Durations);
+  internal sealed record Playlist(PlaylistMode Mode, int Interval, int[]? Members, Duration[] Durations,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? LoopInterval = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ShuffleInterval = null);
   internal sealed record Duration(int Slot, int Seconds);
 
   // Keep activation, legacy switches, session data and network policy local.
@@ -55,7 +57,8 @@ internal static partial class WallpaperMigration
           if (info.Type == typeof(WallpaperPresentation) && !field.PropertyType.IsEnum &&
               field.PropertyType != typeof(bool) && field.PropertyType != typeof(int) && field.PropertyType != typeof(double))
             throw Invalid();
-          field.IsRequired = true;
+          // Older transfers have only the group interval. All original fields remain required.
+          field.IsRequired = !(info.Type == typeof(Playlist) && (field.Name is "loopInterval" or "shuffleInterval"));
         }
       }
     }}
@@ -134,7 +137,8 @@ internal static partial class WallpaperMigration
       if (group.Role is WallpaperLibraryState.AllGroupId or WallpaperLibraryState.UngroupedGroupId && group.Members.Length != 0)
         throw Invalid();
       if (group.Playback is not { } playlist) continue;
-      if (!Enum.IsDefined(playlist.Mode) || !InRange(playlist.Interval) || playlist.Durations is not { Length: <= MaxItems })
+      if (!Enum.IsDefined(playlist.Mode) || playlist.Durations is not { Length: <= MaxItems } ||
+          !WallpaperGroupPlaylist.ValidIntervals(playlist.Interval, playlist.LoopInterval, playlist.ShuffleInterval))
         throw Invalid();
       if (playlist.Members is not null) Slots(playlist.Members, ref playlistSlots);
       if (playlist.Durations.Any(d => d is null || !InRange(d.Seconds))) throw Invalid();

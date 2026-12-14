@@ -225,6 +225,107 @@ internal static class ManagerA15PlaylistSelfTest
       Check(!model.PlaylistRunning && host.Played.Count == count && !host.IsActive && host.MaxConcurrent == 1,
         "Restoring while a manual takeover was in flight revived a cancelled schedule.");
       report.Add("PASS failed and cancelled single-wallpaper takeovers retain the exact remaining time, Restore explicitly stops");
+      // Exercise the real preview bindings, with the full playlist drawer closed.
+      window.SetExpandedPreview(false); window.SetPlaylistOpen(false); window.SetAdvancedOpen(false);
+      SelectGroup(second.Id); model.SelectedWallpaper = null;
+      void Choose(string group)
+      {
+        window.QuickGroupSelector.SetCurrentValue(Controls.Primitives.Selector.SelectedValueProperty, group);
+        Drain(); Pump(model.PlaylistListingReady); Drain();
+        Check(model.PreviewPlaybackGroupId == group, "The preview did not bind the group selection.");
+      }
+      void Order(PlaylistMode mode)
+      {
+        window.QuickOrderSelector.SetCurrentValue(Controls.Primitives.Selector.SelectedValueProperty, mode); Drain();
+        Check(model.PlaylistMode == mode, "The preview did not bind the playback mode.");
+      }
+      void Advance(int seconds) { clock.Advance(seconds); Pump(model.TickPlaylistAsync()); Drain(); }
+      var intervals = window.QuickIntervals;
+      void Enter(Controls.TextBox box, string value)
+      {
+        box.SetCurrentValue(Controls.TextBox.TextProperty, value); Drain();
+      }
+      count = host.Played.Count;
+      Check(window.QuickGroupSelector.Items.Count == model.Groups.Count + 1 && !model.UsePreviewGroup &&
+        !window.ApplyButton.IsEnabled, "The single-wallpaper default or group selector was unavailable.");
+      Choose(first.Id);
+      Check(model.SelectedGroup?.Id == second.Id && model.PlaylistEntries.Count == 2 &&
+        window.QuickOrderSelector.Items.Count == 4 && window.ApplyButton.Content as string == "应用播放",
+        "Preview playback changed the library or did not load an independent group.");
+      model.SelectPlaylistMembers(true);
+      model.CommitPlaylistInterval("120");
+      model.CommitMemberInterval(model.PlaylistEntries[0], "");
+      model.CommitMemberInterval(model.PlaylistEntries[1], "60");
+      Order(PlaylistMode.Loop);
+      Enter(intervals.LoopEditor, "29");
+      Check(model.HasIntervalError && !window.ApplyButton.IsEnabled && !panel.PlayButton.IsEnabled,
+        "An undersized interval was applicable.");
+      Enter(intervals.LoopEditor, "30 秒"); Enter(intervals.ShuffleEditor, "604801");
+      Check(!model.CanApplyPreview, "A shuffle interval longer than a week was applicable.");
+      Enter(intervals.ShuffleEditor, "7 天");
+      Check(model.CanApplyPreview && panel.ModeIntervals.LoopEditor.Text == "30 秒",
+        "A boundary time or shared field was unavailable.");
+      window.SetAdvancedOpen(true); window.SetPlaylistOpen(true); Pump(model.PlaylistListingReady); Drain();
+      Enter(panel.ModeIntervals.ShuffleEditor, "45 秒");
+      Check(intervals.ShuffleEditor.Text == "45 秒" && host.Played.Count == count &&
+        Saved().GroupPlaylists[first.Id].LoopIntervalSeconds is null, "A draft started playback, persisted or failed to synchronize.");
+      CheckQuickLayout(view, window, 1720, 980);
+      window.SetPlaylistOpen(false); window.SetAdvancedOpen(false); Drain();
+      CheckQuickLayout(view, window, 1260, 920);
+      Press(window.ApplyButton);
+      applied = Saved().GroupPlaylists[first.Id];
+      Check(host.Played.Count == ++count && host.Played[^1] == paths[0] && applied.IntervalSeconds == 120 &&
+        applied.LoopIntervalSeconds == 30 && applied.ShuffleIntervalSeconds == 45 && !model.IsPlaylistChoicePending,
+        "One click with no selected card did not start the configured group.");
+      Order(PlaylistMode.Shuffle);
+      Advance(29); Check(host.Played.Count == count, "Loop advanced early.");
+      Advance(1); Check(host.Played.Count == ++count && host.Played[^1] == paths[1], "A draft overrode the active loop.");
+      Advance(59); Check(host.Played.Count == count, "A per-wallpaper interval was lost.");
+      Advance(1); Check(host.Played.Count == ++count && host.Played[^1] == paths[0], "The loop did not wrap.");
+      model.CommitMemberInterval(model.PlaylistEntries[1], "");
+      host.Fail = true; Press(window.ApplyButton); host.Fail = false;
+      Check(model.PlaylistRunning && Saved().GroupPlaylists[first.Id].Mode == PlaylistMode.Loop &&
+        host.Played.Count == count, "A failed preview switch replaced the committed plan.");
+      Advance(30); Check(host.Played.Count == ++count && host.Played[^1] == paths[1], "Failed switch stopped the original group.");
+      Press(window.ApplyButton);
+      Check(host.Played.Count == ++count && Saved().GroupPlaylists[first.Id].Mode == PlaylistMode.Shuffle,
+        "Preview did not start shuffle.");
+      Advance(44); Check(host.Played.Count == count, "Shuffle advanced early.");
+      Advance(1); Check(host.Played.Count == ++count && host.Played[^1] != host.Played[^2], "Shuffle missed its own deadline.");
+      report.Add("PASS preview Apply, shared intervals, boundary validation, failed switch recovery, loop, shuffle and per-member timing");
+
+      SelectGroup(first.Id); model.SelectedWallpaper = model.Wallpapers.Single(row => row.Item.Path == paths[0]);
+      model.Brightness = 18; Order(PlaylistMode.Loop); Enter(intervals.LoopEditor, "");
+      Press(window.ApplyButton);
+      Check(host.Presentation.Brightness == 18 && !model.IsPlaylistChoicePending &&
+        Saved().GroupPlaylists[first.Id].LoopIntervalSeconds is null, "One-click Apply ignored a selected member's preview or blank interval.");
+      count = host.Played.Count;
+      Advance(119); Check(host.Played.Count == count, "Clearing the loop override failed to inherit group timing.");
+      Advance(1); Check(host.Played.Count == ++count, "The group default was not honored.");
+      SelectGroup(second.Id);
+      Pump(model.RenameGroupAsync(model.Groups.Single(group => group.Id == first.Id), "雪山"));
+      Pump(model.PlaylistListingReady); Drain();
+      Check((string?)window.QuickGroupSelector.SelectedValue == first.Id && model.PlaylistGroupName == "雪山" &&
+        model.SelectedGroup?.Id == second.Id, "Browsing or renaming a group changed the pinned target.");
+      Pump(model.CreateGroupAsync("空分组")); Drain();
+      var empty = model.Groups.Single(group => group.Name == "空分组");
+      window.QuickGroupSelector.SetCurrentValue(Controls.Primitives.Selector.SelectedValueProperty, second.Id);
+      Choose(empty.Id);
+      Check(!window.ApplyButton.IsEnabled && model.PlaylistEntries.Count == 0 && model.PlaylistRunning,
+        "An empty group retained stale members or stopped playback.");
+      Pump(model.DeleteGroupAsync(empty)); Drain();
+      Check(!model.UsePreviewGroup && window.ApplyButton.Content as string == "应用壁纸" && model.PlaylistRunning,
+        "Deleting an unrelated preview target did not safely return to single mode.");
+      Choose(first.Id);
+      Check(window.RemoveButton.Visibility == Wpf.Visibility.Collapsed && window.QuickStopButton.IsEnabled,
+        "The preview exposed removal while a group was selected.");
+      Click(window.QuickStopButton); Advance(125);
+      Check(host.IsActive && !model.PlaylistRunning && host.Played.Count == count && File.Exists(paths[0]) &&
+        Saved().GroupPlaylists.ContainsKey(first.Id), "Quick Stop cleared the wallpaper, removed a group or left a timer running.");
+      Choose("");
+      Check(window.RemoveButton.Visibility == Wpf.Visibility.Visible && window.QuickStopButton.Visibility == Wpf.Visibility.Collapsed,
+        "The single-wallpaper controls did not return.");
+      report.Add("PASS direct member preview, inherited default, independent browsing, rename, fast switching, empty and deleted groups, safe stop");
       Check(!window.IsVisible && new System.Windows.Interop.WindowInteropHelper(window).Handle == IntPtr.Zero, "Fixture created a desktop window.");
       // A final group change schedules thumbnail reads of the same temporary images.
       // Let these readers finish before the fixture removes their directory.
@@ -242,6 +343,19 @@ internal static class ManagerA15PlaylistSelfTest
       foreach (var file in Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories)) SettingsStore.EnsureNoReparsePoints(file);
       Directory.Delete(root, recursive: true);
     }
+  }
+  private static void CheckQuickLayout(Wpf.FrameworkElement view, ManagerWindow window, int width, int height)
+  {
+    var size = new Wpf.Size(width, height);
+    for (var pass = 0; pass < 3; pass++) { view.Measure(size); view.Arrange(new Wpf.Rect(size)); view.UpdateLayout(); Drain(); }
+    foreach (var field in new Controls.Control[] { window.QuickGroupSelector, window.QuickOrderSelector,
+      window.QuickIntervals.LoopEditor, window.QuickIntervals.ShuffleEditor })
+    {
+      var bounds = field.TransformToAncestor(view).TransformBounds(new Wpf.Rect(field.RenderSize));
+      Check(bounds.Width >= 82 && bounds.Height >= 30 && bounds.Right <= width + 1 && bounds.Bottom <= height + 1,
+        $"Quick playback field {field.Name} was clipped at {size}: {bounds}.");
+    }
+    RenderPlaylist(view, size, "codex-preview-playback");
   }
   private static void CheckChoiceLayout(Wpf.FrameworkElement view, WallpaperPlaylistPanel panel)
   {

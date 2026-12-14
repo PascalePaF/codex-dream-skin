@@ -5,29 +5,22 @@ namespace CodexDreamSkin.Manager;
 
 public partial class WallpaperPlaylistPanel : System.Windows.Controls.UserControl
 {
-  private sealed record ModeChoice(PlaylistMode Value, string Label);
   public event EventHandler? CloseRequested;
   internal event Action<PlaylistParameterChoice>? ApplyRequested;
   private ManagerViewModel? Model => DataContext as ManagerViewModel;
   private PlaylistEntry? _editingMember;
   private string? _editingGroup;
   internal bool HasPendingTextEdit => Model is { CanEditPlaylist: true } model &&
-    (IntervalEditor.Text != model.PlaylistIntervalText ||
+    (model.HasIntervalError || IntervalEditor.Text != model.PlaylistIntervalText ||
       (model.HasPlaylistDetail && MemberIntervalEditor.Text != model.PlaylistDetailInterval));
-  public WallpaperPlaylistPanel()
-  {
-    InitializeComponent();
-    ModeSelector.ItemsSource = new[] {
-      new ModeChoice(PlaylistMode.Loop, "循环"), new ModeChoice(PlaylistMode.Sequential, "顺序"),
-      new ModeChoice(PlaylistMode.Shuffle, "随机"), new ModeChoice(PlaylistMode.RepeatOne, "单个循环") };
-  }
+  public WallpaperPlaylistPanel() => InitializeComponent();
   private void OnClose(object sender, RoutedEventArgs args) => CloseRequested?.Invoke(this, EventArgs.Empty);
   private void OnAll(object sender, RoutedEventArgs args) => Model?.SelectPlaylistMembers(true);
   private void OnNone(object sender, RoutedEventArgs args) => Model?.SelectPlaylistMembers(false);
-  private void OnIntervalFocus(object sender, KeyboardFocusChangedEventArgs args) => _editingGroup = Model?.SelectedGroup?.Id;
+  private void OnIntervalFocus(object sender, KeyboardFocusChangedEventArgs args) => _editingGroup = Model?.PlaylistTargetId;
   private void OnIntervalChanged(object sender, System.Windows.Controls.TextChangedEventArgs args)
   {
-    if (Model is { } model && _editingGroup is not null && _editingGroup == model.SelectedGroup?.Id &&
+    if (Model is { } model && _editingGroup is not null && _editingGroup == model.PlaylistTargetId &&
         WallpaperGroupPlaylist.TryParseInterval(IntervalEditor.Text, out _))
       model.CommitPlaylistInterval(IntervalEditor.Text, formatEditor: false);
   }
@@ -37,7 +30,7 @@ public partial class WallpaperPlaylistPanel : System.Windows.Controls.UserContro
   }
   private void OnIntervalBlur(object sender, KeyboardFocusChangedEventArgs args)
   {
-    if (Model?.CanEditPlaylist == true && _editingGroup == Model.SelectedGroup?.Id) Model.CommitPlaylistInterval(IntervalEditor.Text);
+    if (Model?.CanEditPlaylist == true && _editingGroup == Model.PlaylistTargetId) Model.CommitPlaylistInterval(IntervalEditor.Text);
     _editingGroup = null;
   }
   private void OnMemberTimeFocus(object sender, KeyboardFocusChangedEventArgs args) => _editingMember = Model?.PlaylistDetail;
@@ -62,7 +55,7 @@ public partial class WallpaperPlaylistPanel : System.Windows.Controls.UserContro
     if (Model is { } model && model.CommitMemberInterval(model.PlaylistDetail, ""))
       MemberIntervalEditor.GetBindingExpression(System.Windows.Controls.TextBox.TextProperty)?.UpdateTarget();
   }
-  internal bool CommitEdits() => Model is { } model && model.CommitPlaylistInterval(IntervalEditor.Text) &&
+  internal bool CommitEdits() => Model is { HasIntervalError: false } model && model.CommitPlaylistInterval(IntervalEditor.Text) &&
     model.CommitMemberInterval(model.PlaylistDetail, MemberIntervalEditor.Text);
   private void OnApplyPlayback(object sender, RoutedEventArgs args) => ApplyRequested?.Invoke(PlaylistParameterChoice.Ask);
   private void OnUsePreview(object sender, RoutedEventArgs args) => ApplyRequested?.Invoke(PlaylistParameterChoice.Preview);

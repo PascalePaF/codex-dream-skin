@@ -75,7 +75,7 @@ internal static partial class WallpaperMigration
       if (!settings.GroupPlaylists.TryGetValue(id, out var current)) return null;
       return new(current.Mode, current.IntervalSeconds, current.Members is null ? null : Indices(current.Members),
         current.Durations?.Where(pair => slots.ContainsKey(pair.Key)).Select(pair => new Duration(slots[pair.Key], pair.Value)).ToArray()
-        ?? Array.Empty<Duration>());
+        ?? Array.Empty<Duration>(), current.LoopIntervalSeconds, current.ShuffleIntervalSeconds);
     }
     var engine = EngineId(settings);
     var output = groups.Select(group =>
@@ -204,6 +204,7 @@ internal static partial class WallpaperMigration
       var options = new WallpaperGroupPlaylist
       {
         Mode = playlist.Mode, IntervalSeconds = playlist.Interval,
+        LoopIntervalSeconds = playlist.LoopInterval, ShuffleIntervalSeconds = playlist.ShuffleInterval,
         Members = playlist.Members is null ? null : Resolve(playlist.Members),
         Durations = playlist.Durations.Where(d => match.Keys[d.Slot] is not null)
           .ToDictionary(d => match.Keys[d.Slot]!, d => d.Seconds, Paths)

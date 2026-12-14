@@ -1583,7 +1583,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     var previousGroup = _selectedGroup?.Id;
     _selectedGroup = Groups.FirstOrDefault(group => group.Id == selectedId) ?? Groups[0];
     if (previousGroup != _selectedGroup.Id) { BeginLibraryScope(); PlaylistGroupChanged(); }
-    else Changed(nameof(PlaylistGroupName));
+    RefreshPreviewGroups();
     Changed(nameof(HasBatchMoveTargets));
     Changed(nameof(SelectedGroup));
     Changed(nameof(ScheduleRows));
