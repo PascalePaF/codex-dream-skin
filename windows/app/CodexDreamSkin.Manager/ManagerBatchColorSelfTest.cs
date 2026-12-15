@@ -20,6 +20,8 @@ internal static class ManagerBatchColorSelfTest
       report.Add("PASS separate colors from light/dark frames, manual edits protected, single and batch undo, retry after locked profile, preview and saved colors on reopen");
       CheckRaces(runtime, Path.Combine(root, "races"));
       report.Add("PASS cancel and deselect leave no partial edits, edits during analysis, missing images, save opt-out, stale review, explicit confirmation");
+      CheckSourceChanges(runtime, Path.Combine(root, "files"));
+      report.Add("PASS a cancelled file check cannot finish a newer review, deleted and replaced files preserve all saved profiles and undo");
       CheckApplyAndExit(runtime, Path.Combine(root, "apply"), Path.Combine(root, "exit"));
       report.Add("PASS delayed Apply keeps its submitted parameters, later batch drafts survive reopen, exit during progress cancels without partial drafts");
       CheckControls(runtime, Path.Combine(root, "controls"));
@@ -71,9 +73,9 @@ internal static class ManagerBatchColorSelfTest
       vm.RequestColorSave(); Check(vm.IsColorSavePending && !vm.CanReserveUpdate);
       vm.CancelColorSave(); Check(!vm.IsColorSavePending && f.ReadProfiles().Count == 1);
       vm.RequestColorSave();
-      using (File.Open(f.ProfilesPath, FileMode.Open, FileAccess.Read, FileShare.None)) vm.ConfirmColorSave();
+      using (File.Open(f.ProfilesPath, FileMode.Open, FileAccess.Read, FileShare.None)) Pump(vm.ConfirmColorSaveAsync());
       Check(vm.HasBatchColorUndo && f.ReadProfiles()[f.A.Key] == applied && f.ReadProfiles().Count == 1);
-      vm.RequestColorSave(); vm.ConfirmColorSave();
+      vm.RequestColorSave(); Pump(vm.ConfirmColorSaveAsync());
       var saved = f.ReadProfiles();
       Check(saved.Count == 2 && saved[f.A.Key] == WallpaperColorPresets.WithColors(applied, afterA));
       Check(saved[f.B.Key] == WallpaperColorPresets.WithColors(WallpaperPresentation.Default, afterB));
@@ -119,9 +121,9 @@ internal static class ManagerBatchColorSelfTest
       vm.MarkWallpaper(f.C, true); File.Delete(f.C.Item.Path);
       Pump(vm.BatchAutoColorAsync());
       Check(vm.Message.Contains("无法读取 1 张") && vm.Temperature == 0 && !File.Exists(f.ProfilesPath));
-      vm.RequestColorSave(); vm.Temperature = 32; vm.ConfirmColorSave();
+      vm.RequestColorSave(); vm.Temperature = 32; Pump(vm.ConfirmColorSaveAsync());
       Check(!File.Exists(f.ProfilesPath) && !vm.IsColorSavePending);
-      vm.RequestColorSave(); vm.ConfirmColorSave();
+      vm.RequestColorSave(); Pump(vm.ConfirmColorSaveAsync());
       Check(f.ReadProfiles().Count == 1 && vm.Temperature == 32 && f.Host.Requests == 0);
       saved = f.ReadProfiles()[f.B.Key];
       Check(saved != WallpaperPresentation.Default);
@@ -129,6 +131,50 @@ internal static class ManagerBatchColorSelfTest
     using var reopened = new Fixture(runtime, root); Pump(reopened.Initialize());
     reopened.Model.SelectedWallpaper = reopened.A; Check(reopened.Model.DraftPresentation == WallpaperPresentation.Default);
     reopened.Model.SelectedWallpaper = reopened.B; Check(reopened.Model.DraftPresentation == saved);
+  }
+
+  private static void CheckSourceChanges(RuntimeProvisioner runtime, string root)
+  {
+    foreach (var remove in new[] { false, true })
+    {
+      using var f = new Fixture(runtime, Path.Combine(root, remove ? "removed" : "replaced"));
+      Pump(f.Initialize()); var vm = f.Model;
+      var a = f.A; var b = f.B;
+      vm.SelectedWallpaper = a; vm.Temperature = 17; Pump(vm.ApplyAsync());
+      var saved = File.ReadAllBytes(f.ProfilesPath);
+      vm.MarkWallpaper(a, true); vm.MarkWallpaper(b, true);
+      Pump(vm.BatchAutoColorAsync()); vm.RequestColorSave();
+      Check(vm.IsColorSavePending && vm.HasBatchColorUndo);
+
+      var interrupted = false;
+      void CancelAndReviewAgain(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+      {
+        if (interrupted || args.PropertyName != nameof(vm.ColorSavePrompt)) return;
+        interrupted = true;
+        vm.CancelColorSave();
+        vm.RequestColorSave();
+      }
+      vm.PropertyChanged += CancelAndReviewAgain;
+      try { Pump(vm.ConfirmColorSaveAsync()); }
+      finally { vm.PropertyChanged -= CancelAndReviewAgain; }
+      Check(interrupted && vm.IsColorSavePending && File.ReadAllBytes(f.ProfilesPath).SequenceEqual(saved));
+
+      if (remove) File.Delete(a.Item.Path);
+      else
+      {
+        using var replacement = new System.Drawing.Bitmap(35, 30);
+        replacement.Save(a.Item.Path, System.Drawing.Imaging.ImageFormat.Png);
+        File.SetLastWriteTimeUtc(a.Item.Path, a.ThumbnailSource.LastWriteTimeUtc.AddMinutes(1));
+      }
+      Pump(vm.ConfirmColorSaveAsync());
+      Check(vm.IsErrorMessage && vm.Message.Contains("本批调色未保存") && !vm.IsColorSavePending &&
+        vm.HasBatchColorUndo && File.ReadAllBytes(f.ProfilesPath).SequenceEqual(saved));
+      vm.MarkWallpaper(a, false); vm.RequestColorSave(); Pump(vm.ConfirmColorSaveAsync());
+      var profiles = f.ReadProfiles();
+      Check(profiles[a.Key].Temperature == 17 && profiles.ContainsKey(b.Key) && vm.HasBatchColorUndo);
+      vm.UndoBatchColors();
+      Check(vm.Temperature == 17 && f.Host.Requests == 1 && !vm.HasBatchColors);
+    }
   }
 
   private static void CheckApplyAndExit(RuntimeProvisioner runtime, string applyRoot, string exitRoot)
@@ -146,7 +192,7 @@ internal static class ManagerBatchColorSelfTest
         Pump(vm.BatchAutoColorAsync()); preview = vm.DraftPresentation;
         Check(vm.IsApplying && preview != submitted && preview.ZoomPercent == submitted.ZoomPercent);
         vm.RequestColorSave(); Check(vm.IsColorSavePending);
-        vm.ConfirmColorSave();
+        Pump(vm.ConfirmColorSaveAsync());
         Check(vm.HasBatchColorUndo && !vm.IsColorSavePending && !File.Exists(f.ProfilesPath));
       }
       finally { f.Host.Release(); Pump(applying); }

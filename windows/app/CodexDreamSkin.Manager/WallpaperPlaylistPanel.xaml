@@ -45,7 +45,13 @@
             <DataTrigger Binding="{Binding HasPlaylistDetail}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
             <DataTrigger Binding="{Binding IsPlaylistChoicePending}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
           </Style.Triggers></Style></StackPanel.Style>
-          <TextBlock Text="{Binding PlaylistDetail.Name, StringFormat=单张时长 · {0}}" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,4"/>
+          <DockPanel Margin="0,0,0,4">
+            <Button x:Name="ChooseStartButton" DockPanel.Dock="Right" Content="设为起点" Click="OnChooseStart" MinHeight="27"
+                    ToolTip="勾选并预览这张壁纸，点击应用后从这里开始" Padding="7,3" FontSize="12" Margin="4,0,0,0"
+                    IsEnabled="{Binding CanSelectLibraryItems}" />
+            <TextBlock Text="{Binding PlaylistDetail.Name, StringFormat=单张时长 · {0}}" ToolTip="{Binding PlaylistDetail.Name}"
+                       TextTrimming="CharacterEllipsis" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
+          </DockPanel>
           <StackPanel Orientation="Horizontal">
             <TextBox x:Name="MemberIntervalEditor" Width="100" Height="32" MinHeight="32" Padding="8,3"
                      AutomationProperties.Name="选中壁纸播放时长" MaxLength="32" ToolTip="留空使用分组默认时长"
@@ -54,6 +60,8 @@
             <Button Content="用默认" Click="OnUseGroupTime" MinHeight="32" Padding="8,3" Margin="6,0,0,0"/>
           </StackPanel>
         </StackPanel>
+        <TextBlock Text="{Binding PlaybackStartLabel}" FontSize="12" Margin="0,6,0,0" TextTrimming="CharacterEllipsis"
+                   ToolTip="{Binding PlaybackStartLabel}" Foreground="{DynamicResource AccentBrush}"/>
         <TextBlock Text="{Binding ActivePlaybackSummary}" FontSize="12" Margin="0,6,0,0" TextTrimming="CharacterEllipsis"
                    ToolTip="{Binding ActivePlaybackSummary}" Foreground="{DynamicResource AccentBrush}"
                    Visibility="{Binding PlaylistRunning, Converter={StaticResource PlaylistVisibility}}"/>

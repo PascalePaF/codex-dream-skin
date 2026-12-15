@@ -687,6 +687,9 @@
                        FontSize="12" TextWrapping="Wrap" Margin="0,5,0,0" />
           </StackPanel>
           <local:PresentationPresetsPanel x:Name="PreviewPresets" Margin="0,8,0,0" />
+          <TextBlock x:Name="PreviewStartLabel" Text="{Binding PlaybackStartLabel}" ToolTip="{Binding PlaybackStartLabel}"
+                     Visibility="{Binding UsePreviewGroup, Converter={StaticResource BoolVisibility}}" Margin="0,8,0,0"
+                     Foreground="{DynamicResource AccentBrush}" TextTrimming="CharacterEllipsis" FontSize="12" FontWeight="SemiBold"/>
           <StackPanel x:Name="AppButtons" Margin="0,8,0,0">
             <Button x:Name="ApplyButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE73E;" Content="{Binding PreviewApplyLabel}" Style="{StaticResource PrimaryButton}" Height="47" FontSize="14" IsEnabled="{Binding CanApplyPreview}" Click="OnApply"
                     ToolTip="{Binding PreviewApplyHint}" />

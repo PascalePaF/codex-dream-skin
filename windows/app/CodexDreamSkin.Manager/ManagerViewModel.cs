@@ -403,6 +403,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   private void SetDraft(WallpaperPresentation next, [CallerMemberName] string? property = null, bool notifyAll = false, bool remember = true)
   {
     if (_disposed) return;
+    next = ForSource(SelectedWallpaper?.Item.ProjectType, next);
     if (next == _draft) return;
     try { next.Validate(); }
     catch (ArgumentException error) { Changed(property); ReportError(error); return; }
@@ -975,7 +976,8 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
         }
       }
       ReconcileWallpapers(items);
-      RefreshPlaylistPanelIfNeeded();
+      SyncPlaylistWithLibrary(string.IsNullOrWhiteSpace(query) && kindFilter == LibraryKindFilter.All &&
+        originFilter == LibraryOriginFilter.All && !favoritesOnly);
       WarmLibraryThumbnails(token);
       return true;
     }
@@ -1201,6 +1203,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   {
     if (_disposed || IsApplying || IsCacheBusy || IsUpdateReserved) return ApplyResult.Cancelled;
     var revision = _draftRevision;
+    presentation = ForSource(item.ProjectType, presentation);
     var remember = source == ApplySource.Manual && SaveParametersOnApply;
     var before = CurrentLook();
     IsApplying = true;
@@ -1222,7 +1225,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       ApplyProgress = 100;
       ApplyState = WallpaperApplyState.Succeeded;
       ApplyStatusText = "应用成功";
-      if (item.Kind == WallpaperKind.Scene)
+      if (item.Kind == WallpaperKind.Scene && item.WallpaperEngineReference is { RenderedImagePath: null or "" })
       {
         try { await RememberRenderedSceneAsync(item); }
         catch (OperationCanceledException) { }

@@ -33,6 +33,10 @@ public partial class WallpaperPlaylistPanel : System.Windows.Controls.UserContro
   {
     if (args.Key == Key.Enter) { Model?.CommitMemberInterval(_editingMember, MemberIntervalEditor.Text); args.Handled = true; }
   }
+  private void OnChooseStart(object sender, RoutedEventArgs args)
+  {
+    if (CommitEdits()) Model?.ChoosePlaylistStart();
+  }
   private void OnUseGroupTime(object sender, RoutedEventArgs args)
   {
     if (Model is { } model && model.CommitMemberInterval(model.PlaylistDetail, ""))
@@ -49,5 +53,5 @@ public partial class WallpaperPlaylistPanel : System.Windows.Controls.UserContro
     _editingMember = null;
     Model?.DiscardPlaylistDraft();
   }
-  private void OnStopPlayback(object sender, RoutedEventArgs args) => Model?.StopPlaylist();
+  private void OnStopPlayback(object sender, RoutedEventArgs args) => Model?.StopPlaylistManually();
 }

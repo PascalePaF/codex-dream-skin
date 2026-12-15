@@ -215,7 +215,30 @@ internal static class ManagerA8UiSelfTest
     Require(model.SearchText == "" && model.Wallpapers.Count == 1 &&
       Named<Controls.Button>(view, "ClearSearchButton").Visibility == Wpf.Visibility.Collapsed,
       "Clear search did not restore the library results.");
-    report.Add("PASS Ctrl+F navigation, local Escape routing with edit/advanced/expanded precedence and clearable no-results state");
+    var title = Named<Controls.TextBlock>(view, "EmptyLibraryTitle");
+    var description = Named<Controls.TextBlock>(view, "EmptyLibraryDescription");
+    var clear = Named<Controls.Button>(view, "EmptyClearSearchButton");
+    foreach (var change in new Action[] {
+      () => model.KindFilter = LibraryKindFilter.Video,
+      () => model.OriginFilter = LibraryOriginFilter.WallpaperEngine,
+      () => model.FavoritesOnly = true })
+    {
+      change(); Pump(model.ReloadLibraryAsync());
+      Require(model.Wallpapers.Count == 0 && title.Text == "没有找到壁纸" && description.Text.Contains("筛选") &&
+        clear.Visibility == Wpf.Visibility.Collapsed, "An empty filter result was reported as an empty library.");
+      model.SearchText = "Dropped"; Pump(model.ReloadLibraryAsync());
+      Require(description.Text.Contains("关键词") && description.Text.Contains("筛选") && clear.Visibility == Wpf.Visibility.Visible,
+        "A combined search and filter result lost its recovery hint.");
+      clear.RaiseEvent(new Wpf.RoutedEventArgs(Controls.Primitives.ButtonBase.ClickEvent));
+      Pump(model.ReloadLibraryAsync());
+      Require(model.Wallpapers.Count == 0 && description.Text.Contains("筛选") && !description.Text.Contains("关键词"),
+        "Clearing the search failed to preserve the active filter and its hint.");
+      model.KindFilter = LibraryKindFilter.All; model.OriginFilter = LibraryOriginFilter.All; model.FavoritesOnly = false;
+      Pump(model.ReloadLibraryAsync()); Pump(model.ThumbnailsReady);
+      Require(model.Wallpapers.Count == 1 && window.LibraryEmptyState.Visibility == Wpf.Visibility.Collapsed,
+        "Resetting the filters did not return the original result.");
+    }
+    report.Add("PASS Ctrl+F navigation, Escape routing, clearable search and empty filter results by type, source and favorites");
 
     bool Escape()
     {

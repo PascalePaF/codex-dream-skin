@@ -313,18 +313,23 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     }
     if (args.PropertyName == nameof(ManagerViewModel.IsLightTheme))
     { _theme.Apply(_viewModel.IsLightTheme); UpdateTrayTheme(); }
-    if (args.PropertyName is nameof(ManagerViewModel.SearchText) or nameof(ManagerViewModel.SelectedGroup)) UpdateLibraryEmptyState();
+    if (args.PropertyName is nameof(ManagerViewModel.SearchText) or nameof(ManagerViewModel.SelectedGroup) or
+      nameof(ManagerViewModel.KindFilter) or nameof(ManagerViewModel.OriginFilter) or nameof(ManagerViewModel.FavoritesOnly))
+      UpdateLibraryEmptyState();
   }
 
   private void WallpapersChanged(object? sender, NotifyCollectionChangedEventArgs args) => UpdateLibraryEmptyState();
   private void UpdateLibraryEmptyState()
   {
     var searching = !string.IsNullOrWhiteSpace(_viewModel.SearchText);
+    var filtered = _viewModel.KindFilter != LibraryKindFilter.All || _viewModel.OriginFilter != LibraryOriginFilter.All ||
+      _viewModel.FavoritesOnly;
     ClearSearchButton.Visibility = _viewModel.SearchText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     LibraryEmptyState.Visibility = _viewModel.Wallpapers.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-    EmptyLibraryTitle.Text = searching ? "没有找到壁纸" :
+    EmptyLibraryTitle.Text = searching || filtered ? "没有找到壁纸" :
       _viewModel.SelectedGroup?.Id is not (null or WallpaperLibraryState.AllGroupId) ? "这个分组还没有壁纸" : "还没有壁纸";
-    EmptyLibraryDescription.Text = searching ? "试试其他关键词" :
+    EmptyLibraryDescription.Text = filtered ? (searching ? "试试其他关键词，或调整上方的筛选条件" : "试试调整上方的类型、来源或收藏筛选") :
+      searching ? "试试其他关键词" :
       _viewModel.SelectedGroup?.Id == WallpaperLibraryState.FavoritesGroupId ? "右键壁纸即可收藏" : "拖入图片或视频，开始你的壁纸库";
     EmptyClearSearchButton.Visibility = searching ? Visibility.Visible : Visibility.Collapsed;
   }
@@ -335,8 +340,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   }
   private void FocusSearch()
   {
-    SetExpandedPreview(false);
-    _viewModel.IsSettingsPage = false;
+    if (!TryShowLibrary()) return;
     System.Windows.Input.FocusManager.SetFocusedElement(RootGrid, SearchBox);
     SearchBox.Focus();
     SearchBox.SelectAll();
@@ -762,12 +766,16 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   private void OnToggleManagerTheme(object sender, RoutedEventArgs args) => _viewModel.IsLightTheme = !_viewModel.IsLightTheme;
   private void OnLibraryTitle(object sender, RoutedEventArgs args)
   {
-    SetExpandedPreview(false);
-    if (!_viewModel.IsSettingsPage) return;
-    _viewModel.IsSettingsPage = false;
-    _viewModel.LibraryExpanded = true;
+    var wasSettings = _viewModel.IsSettingsPage;
+    if (!TryShowLibrary())
+    {
+      // The toggle updates its two-way binding before raising Click.
+      _viewModel.LibraryExpanded = !_viewModel.LibraryExpanded;
+      return;
+    }
+    if (wasSettings) _viewModel.LibraryExpanded = true;
   }
-  private void OnBackToLibrary(object sender, RoutedEventArgs args) { SetExpandedPreview(false); _viewModel.IsSettingsPage = false; }
+  private void OnBackToLibrary(object sender, RoutedEventArgs args) => TryShowLibrary();
   private void OnDismissMessage(object sender, RoutedEventArgs args) => _viewModel.ClearMessage();
   private bool CommitWallpaperEdits() =>
     RevealEditor.CommitEdit() && ExpandedRevealEditor.CommitEdit() && AdvancedPanel.CommitEdits();
@@ -779,7 +787,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   }
   private void OnIncludePreviewInPlayback(object sender, RoutedEventArgs args) => _viewModel.IncludePreviewInPlayback();
   private async void OnTogglePause(object sender, RoutedEventArgs args) => await _viewModel.TogglePauseAsync();
-  private void OnQuickStop(object sender, RoutedEventArgs args) => _viewModel.StopPlaylist();
+  private void OnQuickStop(object sender, RoutedEventArgs args) => _viewModel.StopPlaylistManually();
   private async void OnRemove(object sender, RoutedEventArgs args) => await _viewModel.RemoveAsync();
   private async void OnRestore(object sender, RoutedEventArgs args)
   { RevealEditor.CancelEdit(); ExpandedRevealEditor.CancelEdit(); AdvancedPanel.CancelEdits(); await _viewModel.RestoreAsync(); }
@@ -802,8 +810,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   {
     _groupDragOrigin = null; _dragGroupId = null;
     if (FindAncestor<WpfListBoxItem>(args.OriginalSource as DependencyObject) is not { DataContext: LibraryGroup group } row) return;
-    if (_viewModel.IsSettingsPage) SetExpandedPreview(false);
-    _viewModel.IsSettingsPage = false;
+    if (_viewModel.IsSettingsPage && !TryShowLibrary()) { args.Handled = true; return; }
     var editor = FindDescendant<InlineEditText>(row);
     if (FindAncestor<WpfTextBox>(args.OriginalSource as DependencyObject) is not null || editor?.IsEditing == true) return;
     if (args.ClickCount >= 2)
@@ -899,6 +906,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   }
   private async void OnCreateGroup(object sender, RoutedEventArgs args)
   {
+    if (!CanLeaveSettings()) return;
     var name = ManagerDialogs.Prompt(this, "新建分组", "分组名称");
     if (name is not null) await _viewModel.CreateGroupAsync(name);
   }
@@ -907,7 +915,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     var row = FindAncestor<WpfListBoxItem>(args.OriginalSource as DependencyObject);
     var group = row?.DataContext as LibraryGroup ??
       (args.CursorLeft == -1 && args.CursorTop == -1 ? GroupsList.SelectedItem as LibraryGroup : null);
-    if (group is null) { args.Handled = true; return; }
+    if (group is null || !CanLeaveSettings()) { args.Handled = true; return; }
     GroupsList.SelectedItem = group;
     BuildGroupContextMenu(group);
   }
@@ -1060,8 +1068,10 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   }
   private async void OnImportWallpaperEngine(object sender, RoutedEventArgs args) =>
     await ManagerDialogs.ImportWallpaperEngineAsync(this, _viewModel);
-  private async void OnSavedThemes(object sender, RoutedEventArgs args) =>
-    await ManagerDialogs.SelectSavedThemeAsync(this, _viewModel);
+  private async void OnSavedThemes(object sender, RoutedEventArgs args)
+  {
+    if (CanLeaveSettings()) await ManagerDialogs.SelectSavedThemeAsync(this, _viewModel);
+  }
   private async void OnChooseLibrary(object sender, RoutedEventArgs args)
   {
     var picker = new Microsoft.Win32.OpenFolderDialog { Title = "选择壁纸库目录", InitialDirectory = _viewModel.LibraryPath };

@@ -257,7 +257,9 @@ internal static class ManagerA15PlaylistSelfTest
       void Choose(string group)
       {
         window.QuickGroupSelector.SetCurrentValue(Controls.Primitives.Selector.SelectedValueProperty, group);
-        Drain(); Pump(model.PlaylistListingReady); Drain();
+        Drain();
+        if (!model.CanSelectLibraryItems) Pump(model.ReloadLibraryAsync());
+        Pump(model.PlaylistListingReady); Drain();
         Check(model.PreviewPlaybackGroupId == group, "The preview did not bind the group selection.");
       }
       void Order(PlaylistMode mode)
@@ -378,6 +380,108 @@ internal static class ManagerA15PlaylistSelfTest
       Click(window.QuickStopButton); Drain();
       Check(!model.PlaylistRunning && SavedFor(1)?.Brightness == 31, "Stopping after playing the selected member lost its parameters.");
       report.Add("PASS direct Apply of a later member preserves its snapshot on immediate Stop and leaves other drafts alone");
+      // Drive actual controls: group, playback combo, ListBoxItem and Apply.
+      // A model-only test cannot catch stale selection during a WPF rebind.
+      window.GroupsList.SetCurrentValue(Controls.Primitives.Selector.SelectedItemProperty,
+        model.Groups.Single(g => g.Id == WallpaperLibraryState.AllGroupId));
+      model.SortOrder = LibrarySortOrder.Name;
+      void Reload()
+      {
+        Pump(model.ReloadLibraryAsync()); Pump(model.PlaylistListingReady); Drain();
+        Check(model.CanSelectLibraryItems, "The library did not finish rebinding.");
+      }
+      Reload();
+      Check(model.SelectedGroup?.Id == WallpaperLibraryState.AllGroupId &&
+        (string?)window.QuickGroupSelector.SelectedValue == WallpaperLibraryState.AllGroupId &&
+        model.PlaylistEntries.Select(row => row.Key).SequenceEqual(paths), "All wallpapers did not match the visible order.");
+      Enter(intervals.IntervalEditor, "30 秒");
+      void Pick(string key)
+      {
+        CheckQuickLayout(view, window, 1260, 920);
+        var card = model.LibraryPageCards.Single(c => c.Key == key);
+        var container = (Controls.ListBoxItem)window.WallpaperItems.ItemContainerGenerator.ContainerFromItem(card);
+        Check(container is not null && window.WallpaperItems.IsHitTestVisible, "The library card is not interactive.");
+        container!.SetCurrentValue(Controls.ListBoxItem.IsSelectedProperty, true);
+        Drain();
+        Check(ReferenceEquals(window.WallpaperItems.SelectedItem, card) && model.SelectedWallpaper?.Key == key &&
+          model.Wallpapers.Single(c => c.IsSelected).Key == key && window.PreviewStartLabel.Text.Contains(card.Name),
+          "Picking a thumbnail failed to update the start label and selection.");
+      }
+      Order(PlaylistMode.Loop);
+      Pick(paths[2]);
+      var startPosition = host.Played.Count;
+      Press(window.ApplyButton);
+      Advance(29); Check(host.Played.Skip(startPosition).SequenceEqual(new[] { paths[2] }), "All did not start at selected C.");
+      Advance(1); Advance(30); Advance(30);
+      Check(host.Played.Skip(startPosition).SequenceEqual(new[] { paths[2], paths[0], paths[1], paths[2] }),
+        "All did not loop C A B C in the user's order.");
+      Pick(paths[1]); Press(window.ApplyButton);
+      Check(host.Played[^1] == paths[1], "A new selection within the active loop was ignored.");
+      model.SearchText = "A.png";
+      Check(!model.CanApplyPreview && !model.CanApplyPlaylist, "Apply was allowed on stale cards before search completed.");
+      Reload();
+      Check(model.Wallpapers.Count == 1 && model.PlaylistEntries.Count == paths.Length, "Search replaced the playlist.");
+      model.SearchText = ""; Reload();
+      Check(model.SelectedWallpaper?.Key == paths[1], "Clearing the search lost the selected start.");
+      window.SetExpandedPreview(true); Order(PlaylistMode.Sequential); Press(window.ExpandedApplyButton);
+      startPosition = host.Played.Count;
+      Advance(30); Advance(30);
+      Check(!model.PlaylistRunning && host.Played.Count == startPosition + 1 && host.Played[^2] == paths[1] &&
+        host.Played[^1] == paths[2], "Expanded Apply did not play B C then stop.");
+      window.SetExpandedPreview(false);
+      report.Add("PASS All via group control, actual card selection and both Apply buttons: C A B C, reselect B, search, B C stop");
+
+      window.SetAdvancedOpen(true); window.SetPlaylistOpen(true);
+      Pump(model.PlaylistListingReady); Drain();
+      var chosen = model.PlaylistEntries.Single(row => row.Key == paths[2]);
+      chosen.Included = false;
+      panel.MembersList.SetCurrentValue(Controls.Primitives.Selector.SelectedItemProperty, chosen);
+      Drain();
+      Check(model.SelectedWallpaper?.Key == paths[1] && panel.ChooseStartButton.IsEnabled,
+        "Editing a duration stole the previously selected start.");
+      Press(panel.ChooseStartButton);
+      Check(chosen.Included && model.SelectedWallpaper?.Key == paths[2] && !model.PlaylistRunning,
+        "Explicit start did not include and preview a member, or began playback early.");
+      Order(PlaylistMode.Shuffle);
+      model.Brightness = 29;
+      Press(panel.PlayButton);
+      Check(model.IsPlaylistChoicePending, "The fixture needs distinct saved and preview parameters.");
+      Press(panel.UseSavedButton);
+      Check(host.Played[^1] == paths[2] && host.Presentation.Brightness != 29, "Saved shuffle did not start on C.");
+      Press(window.ApplyButton);
+      Check(host.Played[^1] == paths[2] && host.Presentation.Brightness == 29,
+        "Switching from saved to preview parameters was treated as continuing shuffle.");
+      host.WindowPending = true;
+      startPosition = host.Played.Count;
+      Advance(30);
+      var deferred = host.Attempted[^1];
+      Check(host.Played.Count == startPosition && deferred != paths[2], "Failed to defer the next shuffled member.");
+      host.WindowPending = false;
+      Press(window.ApplyButton);
+      Check(host.Played[^1] == deferred, "Reapplying skipped the deferred member.");
+      Advance(30);
+      Check(host.Played.TakeLast(3).Order().SequenceEqual(paths), "A deferred shuffle lost a member.");
+      Click(window.QuickStopButton);
+      window.SetPlaylistOpen(false); window.SetAdvancedOpen(false); Drain();
+      report.Add("PASS explicit advanced start, saved vs preview shuffle, retry pending member and complete the same lap");
+
+      // A full catalog refresh must adopt newly added files and timestamps,
+      // even if no setting changed and no sort control was touched.
+      model.SortOrder = LibrarySortOrder.Newest;
+      Reload();
+      var added = Path.Combine(library, "new.png");
+      WriteImage(added, 2);
+      File.SetLastWriteTimeUtc(added, new DateTime(2025, 1, 11, 12, 0, 0, DateTimeKind.Utc));
+      Reload();
+      Check(model.PlaylistEntries.Select(row => row.Key).SequenceEqual(model.Wallpapers.Select(card => card.Key)) &&
+        model.PlaylistEntries[0].Key == added && model.PlaylistEntries[0].Included &&
+        Saved().GroupPlaylists[WallpaperLibraryState.AllGroupId].Members is null,
+        "Checking all members one by one did not preserve full-group playback for a newly added file.");
+      Order(PlaylistMode.Loop); Pick(paths[2]); Press(window.ApplyButton);
+      Advance(30);
+      Check(host.Played[^2] == paths[2] && host.Played[^1] == added, "Loop used a stale first item after catalog refresh.");
+      Click(window.QuickStopButton);
+      report.Add("PASS newly added file becomes the first item on the next lap with no settings change");
       Check(!window.IsVisible && new System.Windows.Interop.WindowInteropHelper(window).Handle == IntPtr.Zero, "Fixture created a desktop window.");
       // A final group change schedules thumbnail reads of the same temporary images.
       // Let these readers finish before the fixture removes their directory.

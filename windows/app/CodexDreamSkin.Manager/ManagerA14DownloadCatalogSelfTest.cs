@@ -127,6 +127,20 @@ internal static class ManagerA14DownloadCatalogSelfTest
       throw new InvalidOperationException("Application project entered a media player."); }
     catch (InvalidOperationException error) when (error.Message.Contains("仅支持显示工坊封面", StringComparison.Ordinal)) { }
     var imagePath = host.Path!;
+    model.SelectedWallpaper = row;
+    model.MediaMode = WallpaperMediaMode.Motion;
+    model.Brightness = 7;
+    model.SetDefaultParameters();
+    Require(model.SaveParameterPreset("video", false), "Could not save the video preset.");
+    model.SelectedWallpaper = application;
+    Require(!model.MediaModeAvailable && model.MediaMode == WallpaperMediaMode.Still && !model.CanRestoreParameters &&
+      model.Brightness == 7, "A Motion default made an application cover unusable.");
+    model.Brightness = 18;
+    model.UseParameterPreset("video");
+    Require(model.MediaMode == WallpaperMediaMode.Still && model.Brightness == 7, "The preset reintroduced Motion.");
+    model.SelectedWallpaper = row;
+    Require(model.MediaMode == WallpaperMediaMode.Motion, "Static fallback changed another wallpaper's media mode.");
+    report.Add("PASS motion defaults and presets adapt to cover-only projects and keep the source video settings.");
     var retained = RenderedSceneFiles.Attach(row.Item.WallpaperEngineReference!, new WallpaperRenderedScene(
       imagePath, 160, 90, Path.GetFileNameWithoutExtension(imagePath)));
     var live = WallpaperEngineReferenceCatalog.ResolveAndPrune(new List<WallpaperEngineReference> { retained }, null, out _,

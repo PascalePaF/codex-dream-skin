@@ -189,6 +189,77 @@ internal static class ManagerPlaylistOrderSelfTest
       Require(!model.PlaylistRunning && model.Wallpapers.Single(c => c.IsCurrent).Key == names[1] &&
         model.PlaylistStatus.Contains("decoder failure"), "Late decoder fallback left a stale badge or timer.");
       report.Add("PASS unavailable start during window retry keeps previous queue, late decoder rollback stops the timer and moves the badge");
+
+      var original = host.Presentation;
+      Choose(names[1]);
+      model.Brightness = 17;
+      Start(PlaylistMode.Loop, names[1]);
+      Require(host.Presentation != original, "The same-card fallback test must change presentation.");
+      host.RollBack();
+      model.RefreshStatus();
+      Require(!model.PlaylistRunning && host.Presentation == original && model.Brightness == 17 &&
+        model.Wallpapers.Single(c => c.IsCurrent).Key == names[1] && model.PlaylistStatus.Contains("decoder failure"),
+        "A same-card rollback kept the timer running or replaced the editor's submitted settings.");
+
+      // The playlist timer can run before the slower status panel observes a
+      // decoder failure. It must not submit the next wallpaper in that gap.
+      foreach (var failed in new[] { names[1], names[3] })
+      {
+        Start(PlaylistMode.Loop, failed);
+        var attempts = host.Attempted.Count;
+        host.RollBack();
+        Next();
+        Require(!model.PlaylistRunning && host.Attempted.Count == attempts && host.Presentation == original &&
+          model.PlaylistStatus.Contains("decoder failure"), "A deadline raced ahead of decoder rollback detection.");
+        model.RefreshStatus();
+        Require(model.Wallpapers.Single(c => c.IsCurrent).Key == names[1], "Rollback restored the wrong current card.");
+      }
+      Start(PlaylistMode.Loop, names[3]);
+      var beforeScan = host.Attempted.Count;
+      var rolledBack = false;
+      void OnSwitching(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+      {
+        if (rolledBack || args.PropertyName != nameof(model.CanApplyPlaylist) || model.CanApplyPlaylist || model.IsApplying) return;
+        rolledBack = true;
+        host.RollBack();
+        host.Pause(); host.Resume(); // Native Resume clears LastError, not the generation change.
+      }
+      model.PropertyChanged += OnSwitching;
+      try { Next(); }
+      finally { model.PropertyChanged -= OnSwitching; }
+      Require(rolledBack && !model.PlaylistRunning && host.Attempted.Count == beforeScan && host.Presentation == original,
+        "A decoder rollback while reopening the group still submitted a new wallpaper.");
+      report.Add("PASS same-card and cross-card rollback stop playback before or during a switch, preserving the editor");
+
+      Start(PlaylistMode.Shuffle, names[3]);
+      host.RollBack();
+      // An explicit click can beat both timers. Never continue a failed bag.
+      Pump(model.ApplyPreviewAsync());
+      Require(model.PlaylistRunning && host.Played.SequenceEqual(new[] { names[3], names[3] }),
+        "Apply after a decoder rollback continued the stale shuffle instead of starting at the selection.");
+      report.Add("PASS explicit Apply immediately after rollback restarts shuffle at the selected wallpaper");
+
+      Choose(names[1]);
+      model.Brightness = 23;
+      Start(PlaylistMode.Loop, names[1]);
+      var submitted = host.Presentation;
+      clock.Advance(8); Pump(model.TickPlaylistAsync());
+      var remaining = TimeSpan.FromSeconds(22);
+      Require(model.ActivePlaylistRemaining == remaining && submitted.Brightness == 23,
+        "The window-loss fixture did not reach its intended remaining interval.");
+      model.Brightness = -27;
+      host.Remove();
+      clock.Advance(5); Pump(model.TickPlaylistAsync());
+      Require(model.PlaylistRunning && host.IsActive && host.Played.SequenceEqual(new[] { names[1], names[1] }) &&
+        host.Presentation == submitted && model.Brightness == -27 && model.ActivePlaylistRemaining == remaining,
+        "Losing the host consumed time, skipped the active card or applied the newer preview draft.");
+      clock.Advance(21); Pump(model.TickPlaylistAsync());
+      Require(host.Played.Count == 2 && model.ActivePlaylistRemaining == TimeSpan.FromSeconds(1),
+        "The resumed wallpaper did not retain its full remaining interval.");
+      clock.Advance(1); Pump(model.TickPlaylistAsync());
+      Require(host.Played.SequenceEqual(new[] { names[1], names[1], names[3] }) && model.PlaylistRunning,
+        "Restoring the host consumed or reordered the next playlist member.");
+      report.Add("PASS lost host reopens the same submitted wallpaper and preserves 22 seconds and the next member");
       Pump(model.ThumbnailsReady);
     }
     catch (Exception error) { report.Add("FAIL " + error); throw; }

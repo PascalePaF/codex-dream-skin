@@ -3,6 +3,7 @@ using Wpf = System.Windows;
 using Controls = System.Windows.Controls;
 using Media = System.Windows.Media;
 using Imaging = System.Windows.Media.Imaging;
+using Input = System.Windows.Input;
 
 namespace CodexDreamSkin.Manager;
 
@@ -173,15 +174,38 @@ internal static class ManagerA13SettingsSelfTest
     Require(window.SettingsSectionIndex == 2 && outline.SelectedIndex == 2 && cache.Editor.IsEditing &&
       cache.Editor.Editor.Text == "2048" && model.CacheLimitGiB == oldLimit && File.ReadAllBytes(fixture.Store.SettingsPath).SequenceEqual(before),
       "Category navigation hid an invalid pending value or saved a fallback value.");
+    var originalGroup = model.SelectedGroup;
+    var groups = Named<Controls.ListBox>(fixture, "GroupsList");
+    var target = model.Groups.First(group => group.Id != originalGroup?.Id);
+    var row = (Controls.ListBoxItem)groups.ItemContainerGenerator.ContainerFromItem(target);
+    foreach (var button in new[] { Input.MouseButton.Left, Input.MouseButton.Right })
+    {
+      var press = new Input.MouseButtonEventArgs(Input.Mouse.PrimaryDevice, Environment.TickCount, button)
+        { RoutedEvent = Input.Mouse.PreviewMouseDownEvent, Source = row };
+      row.RaiseEvent(press);
+      Require(press.Handled && model.IsSettingsPage && model.SelectedGroup == originalGroup && ReferenceEquals(groups.SelectedItem, originalGroup),
+        "A group press bypassed an invalid settings edit.");
+    }
+    Click(window.BackToLibraryButton);
+    Require(model.IsSettingsPage && window.HandleShortcut(Input.Key.F, Input.ModifierKeys.Control) &&
+      model.IsSettingsPage && cache.Editor.IsEditing && cache.Editor.Editor.Text == "2048" &&
+      File.ReadAllBytes(fixture.Store.SettingsPath).SequenceEqual(before),
+      "Back or Ctrl+F hid an invalid numeric editor or persisted an invalid setting.");
     cache.CancelEdit(); model.ClearMessage(); outline.SelectedIndex = 1; Layout(fixture, size);
     Require(window.SettingsSectionIndex == 1, "Correcting a rejected edit did not restore section navigation.");
+    Require(window.NavigateSettingsSection(2), "Could not revisit the rejected editor.");
+    cache.Editor.BeginEdit(); cache.Editor.Editor.Text = "18";
+    Require(window.HandleShortcut(Input.Key.F, Input.ModifierKeys.Control) && !model.IsSettingsPage &&
+      !cache.Editor.IsEditing && fixture.Store.Load().CacheLimitGiB == 18,
+      "Ctrl+F did not commit the corrected value before opening the library.");
+    Click(window.SettingsButton); Layout(fixture, size);
     Click(Named<Controls.Button>(fixture, "BackToLibraryButton")); Layout(fixture, size);
     Require(!model.IsSettingsPage, "The fixed back button no longer returns to the wallpaper library.");
     Click(Named<Controls.Button>(fixture, "GenerationSummaryButton")); Layout(fixture, size);
     Require(model.IsSettingsPage && window.SettingsSectionIndex == 0 &&
       Named<Controls.ScrollViewer>(fixture, "SettingsScroll").VerticalOffset < 1,
       "The library's generation shortcut did not use the same indexed first section.");
-    report.Add("PASS valid pending number commits once before navigation / invalid value remains visible and unsaved / cancellation recovers navigation / fixed back and generation shortcut retain their behavior");
+    report.Add("PASS numeric edits survive rejected category, group, Back and Ctrl+F navigation / valid values commit before leaving / generation shortcut retains its behavior");
   }
 
   private static void CheckSidebarReturn(Fixture fixture, List<string> report)

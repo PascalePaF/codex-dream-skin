@@ -299,6 +299,7 @@ internal static class ManagerA14PlaylistSelfTest
   internal sealed class FixtureHost : IWallpaperHost
   {
     public List<string> Played { get; } = new();
+    internal List<string> Attempted { get; } = new();
     private TaskCompletionSource? _gate;
     private TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public void Hold() { _gate = new(TaskCreationOptions.RunContinuationsAsynchronously); _entered = new(TaskCreationOptions.RunContinuationsAsynchronously); }
@@ -311,10 +312,19 @@ internal static class ManagerA14PlaylistSelfTest
     public int Deferred { get; private set; }
     public bool IsActive { get; private set; }
     public bool IsPaused { get; private set; }
+    private long _nextGeneration;
+    private (long Generation, WallpaperPresentation Presentation)? _fallback;
     public long ActiveGeneration { get; private set; }
-    public long FallbackGeneration => ActiveGeneration - 1;
+    public long FallbackGeneration => _fallback?.Generation ?? 0;
     public string? LastError { get; private set; }
-    internal void RollBack() { ActiveGeneration--; LastError = "fixture decoder failure"; }
+    internal void RollBack()
+    {
+      var fallback = _fallback ?? throw new InvalidOperationException("Missing fixture fallback.");
+      ActiveGeneration = fallback.Generation;
+      Presentation = fallback.Presentation;
+      _fallback = null;
+      LastError = "fixture decoder failure";
+    }
     public string? AutomaticPauseReason { get; set; }
     public WallpaperPresentation Presentation { get; private set; } = WallpaperPresentation.Default;
     public int RevealPercent => Presentation.RevealPercent;
@@ -324,18 +334,21 @@ internal static class ManagerA14PlaylistSelfTest
       try
       {
         token.ThrowIfCancellationRequested();
+        Attempted.Add(path);
         if (WindowPending) { Deferred++; throw new WallpaperConnectionPendingException("fixture: temporary window loss"); }
         _entered.TrySetResult(); if (_gate is not null) await _gate.Task.WaitAsync(token);
         if (Fail) throw new IOException("fixture failure");
-        token.ThrowIfCancellationRequested(); Played.Add(path); Presentation = presentation!;
-        IsActive = true; IsPaused = false; ActiveGeneration++; LastError = null;
+        token.ThrowIfCancellationRequested();
+        _fallback = ActiveGeneration == 0 ? null : (ActiveGeneration, Presentation);
+        Played.Add(path); Presentation = presentation!;
+        IsActive = true; IsPaused = false; ActiveGeneration = ++_nextGeneration; LastError = null;
       }
       finally { _gate = null; _concurrent--; }
     }
     public void Pause() { IsPaused = IsActive; IsActive = false; }
-    public void Resume() { IsActive = IsPaused; IsPaused = false; }
+    public void Resume() { IsActive = IsPaused; IsPaused = false; LastError = null; }
     public void SetReveal(int value) => Presentation = Presentation with { RevealPercent = value };
-    public void Remove() { IsActive = false; IsPaused = false; }
+    public void Remove() { IsActive = false; IsPaused = false; ActiveGeneration = 0; _fallback = null; LastError = null; }
     public void Dispose() { }
   }
   internal static void Click(Controls.Button button) => button.RaiseEvent(new Wpf.RoutedEventArgs(Controls.Primitives.ButtonBase.ClickEvent));

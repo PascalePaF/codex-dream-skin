@@ -30,6 +30,13 @@ internal sealed partial class DreamSkinService : IDisposable
   private SavedTheme? _appliedTheme;
   private string? _appliedMediaPath;
   private readonly Dictionary<long, (SavedTheme Theme, string Path, WallpaperItem? Item)> _appliedHistory = new();
+  private long _lastAppliedGeneration;
+  // A video may fail after commit and restore another generation of the same
+  // card. A manual resume can clear LastError, but it cannot undo that rollback.
+  internal string? PlaybackRollbackError => _wallpaperHost.ActiveGeneration != _lastAppliedGeneration &&
+    _appliedHistory.ContainsKey(_wallpaperHost.ActiveGeneration)
+      ? _wallpaperHost.LastError ?? "视频播放失败，已恢复上一张壁纸。" : null;
+  internal WallpaperPresentation LastSubmittedPresentation => _savedPresentation;
   internal WallpaperItem? ActiveSelection => _wallpaperHost.IsActive && !_wallpaperHost.IsPaused ? CurrentSelection : null;
   internal WallpaperItem? CurrentSelection => _wallpaperHost.IsActive || _wallpaperHost.IsPaused
     ? _appliedHistory.GetValueOrDefault(_wallpaperHost.ActiveGeneration).Item : null;
@@ -372,6 +379,7 @@ internal sealed partial class DreamSkinService : IDisposable
       ReportApplyProgress(94, "正在完成应用…");
       _appliedTheme = theme;
       _appliedMediaPath = mediaPath;
+      _lastAppliedGeneration = _wallpaperHost.ActiveGeneration;
       _appliedHistory[_wallpaperHost.ActiveGeneration] = (theme, mediaPath, null);
       _storeGeneration = _wallpaperHost.ActiveGeneration;
       if (rendered is not null) _renderedHistory[_wallpaperHost.ActiveGeneration] = rendered;
@@ -664,6 +672,7 @@ internal sealed partial class DreamSkinService : IDisposable
     _wallpaperHost.Remove();
     _appliedTheme = null;
     _appliedMediaPath = null;
+    _lastAppliedGeneration = 0;
     _appliedHistory.Clear();
     _renderedHistory.Clear();
     lock (_mediaProtectionLock) _committedMediaPaths = Array.Empty<string>();

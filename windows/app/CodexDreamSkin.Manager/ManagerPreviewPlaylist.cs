@@ -7,7 +7,7 @@ internal sealed partial class ManagerViewModel
   // In group mode the two selectors edit one target. An already submitted
   // playback session owns its own group, order and timing until the next Apply.
   public IReadOnlyList<PlaybackOrderChoice> PlaybackOrders { get; } = [
-    new(PlaylistMode.Loop, "循环"), new(PlaylistMode.Sequential, "顺序"),
+    new(PlaylistMode.Loop, "顺序循环"), new(PlaylistMode.Sequential, "顺序播放一次"),
     new(PlaylistMode.Shuffle, "随机"), new(PlaylistMode.RepeatOne, "单个循环")
   ];
   private string _previewGroupId = "";
@@ -48,13 +48,28 @@ internal sealed partial class ManagerViewModel
   {
     if (CanEditPlaylist && PreviewExcluded && PreviewEntry is { } row) row.Included = true;
   }
-  public string PreviewApplyHint => UsePreviewGroup ? $"「{PlaylistGroupName}」 · {PreviewGroupSummary}" : "单独应用预览中的壁纸，成功后停止轮播";
+  public string PlaybackStartLabel
+  {
+    get
+    {
+      if (!CanSelectLibraryItems || _playlistLoading) return "正在更新播放列表…";
+      if (PreviewEntry is { Included: true } selected && !CanContinueShuffle) return $"从这张开始 · {selected.Name}";
+      if (SelectedWallpaper is not null && PreviewEntry is not { Included: true } && UsePreviewGroup)
+        return PreviewExcluded ? "所选壁纸未勾选" : "所选壁纸不在本组";
+      if (PlaylistMode == PlaylistMode.Shuffle) return CanContinueShuffle ? "继续本轮随机播放" : "随机选择首张";
+      var start = PlaylistMode == PlaylistMode.RepeatOne
+        ? _playlistEntries.FirstOrDefault(row => row.Included && StringComparer.OrdinalIgnoreCase.Equals(row.Key, _currentWallpaperKey)) : null;
+      start ??= _playlistEntries.FirstOrDefault(row => row.Included);
+      return start is null ? "尚未勾选壁纸" : $"首张 · {start.Name}";
+    }
+  }
+  public string PreviewApplyHint => UsePreviewGroup ? $"「{PlaylistGroupName}」 · {PreviewGroupSummary}\n{PlaybackStartLabel}" : "单独应用预览中的壁纸，成功后停止轮播";
   public bool CanApplyPreview => UsePreviewGroup ? CanApplyPlaylist && (SelectedWallpaper is null || PreviewEntry is { Included: true }) : CanApply;
   public string PreviewGroupSummary
   {
     get
     {
-      if (_playlistLoading) return "正在读取分组…";
+      if (!CanSelectLibraryItems || _playlistLoading) return "正在读取分组…";
       if (_playlistEntries.Count == 0) return "这个分组没有可播放的壁纸";
       var entry = PreviewEntry;
       if (UsePreviewGroup && SelectedWallpaper is not null && entry is null) return "所选壁纸不在本组，请重新选择";
@@ -160,15 +175,17 @@ internal sealed partial class ManagerViewModel
     }
     // A late decoder failure can restore the previous frame after Apply
     // succeeded. Never continue counting down against the failed wallpaper.
-    if (!_playlistSwitching && !IsApplying && !string.IsNullOrWhiteSpace(runtimeError) &&
-        _playback is { CurrentKey: not null } active && !StringComparer.OrdinalIgnoreCase.Equals(active.CurrentKey, key))
-      EndPlaylistSession(active, "轮播已停止 · " + runtimeError);
+    if (_playlistSwitching || IsApplying || _playback is not { CurrentKey: not null } active) return;
+    var rollback = _service.PlaybackRollbackError;
+    if (rollback is not null || (!string.IsNullOrWhiteSpace(runtimeError) &&
+        !StringComparer.OrdinalIgnoreCase.Equals(active.CurrentKey, key)))
+      EndPlaylistSession(active, "轮播已停止 · " + (rollback ?? runtimeError));
   }
   private bool PendingPlaybackEdit => HasPlaylistChanges || _playback is { } active &&
     (active.Group != PlaylistTargetId || active.Options.Mode != PlaylistMode ||
       (PlaylistMode is PlaylistMode.Sequential or PlaylistMode.Loop && active.Sort != SortOrder));
   private void NotifyPlaybackSummary()
   {
-    Changed(nameof(PreviewGroupSummary)); Changed(nameof(ActivePlaybackSummary)); Changed(nameof(PreviewApplyHint));
+    Changed(nameof(PlaybackStartLabel)); Changed(nameof(PreviewGroupSummary)); Changed(nameof(ActivePlaybackSummary)); Changed(nameof(PreviewApplyHint));
   }
 }

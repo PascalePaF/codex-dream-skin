@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace CodexDreamSkin.Manager;
 
@@ -10,7 +11,8 @@ internal sealed record PlaybackQueueSnapshot(string Group, string Options, strin
   string? PreviewKey, WallpaperPresentation? Preview, bool SavePreview, LibrarySortOrder? Sort = null);
 internal sealed record PlaybackDraft(string Identity, string Saved, WallpaperPresentation Draft);
 internal sealed record ManagerPlaybackHandoff(int Schema, string Id, string InstallationId, long CreatedUtcTicks,
-  string? Item, string? Presentation, PlaybackQueueSnapshot? Queue, PlaybackDraft[] Drafts)
+  string? Item, string? Presentation, PlaybackQueueSnapshot? Queue, PlaybackDraft[] Drafts,
+  [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WallpaperPresentation? RecoveredPresentation = null)
 {
   private const int Limit = 16 * 1024 * 1024;
   internal static string Digest(string value) =>
@@ -49,10 +51,12 @@ internal sealed record ManagerPlaybackHandoff(int Schema, string Id, string Inst
         InstallationId != ticket.InstallationId || !Guid.TryParseExact(InstallationId, "N", out _) ||
         (Item is not null && !ManagerUpdateProtocol.IsHash(Item)) ||
         (Presentation is not null && !ManagerUpdateProtocol.IsHash(Presentation)) || (Item is null) != (Presentation is null) ||
+        (RecoveredPresentation is not null && (Item is null || Queue is not null)) ||
         Drafts is null || Drafts.Length > WallpaperLibraryState.MaximumItems ||
         Drafts.Any(d => d is null || d.Draft is null || !ManagerUpdateProtocol.IsHash(d.Identity) || !ManagerUpdateProtocol.IsHash(d.Saved)) ||
         Drafts.Select(d => d.Identity).Distinct().Count() != Drafts.Length)
       throw new InvalidDataException("壁纸更新交接记录不完整。");
+    RecoveredPresentation?.Validate();
     foreach (var draft in Drafts) draft.Draft.Validate();
     if (Queue is { } list && (Item is null || !ManagerUpdateProtocol.IsHash(list.Group) || !ManagerUpdateProtocol.IsHash(list.Options) ||
         list.Ticks < 0 || list.Ticks > TimeSpan.FromSeconds(WallpaperGroupPlaylist.MaximumSeconds).Ticks ||
@@ -118,8 +122,14 @@ internal sealed partial class ManagerViewModel
     }
     var item = _service.ActiveSelection;
     if (item is null && drafts.Count == 0) return ticket;
+    // The decoder may have rolled back before the next status refresh. Keep
+    // checking preferences.json against the last submission, but restore the
+    // actual visible parameters without reviving the failed item's timer.
+    var rollback = item is not null && _service.PlaybackRollbackError is not null;
+    var visible = item is null ? null : _service.GetPresentation();
+    var submitted = rollback ? _service.LastSubmittedPresentation : visible;
     PlaybackQueueSnapshot? queue = null;
-    if (item is not null && _playback is { } active && active.Members.Contains(WallpaperLibraryState.KeyFor(item), StringComparer.OrdinalIgnoreCase) &&
+    if (!rollback && item is not null && _playback is { } active && active.Members.Contains(WallpaperLibraryState.KeyFor(item), StringComparer.OrdinalIgnoreCase) &&
         active.Options.HasSameOptions(SavedPlaylist(active.Group)))
     {
       var elapsed = active.WasSuspended || _service.PlaybackHoldReason is not null ? TimeSpan.Zero : PlaylistClock.GetElapsedTime(active.Stamp);
@@ -129,8 +139,8 @@ internal sealed partial class ManagerViewModel
         active.Preview is null ? null : ManagerPlaybackHandoff.Key(active.Preview.Key), active.Preview?.Parameters, active.Preview?.Save == true, active.Sort);
     }
     return new ManagerPlaybackHandoff(1, ticket.Id, ticket.InstallationId, ticket.CreatedUtcTicks,
-      item is null ? null : ManagerPlaybackHandoff.Identity(item), item is null ? null : ManagerPlaybackHandoff.Parameters(_service.GetPresentation()),
-      queue, drafts.ToArray()).Save(ticket);
+      item is null ? null : ManagerPlaybackHandoff.Identity(item), submitted is null ? null : ManagerPlaybackHandoff.Parameters(submitted),
+      queue, drafts.ToArray(), visible != submitted ? visible : null).Save(ticket);
   }
 
   private async Task ResumeUpdateAsync(string token)
@@ -176,8 +186,8 @@ internal sealed partial class ManagerViewModel
     }
     if (snapshot.Item is null) return;
     var item = library.SingleOrDefault(entry => ManagerPlaybackHandoff.Identity(entry) == snapshot.Item);
-    var presentation = _service.GetPresentation();
-    if (item is null || ManagerPlaybackHandoff.Parameters(presentation) != snapshot.Presentation || !_service.GetStatus().CodexRunning)
+    var stored = _service.GetPresentation();
+    if (item is null || ManagerPlaybackHandoff.Parameters(stored) != snapshot.Presentation || !_service.GetStatus().CodexRunning)
     {
       SetMessage("上次壁纸、参数或目标窗口已变化，请手动应用。", false);
       return;
@@ -212,15 +222,18 @@ internal sealed partial class ManagerViewModel
           }
           pending = new PlaybackSession(group.Id, options.Copy(), orderedKeys, keyNow, _lifetime.Token, PlaylistClock)
             { Sort = queue.Sort ?? SortOrder, DefaultParameters = DefaultPresentation, CurrentKey = keyNow,
-              SubmittedRevision = _draftRevision };
+              // A selection made during startup is a new request, even if it
+              // predates reconstruction of a shuffled session.
+              SubmittedRevision = SelectedWallpaper is null ? _draftRevision : -1 };
           pending.Order.Resume(keyNow, remaining);
           if (queue.PreviewKey is not null && queue.Preview is not null && byDigest.TryGetValue(queue.PreviewKey, out var previewKey))
             pending.Preview = new PlaylistPreview(previewKey, queue.Preview, queue.SavePreview);
           pending.Remaining = TimeSpan.FromTicks(Math.Min(queue.Ticks, pending.DurationFor(keyNow).Ticks));
           pending.Name = item.Name;
+          pending.CurrentParameters = snapshot.RecoveredPresentation ?? stored;
         }
       }
-      if (await ApplySnapshotAsync(item, presentation, token, ApplySource.Upgrade) != ApplyResult.Succeeded) return;
+      if (await ApplySnapshotAsync(item, snapshot.RecoveredPresentation ?? stored, token, ApplySource.Upgrade) != ApplyResult.Succeeded) return;
       if (pending is not null && !_disposed && !PlaylistRunning && version == _playlistSettingsVersion && intent == _playbackIntent)
       {
         pending.Stamp = PlaylistClock.GetTimestamp();

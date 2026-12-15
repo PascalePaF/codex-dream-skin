@@ -4,7 +4,8 @@ internal enum PlaylistParameterChoice { Ask, Preview, Saved, Direct }
 
 internal sealed class PlaylistEntry(WallpaperItem item, bool included, Action<PlaylistEntry, bool> change) : ObservableState
 {
-  public string Name => item.Name;
+  internal WallpaperItem Item { get; } = item;
+  public string Name => Item.Name;
   public string Key { get; } = WallpaperLibraryState.KeyFor(item);
   private bool _included = included;
   public bool Included { get => _included; set { if (value != _included) change(this, value); } }
@@ -34,7 +35,7 @@ internal sealed partial class ManagerViewModel
   internal TimeSpan? ActivePlaylistRemaining => _playback?.Remaining;
   public bool PlaylistRunning => _requestedPlayback is not null || _playback is not null;
   public bool CanEditPlaylist => PlaylistEditorActive && !_playlistLoading && !IsUpdateReserved;
-  public bool CanApplyPlaylist => CanEditPlaylist && !HasIntervalError && !_stoppingGeneration && !IsApplying && !_playlistSwitching && !IsCacheBusy && _playlistEntries.Any(entry => entry.Included);
+  public bool CanApplyPlaylist => CanEditPlaylist && CanSelectLibraryItems && !HasIntervalError && !_stoppingGeneration && !IsApplying && !_playlistSwitching && !IsCacheBusy && _playlistEntries.Any(entry => entry.Included);
   public string PlaylistStatus
   {
     get => _playlistFeedback ?? _playlistStatus;
@@ -135,12 +136,7 @@ internal sealed partial class ManagerViewModel
       var items = await LoadGroupForPlaybackAsync(groupId, scan.Token, SortOrder);
       scan.Token.ThrowIfCancellationRequested();
       if (groupId != PlaylistTargetId || !ReferenceEquals(_playlistScan, scan)) return;
-      var keys = SelectedPlaylist.Members?.ToHashSet(StringComparer.OrdinalIgnoreCase);
-      var previousDetailKey = PlaylistDetail?.Key;
-      _playlistEntries = items.Select(item => new PlaylistEntry(item, keys?.Contains(WallpaperLibraryState.KeyFor(item)) ?? true,
-        SetPlaylistMember)).ToArray();
-      Changed(nameof(PlaylistEntries));
-      PlaylistDetail = _playlistEntries.FirstOrDefault(row => string.Equals(row.Key, previousDetailKey, StringComparison.OrdinalIgnoreCase));
+      SetPlaylistEntries(items);
     }
     catch (OperationCanceledException) when (scan.IsCancellationRequested) { }
     catch (Exception error)
@@ -173,9 +169,41 @@ internal sealed partial class ManagerViewModel
         LibraryOriginFilter.All, sort, false, Array.Empty<string>()).ToArray();
     }, token);
   }
+  // The complete, sorted library is the authoritative order for the next Apply.
+  // Reuse it when available, even when only on-disk contents/timestamps changed.
+  // Filtered results never trim an active queue or its editable membership.
+  private void SyncPlaylistWithLibrary(bool complete)
+  {
+    if (!PlaylistEditorActive || PlaylistTargetId is null) return;
+    if (!complete)
+    {
+      RefreshPlaylistPanelIfNeeded();
+      return;
+    }
+    _playlistScan?.Cancel();
+    _playlistScan = null;
+    _playlistLoading = false;
+    _playlistListingVersion = _playlistSettingsVersion;
+    SetPlaylistEntries(Wallpapers.Select(card => card.Item));
+    if (_pendingPlaylistPreview is { } pending && !_playlistEntries.Any(row =>
+        row.Included && StringComparer.OrdinalIgnoreCase.Equals(row.Key, pending.Key))) DismissPlaylistChoice();
+    NotifyPlaylistAvailability();
+  }
+  private void SetPlaylistEntries(IEnumerable<WallpaperItem> items)
+  {
+    var keys = SelectedPlaylist.Members?.ToHashSet(StringComparer.OrdinalIgnoreCase);
+    var entries = items.Select(item => new PlaylistEntry(item, keys?.Contains(WallpaperLibraryState.KeyFor(item)) ?? true,
+      SetPlaylistMember)).ToArray();
+    if (entries.Length == _playlistEntries.Count && entries.Zip(_playlistEntries).All(pair =>
+      pair.First.Key == pair.Second.Key && pair.First.Name == pair.Second.Name && pair.First.Included == pair.Second.Included)) return;
+    var previousDetailKey = PlaylistDetail?.Key;
+    _playlistEntries = entries;
+    Changed(nameof(PlaylistEntries));
+    PlaylistDetail = _playlistEntries.FirstOrDefault(row => string.Equals(row.Key, previousDetailKey, StringComparison.OrdinalIgnoreCase));
+  }
   private void NotifyPlaylistAvailability()
   {
-    Changed(nameof(CanApplyPreview)); Changed(nameof(PreviewGroupSummary));
+    Changed(nameof(CanApplyPreview)); Changed(nameof(PlaybackStartLabel)); Changed(nameof(PreviewGroupSummary));
     Changed(nameof(PreviewExcluded)); Changed(nameof(PreviewApplyHint)); Changed(nameof(GroupCommandLabel));
     Changed(nameof(CanEditPlaylist)); Changed(nameof(CanApplyPlaylist)); Changed(nameof(CanApply));
     NotifyLookActions();
@@ -264,6 +292,23 @@ internal sealed partial class ManagerViewModel
     NotifyPlaylistChanges();
     return true;
   }
+  // Editing a duration or toggling a checkbox alone never changes the start.
+  // This explicit command can also target a member hidden by search or paging.
+  internal void ChoosePlaylistStart()
+  {
+    if (!CanEditPlaylist || !CanSelectLibraryItems || IsCacheBusy ||
+        PlaylistDetail is not { } entry || !_playlistEntries.Contains(entry)) return;
+    if (!entry.Included) entry.Included = true;
+    if (!entry.Included) return;
+    var card = Wallpapers.FirstOrDefault(c => StringComparer.OrdinalIgnoreCase.Equals(c.Key, entry.Key));
+    if (card is not null) MoveLibraryPage(Wallpapers.IndexOf(card) / LibraryPageSize + 1);
+    else card = new WallpaperCard(entry.Item, WallpaperThumbnailSource.FromCatalog(entry.Item));
+    ReaffirmPlaylistStart(card);
+    SelectedWallpaper = card;
+    DismissPlaylistChoice();
+    NotifyPlaybackSummary();
+  }
+
   private void SetPlaylistMember(PlaylistEntry entry, bool include)
   {
     if (!_playlistEntries.Contains(entry)) return;
@@ -272,7 +317,10 @@ internal sealed partial class ManagerViewModel
       ? new HashSet<string>(existing, StringComparer.OrdinalIgnoreCase)
       : _playlistEntries.Select(row => row.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
     if (include) members.Add(entry.Key); else members.Remove(entry.Key);
-    if (EditPlaylist(list => list.Members = members.ToList())) entry.Mark(include);
+    // Rechecking the last excluded card is equivalent to Select All. A
+    // snapshot of today's keys would silently exclude tomorrow's imports.
+    var all = include && members.Count == _playlistEntries.Count && _playlistEntries.All(row => members.Contains(row.Key));
+    if (EditPlaylist(list => list.Members = all ? null : members.ToList())) entry.Mark(include);
     else entry.RestoreCheckbox();
     NotifyPlaylistAvailability();
   }
@@ -292,7 +340,9 @@ internal sealed partial class ManagerViewModel
     internal readonly string[] Members = members;
     internal readonly string? StartKey = preferred;
     internal long SubmittedRevision { get; init; }
+    internal WallpaperPresentation? SubmittedParameters { get; init; }
     internal string? CurrentKey;
+    internal WallpaperPresentation? CurrentParameters;
     internal bool ReplacePaused { get; set; }
     internal LibrarySortOrder Sort { get; init; }
     internal readonly PlaylistOrder Order = new(options.Mode, preferred, Random.Shared, previous);
@@ -329,14 +379,18 @@ internal sealed partial class ManagerViewModel
   // It is an explicit start request, unlike pressing Apply again by itself.
   internal void ReaffirmPlaylistStart(WallpaperCard card)
   {
-    if (!ReferenceEquals(card, SelectedWallpaper) || !CanContinueShuffle) return;
+    if (!ReferenceEquals(card, SelectedWallpaper) ||
+        (_playback?.Options.Mode != PlaylistMode.Shuffle && _requestedPlayback?.Options.Mode != PlaylistMode.Shuffle)) return;
     _draftRevision++;
     NotifyPlaybackSummary();
   }
 
-  private bool CanContinueShuffle => PlaylistMode == PlaylistMode.Shuffle &&
+  private bool CanContinueShuffle => CanResumeShuffle(SelectedWallpaper is null ? null : _draft);
+  private bool CanResumeShuffle(WallpaperPresentation? parameters) => PlaylistMode == PlaylistMode.Shuffle &&
+    _service.PlaybackRollbackError is null &&
     _playback is { Options.Mode: PlaylistMode.Shuffle } active &&
-    active.Group == PlaylistTargetId && active.SubmittedRevision == _draftRevision && !HasPlaylistChanges &&
+    active.Group == PlaylistTargetId && active.SubmittedRevision == _draftRevision && active.SubmittedParameters == parameters &&
+    !HasPlaylistChanges && active.Options.HasSameOptions(SelectedPlaylist) &&
     active.CurrentKey is not null && StringComparer.OrdinalIgnoreCase.Equals(active.CurrentKey, _currentWallpaperKey) &&
     active.Members.SequenceEqual(_playlistEntries.Where(row => row.Included).Select(row => row.Key), StringComparer.OrdinalIgnoreCase);
 
@@ -365,8 +419,7 @@ internal sealed partial class ManagerViewModel
     }
     if ((choice is PlaylistParameterChoice.Ask or PlaylistParameterChoice.Direct) && selected is not null && members.Contains(selected, StringComparer.OrdinalIgnoreCase))
     {
-      WallpaperPresentation saved;
-      lock (_presentationGate) saved = _presentations.GetValueOrDefault(selected, DefaultPresentation);
+      var saved = SavedParametersFor(selected);
       if (choice == PlaylistParameterChoice.Direct || _draft != saved)
       {
         var snapshot = new PlaylistPreview(selected, _draft, SaveParametersOnApply);
@@ -389,15 +442,22 @@ internal sealed partial class ManagerViewModel
     var start = selected;
     if (options.Mode == PlaylistMode.RepeatOne && start is null && current is not null &&
         members.Contains(current, StringComparer.OrdinalIgnoreCase)) start = current;
-    var sameShuffle = CanContinueShuffle && current is not null;
+    var preview = choice is PlaylistParameterChoice.Preview or PlaylistParameterChoice.Direct ? pending : null;
+    var submitted = selected is null ? null : preview?.Parameters ?? SavedParametersFor(selected);
+    var sameShuffle = CanResumeShuffle(submitted) && current is not null;
     if (sameShuffle) start = null;
     var request = new PlaybackSession(group, options, members, start, _lifetime.Token, PlaylistClock, current)
-      { Preview = choice is PlaylistParameterChoice.Preview or PlaylistParameterChoice.Direct ? pending : null,
+      { Preview = preview, SubmittedParameters = submitted,
         DefaultParameters = DefaultPresentation, Sort = SortOrder, SubmittedRevision = _draftRevision,
         ReplacePaused = IsPaused };
     // A repeated click in Shuffle advances the same bag. Copy it so a failed
     // replacement cannot consume a member of the running session.
-    if (sameShuffle) request.Order.Resume(current!, _playback!.Order.RemainingKeys);
+    if (sameShuffle)
+    {
+      request.Order.Resume(current!, _playback!.Order.RemainingKeys);
+      request.Retry = _playback.Retry;
+      if (selected is null) request.Preview = _playback.Preview;
+    }
     _requestedPlayback = request;
     SetPlaylistFeedback(null);
     PlaylistStatus = "正在准备播放…";
@@ -409,6 +469,12 @@ internal sealed partial class ManagerViewModel
     if (session is null) return;
     session.Lifetime.Cancel();
     session.Lifetime.Dispose();
+  }
+  internal void StopPlaylistManually()
+  {
+    NotifyManualWallpaperAction();
+    _playbackIntent++;
+    StopPlaylist();
   }
   internal void StopPlaylist(string? message = null)
   {
@@ -454,11 +520,19 @@ internal sealed partial class ManagerViewModel
     return request is { ReplacePaused: true } && ReferenceEquals(request, _requestedPlayback)
       ? _service.PlaybackHoldForReplacement : _service.PlaybackHoldReason;
   }
+  private bool StopOnPlaybackRollback(PlaybackSession session)
+  {
+    if (!ReferenceEquals(session, _playback) || _service.PlaybackRollbackError is not { } rollback) return false;
+    EndPlaylistSession(session, "轮播已停止 · " + rollback);
+    SyncPlayingWallpaper(rollback);
+    return true;
+  }
   private async Task AdvancePlaylistAsync(PlaybackSession session, CancellationToken token)
   {
     var switching = false;
     try
     {
+      if (StopOnPlaybackRollback(session)) return;
       var now = PlaylistClock.GetTimestamp();
       var elapsed = PlaylistClock.GetElapsedTime(session.Stamp, now);
       session.Stamp = now;
@@ -466,14 +540,19 @@ internal sealed partial class ManagerViewModel
       {
         session.WasSuspended = true; PlaylistStatus = hold; return;
       }
-      if (!session.WasSuspended) session.Remaining -= elapsed;
+      // Losing the native target window destroys its underlay. Recover the
+      // submitted frame before advancing, without charging disconnected time.
+      var reconnect = ReferenceEquals(session, _playback) && session.CurrentKey is not null &&
+        session.Remaining > TimeSpan.Zero && _service.CurrentSelection is null;
+      if (!session.WasSuspended && !reconnect) session.Remaining -= elapsed;
       session.WasSuspended = false;
-      if (session.Remaining > TimeSpan.Zero) { PlaylistStatus = "正在播放 · " + session.Name; return; }
+      if (!reconnect && session.Remaining > TimeSpan.Zero) { PlaylistStatus = "正在播放 · " + session.Name; return; }
 
       switching = _playlistSwitching = true; NotifyPlaylistAvailability();
       var version = _playlistSettingsVersion;
       var items = await LoadGroupForPlaybackAsync(session.Group, token);
       token.ThrowIfCancellationRequested();
+      if (StopOnPlaybackRollback(session)) return;
       // A deletion, reimport or group edit may have occurred during enumeration.
       // Read the current snapshot on the next tick instead of applying a stale member.
       if (version != _playlistSettingsVersion || PlaylistHoldReason(session) is not null) return;
@@ -488,7 +567,9 @@ internal sealed partial class ManagerViewModel
         return;
       }
       var keys = session.Members.Where(eligible.ContainsKey).ToArray();
-      var next = session.Retry is { } retry && keys.Contains(retry, StringComparer.OrdinalIgnoreCase) ? retry : session.Order.Next(keys);
+      reconnect = reconnect && eligible.ContainsKey(session.CurrentKey!);
+      var next = reconnect ? session.CurrentKey :
+        session.Retry is { } retry && eligible.ContainsKey(retry) ? retry : session.Order.Next(keys);
       session.Retry = null;
       if (next is null)
       {
@@ -506,8 +587,9 @@ internal sealed partial class ManagerViewModel
       var item = eligible[next];
       var preview = session.Preview is { } candidate && StringComparer.OrdinalIgnoreCase.Equals(candidate.Key, next) ? candidate : null;
       WallpaperPresentation presentation;
-      lock (_presentationGate) presentation = preview?.Parameters ??
+      lock (_presentationGate) presentation = (reconnect ? session.CurrentParameters : null) ?? preview?.Parameters ??
         _presentations.GetValueOrDefault(next, session.DefaultParameters ?? DefaultPresentation);
+      presentation = ForSource(item.ProjectType, presentation);
       var result = await ApplySnapshotAsync(item, presentation, token, ApplySource.Playlist);
       token.ThrowIfCancellationRequested();
       if (result != ApplyResult.Succeeded)
@@ -524,13 +606,16 @@ internal sealed partial class ManagerViewModel
         return;
       }
       // Save the submitted snapshot once. Never read a newer editor draft.
-      if (session.Preview is { Save: true } submitted)
+      if (preview is { Save: true } submitted)
       {
         session.Preview = submitted with { Save = false };
         if (eligible.TryGetValue(submitted.Key, out var target)) SaveAppliedPresentation(target, submitted.Parameters);
       }
       session.CurrentKey = next;
-      session.Name = item.Name; session.Remaining = session.DurationFor(next); session.Stamp = PlaylistClock.GetTimestamp();
+      session.CurrentParameters = presentation;
+      session.Name = item.Name;
+      if (!reconnect) session.Remaining = session.DurationFor(next);
+      session.Stamp = PlaylistClock.GetTimestamp();
       PlaylistStatus = "正在播放 · " + item.Name;
       if (ReferenceEquals(_requestedPlayback, session)) CommitPlayingGroup(session);
       else NotifyPlaybackSummary();
