@@ -1,0 +1,137 @@
+<UserControl x:Class="CodexDreamSkin.Manager.PresentationPresetsPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Foreground="{DynamicResource TextBrush}" DataContextChanged="OnModelChanged">
+  <UserControl.Resources>
+    <BooleanToVisibilityConverter x:Key="ShowWhenTrue" />
+  </UserControl.Resources>
+  <StackPanel>
+    <Grid Height="30">
+      <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+      <TextBlock x:Name="ParameterStatus" Text="{Binding ParameterSaveStatus}" ToolTip="{Binding ParameterSaveHint}"
+                 AutomationProperties.HelpText="{Binding ParameterSaveHint}" AutomationProperties.LiveSetting="Polite"
+                 TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontSize="12">
+        <TextBlock.Style>
+          <Style TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+            <Style.Triggers>
+              <DataTrigger Binding="{Binding ParameterSaveFailed}" Value="True">
+                <Setter Property="Foreground" Value="{DynamicResource ErrorBrush}" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+              </DataTrigger>
+            </Style.Triggers>
+          </Style>
+        </TextBlock.Style>
+      </TextBlock>
+      <Button x:Name="RestoreParametersButton" Grid.Column="1" Style="{DynamicResource QuietButton}"
+              Content="还原" FontSize="12" Padding="5,0" Margin="3,0" IsEnabled="{Binding CanRestoreParameters}"
+              ToolTip="载入这张壁纸上次保存的参数" AutomationProperties.Name="还原这张壁纸的参数" Click="Restore" />
+      <ToggleButton x:Name="PresetsToggle" Grid.Column="2" Padding="5,0" AutomationProperties.Name="参数预设"
+                    IsEnabled="{Binding CanEditParameters}" Checked="Expand" Unchecked="Collapse">
+        <StackPanel Orientation="Horizontal">
+          <TextBlock Text="参数预设" FontSize="12" Foreground="{DynamicResource BrandTextBrush}" />
+          <Path Data="M 1,1 L 5,5 L 9,1" Width="10" Height="6" VerticalAlignment="Center" Margin="6,0,0,0"
+                Stroke="{DynamicResource BrandTextBrush}" StrokeThickness="1.5" StrokeLineJoin="Round"
+                StrokeStartLineCap="Round" StrokeEndLineCap="Round" RenderTransformOrigin="0.5,0.5">
+            <Path.Style>
+              <Style TargetType="Path">
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding IsChecked, ElementName=PresetsToggle}" Value="True">
+                    <Setter Property="RenderTransform"><Setter.Value><RotateTransform Angle="180" /></Setter.Value></Setter>
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </Path.Style>
+          </Path>
+        </StackPanel>
+      </ToggleButton>
+    </Grid>
+    <Border Margin="0,4,0,4" Padding="8" CornerRadius="9" BorderThickness="1"
+            BorderBrush="{DynamicResource LineBrush}" Background="{DynamicResource CardSurfaceBrush}"
+            Visibility="{Binding IsChecked, ElementName=PresetsToggle, Converter={StaticResource ShowWhenTrue}}"
+            IsEnabled="{Binding CanEditParameters}">
+      <Grid>
+        <StackPanel x:Name="PresetEditor">
+          <StackPanel Margin="0,0,0,8" Visibility="{Binding HasItems, ElementName=PresetChoice, Converter={StaticResource ShowWhenTrue}}">
+            <ComboBox x:Name="PresetChoice" ItemsSource="{Binding ParameterPresetNames}" IsSynchronizedWithCurrentItem="False"
+                      AutomationProperties.Name="选择参数预设" ToolTip="{Binding SelectedItem, RelativeSource={RelativeSource Self}}">
+              <ComboBox.ItemTemplate>
+                <DataTemplate>
+                  <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" ToolTip="{Binding}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+            <Grid Margin="0,6,0,0" Height="30">
+              <Grid.Style>
+                <Style TargetType="Grid">
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding SelectedItem, ElementName=PresetChoice}" Value="{x:Null}">
+                      <Setter Property="IsEnabled" Value="False" />
+                    </DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </Grid.Style>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="1.5*" /><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
+              <Button x:Name="UsePresetButton" Content="载入预览" FontSize="12" Padding="2,0" Margin="0,0,3,0"
+                      ToolTip="将所选预设载入当前预览，点击「应用」后生效" Click="UsePreset" />
+              <Button x:Name="OverwritePresetButton" Grid.Column="1" Content="覆盖" FontSize="12" Padding="2,0"
+                      Margin="3,0" ToolTip="用当前预览参数覆盖所选预设" Click="OverwritePreset" />
+              <Button x:Name="DeletePresetButton" Grid.Column="2" Content="删除" FontSize="12" Padding="2,0"
+                      Margin="3,0,0,0" Foreground="{DynamicResource ErrorBrush}" ToolTip="删除所选预设" Click="DeletePreset" />
+            </Grid>
+          </StackPanel>
+          <Grid Height="32">
+            <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+            <TextBox x:Name="PresetNameInput" MaxLength="32" Padding="8,3" AutomationProperties.Name="新预设名称"
+                     ToolTip="输入预设名称，最多 32 个字符" KeyDown="NameKeyDown" />
+            <TextBlock Text="新预设名称" FontSize="12" Margin="9,0,0,0" Foreground="{DynamicResource MutedBrush}" IsHitTestVisible="False">
+              <TextBlock.Style>
+                <Style TargetType="TextBlock">
+                  <Setter Property="VerticalAlignment" Value="Center" />
+                  <Setter Property="Visibility" Value="Collapsed" />
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding Text, ElementName=PresetNameInput}" Value="">
+                      <Setter Property="Visibility" Value="Visible" />
+                    </DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </TextBlock.Style>
+            </TextBlock>
+            <Button x:Name="SavePresetButton" Grid.Column="1" Content="保存预设" Margin="6,0,0,0" FontSize="12" Padding="8,0"
+                    ToolTip="保存当前预览的整套参数，供其他壁纸使用" Click="SavePreset" />
+          </Grid>
+          <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,10" />
+          <DockPanel Margin="0,0,0,6">
+            <TextBlock Text="默认参数" FontSize="12" FontWeight="SemiBold" />
+            <TextBlock HorizontalAlignment="Right" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}">
+              <TextBlock.Style>
+                <Style TargetType="TextBlock">
+                  <Setter Property="Text" Value="出厂默认" />
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding HasCustomDefault}" Value="True"><Setter Property="Text" Value="自定义" /></DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </TextBlock.Style>
+            </TextBlock>
+          </DockPanel>
+          <Grid Height="30">
+            <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /><ColumnDefinition Width=".7*" /></Grid.ColumnDefinitions>
+            <Button x:Name="UseDefaultButton" Content="载入默认" FontSize="12" Padding="2,0" Margin="0,0,3,0"
+                    ToolTip="将默认参数载入当前预览" Click="UseDefault" />
+            <Button x:Name="SetDefaultButton" Grid.Column="1" Content="设为默认" FontSize="12" Padding="2,0" Margin="3,0"
+                    ToolTip="将当前预览参数设为未单独调整过的壁纸的默认值" Click="SetDefault" />
+            <Button x:Name="ResetDefaultButton" Grid.Column="2" Content="重置" FontSize="12" Padding="2,0" Margin="3,0,0,0"
+                    ToolTip="恢复出厂默认参数" IsEnabled="{Binding HasCustomDefault}" Click="ResetDefault" />
+          </Grid>
+        </StackPanel>
+        <StackPanel x:Name="PresetConfirmation" Visibility="Collapsed">
+          <TextBlock x:Name="ConfirmMessage" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+          <UniformGrid Columns="2" Margin="0,10,0,0" Height="32">
+            <Button x:Name="CancelPresetButton" Content="取消" Padding="3,0" Margin="0,0,3,0" Click="Cancel" />
+            <Button x:Name="ConfirmPresetButton" Padding="3,0" Margin="3,0,0,0" Click="Confirm" />
+          </UniformGrid>
+        </StackPanel>
+      </Grid>
+    </Border>
+  </StackPanel>
+</UserControl>

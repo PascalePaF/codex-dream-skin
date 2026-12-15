@@ -646,7 +646,8 @@
             <TextBlock x:Name="PlaybackDetail" Foreground="{DynamicResource MutedBrush}" Visibility="Collapsed"
                        FontSize="12" TextWrapping="Wrap" Margin="0,5,0,0" />
           </StackPanel>
-          <StackPanel x:Name="AppButtons" Margin="0,12,0,0">
+          <local:PresentationPresetsPanel x:Name="PreviewPresets" Margin="0,8,0,0" />
+          <StackPanel x:Name="AppButtons" Margin="0,8,0,0">
             <Button x:Name="ApplyButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE73E;" Content="{Binding PreviewApplyLabel}" Style="{StaticResource PrimaryButton}" Height="47" FontSize="14" IsEnabled="{Binding CanApplyPreview}" Click="OnApply"
                     ToolTip="{Binding PreviewApplyHint}" />
             <Button x:Name="PauseButton" ContentTemplate="{StaticResource ActionWithIcon}" Height="41" Margin="0,9,0,0" FontSize="14" IsEnabled="{Binding CanPause}" Click="OnTogglePause">
@@ -981,8 +982,10 @@
               <Grid Margin="0,22,0,0"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="144" /></Grid.ColumnDefinitions>
                 <TextBlock Text="关闭主窗口时" /><ComboBox x:Name="CloseBehaviorSelector" Grid.Column="1" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedValue="{Binding CloseToTray, Mode=TwoWay}" />
               </Grid>
-              <CheckBox x:Name="SaveParametersCheck" Content="应用后保存每张壁纸的参数"
+              <CheckBox x:Name="SaveParametersCheck" Content="自动保存每张壁纸的调整"
                         IsChecked="{Binding SaveParametersOnApply, Mode=TwoWay}" Margin="0,16,0,0" />
+              <TextBlock Text="退出后保留预览草稿，点击应用才改变壁纸。关闭后保留原有记录。"
+                         Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,8,0,0" />
               <local:DraftNumberSlider x:Name="UndoHistoryLimitEditor" Label="历史记录上限" Minimum="1" Maximum="100"
                   Step="1" DecimalPlaces="0" Suffix=" 步" Value="{Binding UndoHistoryLimit, Mode=TwoWay}"
                   Margin="0,24,0,0" MaxWidth="340" HorizontalAlignment="Stretch" ValidationFailed="OnAdvancedValidationFailed" />

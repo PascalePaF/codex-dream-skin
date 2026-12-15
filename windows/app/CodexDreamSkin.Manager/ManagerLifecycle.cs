@@ -17,7 +17,7 @@ internal sealed partial class ManagerViewModel
     _updateReserved = true;
     Changed(nameof(IsUpdateReserved)); Changed(nameof(CanEnqueueImports)); Changed(nameof(CanEditLibrary)); ApplyAvailabilityChanged(); NotifyMaintenanceAvailability();
     FinishSettingsEdit();
-    if (FlushPresentationProfiles() is not { } failure) return true;
+    if ((FlushPresentationProfiles() ?? FlushEditorMemory()) is not { } failure) return true;
     ReleaseUpdateReservation(); ReportError(failure); return false;
   }
   internal void ReleaseUpdateReservation()
@@ -48,7 +48,9 @@ public partial class ManagerWindow
     }
     _viewModel.InitializeUpdates(CanInstallUpdate, ReserveUpdateAsync, ReleaseUpdateReservation);
   }
-  internal string? PendingEditorPrompt => SchedulePanel.HasPendingTextEdit
+  internal string? PendingEditorPrompt => PreviewPresets.HasPendingTextEdit || AdvancedPanel.AdvancedPresets.HasPendingTextEdit
+    ? "请先保存或取消正在编辑的参数预设。"
+    : SchedulePanel.HasPendingTextEdit
     ? "请先在「定时壁纸」保存或重置正在编辑的计划。"
     : MigrationPanel.HasPendingPreview ? "请先在「配置迁移」完成或取消当前操作。" : null;
   private bool CanInstallUpdate()

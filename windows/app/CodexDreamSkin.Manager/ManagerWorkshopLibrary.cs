@@ -143,6 +143,7 @@ internal sealed partial class ManagerViewModel
 
   private void AppendMissingGroups()
   {
+    var previousCount = Groups.Count;
     var desired = WallpaperLibraryState.GetOrderedGroups(_settings);
     for (var index = 0; index < desired.Count; index++)
     {
@@ -150,6 +151,7 @@ internal sealed partial class ManagerViewModel
       if (Groups.All(existing => existing.Id != group.Id))
         Groups.Insert(Math.Min(index, Groups.Count), new LibraryGroup(group.Id, group.Name));
     }
+    if (Groups.Count != previousCount) RefreshPreviewGroups();
   }
 
   private static WallpaperEngineItem ToEngineItem(WallpaperItem card)
@@ -166,6 +168,9 @@ internal sealed partial class ManagerViewModel
   {
     lock (_presentationGate)
     {
+      if (!_presentations.ContainsKey(sourceKey) && _editorMemory.Drafts.TryGetValue(movieKey, out var draft) &&
+          _editorMemory.Drafts.TryAdd(sourceKey, draft with { MediaMode = WallpaperMediaMode.Motion }))
+        EditorMemoryChanged();
       if (_presentations.TryGetValue(movieKey, out var legacy) && !_presentations.ContainsKey(sourceKey))
       {
         _presentations.Add(sourceKey, legacy with { MediaMode = WallpaperMediaMode.Motion });
@@ -174,7 +179,7 @@ internal sealed partial class ManagerViewModel
     }
     // Persist profile first so a failed write leaves the old library entry and
     // its only saved parameters reachable. Existing scene profiles win.
-    if (FlushPresentationProfiles() is { } error) throw error;
+    if ((FlushPresentationProfiles() ?? FlushEditorMemory()) is { } error) throw error;
   }
 
   private static void MergeLegacyVideoEntry(AppSettings settings, string source, string movie)

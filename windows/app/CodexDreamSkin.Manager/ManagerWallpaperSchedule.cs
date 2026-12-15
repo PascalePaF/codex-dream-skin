@@ -178,7 +178,7 @@ internal sealed partial class ManagerViewModel
       var key = WallpaperLibraryState.KeyFor(item);
       WallpaperPresentation parameters;
       if (entry.GroupId is null) parameters = entry.Presentation();
-      else lock (_presentationGate) parameters = _presentations.GetValueOrDefault(key, WallpaperPresentation.Default);
+      else parameters = SavedParametersFor(key);
 
       // Do not replace an active playlist or its remaining interval until the
       // native host has accepted the replacement. Never alter the preview draft.

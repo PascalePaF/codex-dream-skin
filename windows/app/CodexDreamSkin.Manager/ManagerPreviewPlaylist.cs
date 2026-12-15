@@ -20,6 +20,8 @@ internal sealed partial class ManagerViewModel
     {
       if (value is null || _previewGroupId == value || (value.Length != 0 && !Groups.Any(g => g.Id == value))) return;
       _previewGroupId = value;
+      _editorMemory.PreviewGroupId = value;
+      EditorMemoryChanged();
       Changed();
       Changed(nameof(UsePreviewGroup));
       Changed(nameof(PreviewApplyLabel));

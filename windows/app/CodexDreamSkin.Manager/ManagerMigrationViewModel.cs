@@ -151,7 +151,7 @@ internal sealed partial class ManagerViewModel
         if (!_presentations.TryAdd(key, value)) continue;
         // A dirty draft and its undo chain always stay in the editor.
         if (!_presentationHistories.TryGetValue(key, out var history) || history.IsEditing || history.CanUndo ||
-            history.CanRedo || history.Current != WallpaperPresentation.Default) continue;
+            history.CanRedo || history.Current != DefaultPresentation || _editorMemory.Drafts.ContainsKey(key)) continue;
         _presentationHistories[key] = new WallpaperEditHistory(value, UndoHistoryLimit);
         if (string.Equals(_presentationKey, key, StringComparison.OrdinalIgnoreCase))
         { _draft = value; refreshDraft = true; }

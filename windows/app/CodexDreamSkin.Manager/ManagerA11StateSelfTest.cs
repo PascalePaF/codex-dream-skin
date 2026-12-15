@@ -175,14 +175,15 @@ internal static class ManagerA11StateSelfTest
       model.SelectedWallpaper = f.B; await model.ApplyAsync();
       Require(f.ReadProfiles()[f.A.Item.Path] == savedA && f.ReadProfiles()[f.B.Item.Path] == savedB, "Apply did not persist the two independent snapshots.");
       model.SelectedWallpaper = f.C; model.BeginSettingsEdit(); model.Blacks = -42;
-      // C only has a draft. Closing cannot replace its default with this value.
+      // C's draft reopens without creating an applied profile or a new undo step.
     }
     using var reopened = new Fixture(runtime, root); await reopened.Initialize();
     reopened.Model.SelectedWallpaper = reopened.A;
     Require(reopened.Model.DraftPresentation == savedA && !reopened.Model.CanUndo && !reopened.Model.CanRedo, "A's draft failed to restart independently or session history was serialized.");
     reopened.Model.SelectedWallpaper = reopened.B; Require(reopened.Model.DraftPresentation == savedB, "B's profile was overwritten at exit.");
     reopened.Model.SelectedWallpaper = reopened.C;
-    Require(reopened.Model.DraftPresentation == WallpaperPresentation.Default && !reopened.Model.CanUndo, "Dispose committed an unapplied draft or copied another wallpaper's values.");
+    Require(reopened.Model.DraftPresentation == (WallpaperPresentation.Default with { Blacks = -42 }) && !reopened.Model.CanUndo &&
+      !reopened.ReadProfiles().ContainsKey(reopened.C.Item.Path), "Closing lost C's preview or committed it as an applied profile.");
   }
   private static async Task Capacity(RuntimeProvisioner runtime, string root)
   {

@@ -73,6 +73,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     _previewSurface.AllowAudio = false;
     _previewSurface.SetPlaybackPolicy(viewModel.EffectiveLowGpuPlayback, viewModel.AdaptivePlayback);
     InitializeComponent();
+    PreviewPresets.CommitEdits = AdvancedPanel.AdvancedPresets.CommitEdits = CommitWallpaperEdits;
     InitializePreviewResources();
     Deactivated += (_, _) => SetComparingOriginal(false);
     RefreshCanvasTools();

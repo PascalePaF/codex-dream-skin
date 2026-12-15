@@ -32,7 +32,7 @@ internal sealed partial class ManagerViewModel
     if (_disposed || !CanEditLibrary) return false;
     FinishSettingsEdit();
     if (_presentationHistories.TryGetValue(card.Key, out var history)) _copiedLook = history.Current;
-    else lock (_presentationGate) _copiedLook = _presentations.GetValueOrDefault(card.Key, WallpaperPresentation.Default);
+    else _copiedLook = InitialParametersFor(card.Key);
     NotifyLookActions();
     return true;
   }
