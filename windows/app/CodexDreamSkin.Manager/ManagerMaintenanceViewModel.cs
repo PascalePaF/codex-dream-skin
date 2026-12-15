@@ -113,7 +113,7 @@ internal sealed partial class ManagerViewModel
     if (value) Volatile.Write(ref _cacheIdle, new(TaskCreationOptions.RunContinuationsAsynchronously));
     _cacheBusy = value;
     if (!value) _cacheIdle.TrySetResult();
-    Changed(nameof(IsCacheBusy)); Changed(nameof(CanEditLibrary)); NotifyMaintenanceAvailability(); ApplyAvailabilityChanged();
+    Changed(nameof(IsCacheBusy)); Changed(nameof(CanEditLibrary)); NotifyMaintenanceAvailability(); ApplyAvailabilityChanged(); NotifyParameterState();
   }
   private async Task<string[]> CacheProtectionAsync(CancellationToken token)
   {

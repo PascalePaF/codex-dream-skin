@@ -38,7 +38,7 @@ internal sealed partial class ManagerViewModel
     if (applied != _draft)
     {
       FinishSettingsEdit();
-      SetDraft(applied, notifyAll: true);
+      SetDraft(applied, notifyAll: true, remember: false);
       SetMessage("已预览当前应用的参数，按 Ctrl+Z 可找回刚才的调整。");
     }
     return card;

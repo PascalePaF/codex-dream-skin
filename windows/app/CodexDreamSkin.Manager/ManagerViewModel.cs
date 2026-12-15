@@ -226,7 +226,11 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     _presentationStore = new WallpaperPresentationProfiles(Path.Combine(service.NativeDataRoot, "wallpaper-presentations.json"));
     try { _presentations = _presentationStore.Load(); }
     catch (Exception error) { _presentationLoadError = error; }
+    _editorFile = new(Path.Combine(service.NativeDataRoot, EditorMemory.FileName));
+    try { _editorMemory = _editorFile.Load(EditorMemory.Load); }
+    catch (Exception error) { _editorError = error; _editorMemory = new(); }
     RefreshGroups();
+    RestorePlaylistMemory();
   }
 
   public static IReadOnlyList<FitChoice> FitChoices { get; } = new[]
@@ -394,7 +398,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     get => _draft.PauseOnBattery;
     set => SetDraft(_draft with { PauseOnBattery = value });
   }
-  private void SetDraft(WallpaperPresentation next, [CallerMemberName] string? property = null, bool notifyAll = false)
+  private void SetDraft(WallpaperPresentation next, [CallerMemberName] string? property = null, bool notifyAll = false, bool remember = true)
   {
     if (_disposed) return;
     if (next == _draft) return;
@@ -402,6 +406,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     catch (ArgumentException error) { Changed(property); ReportError(error); return; }
     CurrentSettingsHistory?.Set(next);
     _draft = next;
+    if (remember) RememberEditedParameters();
     if (notifyAll) NotifyPresentationProperties(); else Changed(property);
     DraftChanged(); NotifySettingsHistory();
   }
@@ -453,7 +458,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     if (_disposed || CurrentSettingsHistory is not { } history) return;
     FinishSettingsEdit();
     if (!(redo ? history.Redo() : history.Undo())) return;
-    _draft = history.Current; NotifyPresentationProperties(); DraftChanged();
+    _draft = history.Current; RememberEditedParameters(); NotifyPresentationProperties(); DraftChanged();
     NotifySettingsHistory();
   }
   private void NotifySettingsHistory() { Changed(nameof(CanUndo)); Changed(nameof(CanRedo)); }
@@ -466,6 +471,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       {
         DismissPlaylistChoice();
         ChangeSettings(settings => settings.SaveParametersOnApply = value, nameof(SaveParametersOnApply));
+        NotifyParameterState();
       }
     }
   }
@@ -482,7 +488,11 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       }
     }
     if (FlushPresentationProfiles() is { } error)
+    {
       SetMessage("壁纸已应用，但参数未保存。当前会话仍保留这些设置。\n" + error.Message, true);
+      NotifyParameterState();
+    }
+    else CompleteParameterSave(key, presentation);
   }
   private Exception? FlushPresentationProfiles()
   {
@@ -490,8 +500,8 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   }
   private void PersistPresentationProfiles()
   {
-    // The store contains successful Apply snapshots. Unapplied edits live in
-    // the per-wallpaper histories and never enter a retry or shutdown flush.
+    // This store contains successful Apply snapshots only. Unapplied changes
+    // persist separately and must never become playback inputs by accident.
     lock (_presentationStorageGate)
     {
       Dictionary<string, WallpaperPresentation> snapshot; long revision;
@@ -870,7 +880,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
         await ResumeUpgradeVideoAsync(digest);
       await InitializeImportQueueAsync();
       StartAutoRender();
-      if (_presentationLoadError is { } error) ReportError(error);
+      if ((_presentationLoadError ?? _editorError) is { } error) ReportError(error);
     }
     catch (Exception error) { ReportError(error); }
   }
@@ -1029,8 +1039,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       var key = WallpaperLibraryState.KeyFor(card.Item);
       if (!_presentationHistories.TryGetValue(key, out var history))
       {
-        WallpaperPresentation initial;
-        lock (_presentationGate) initial = _presentations.GetValueOrDefault(key, WallpaperPresentation.Default);
+        var initial = InitialParametersFor(key);
         _presentationHistories[key] = history = new WallpaperEditHistory(initial, UndoHistoryLimit);
       }
       _presentationKey = key; _draft = history.Current;
@@ -1323,6 +1332,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     if (Set(ref _activeWallpaperName, hasName ? status.CurrentWallpaperLabel : null, nameof(ActiveWallpaperName)))
       Changed(nameof(CanCopyActiveWallpaperName));
     IsPaused = status.Paused; _hasWallpaper = status.WatcherRunning;
+    RefreshParameterMatch();
     Changed(nameof(WallpaperRunning));
     ApplyAvailabilityChanged();
     if (!IsApplying && !string.IsNullOrWhiteSpace(status.RuntimeError) && _shownHostError != status.RuntimeError)
@@ -1596,7 +1606,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   private void DraftChanged()
   {
     DismissPlaylistChoice();
-    _draftRevision++; Changed(nameof(DraftPresentation)); ClearMessage(); ApplyAvailabilityChanged();
+    _draftRevision++; Changed(nameof(DraftPresentation)); ClearMessage(); ApplyAvailabilityChanged(); NotifyParameterState();
   }
   private readonly record struct PresentationSaveFailure(Exception Error, long Revision);
   private PresentationSaveFailure? ClearDraft(bool resetPresentation)
@@ -1644,6 +1654,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     try { WallpaperSelectionChanging?.Invoke(this, EventArgs.Empty); } catch (Exception error) { Program.AppendErrorLog(error); }
     FinishSettingsEdit();
     if (FlushPresentationProfiles() is { } persistenceError) Program.AppendErrorLog(persistenceError);
+    if (FlushEditorMemory() is { } editorFailure) Program.AppendErrorLog(editorFailure);
     _disposed = true; StopPlaylist(); _playlistScan?.Cancel(); _lifetime.Cancel(); _libraryLoad?.Cancel(); _searchDelay?.Cancel();
     _service.SceneStillReady -= OnSceneStillReady;
     _thumbnailCache.Dispose();

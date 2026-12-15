@@ -404,6 +404,7 @@ internal static class SelfTest
       session.Run(ManagerA14WebRecordingSelfTest.Run);
       session.Run(ManagerA15AppearanceSelfTest.Run);
       session.Run(ManagerA15PlaylistSelfTest.Run);
+      session.Run(ManagerEditorMemorySelfTest.Run);
       session.Run(ManagerA15PreviewSelfTest.Run);
       session.Run(ManagerA15ResourceSelfTest.Run);
       session.Run(ManagerA16StatusbarSelfTest.Run);

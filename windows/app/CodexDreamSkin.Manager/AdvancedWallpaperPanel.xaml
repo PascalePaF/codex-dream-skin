@@ -85,6 +85,7 @@
         <Button x:Name="PasteLookButton" Content="粘贴参数" Click="OnPasteLook" Padding="2,7" Margin="4,0,0,0"
                 ToolTip="仅改动预览，保留这张壁纸的播放设置。可一步撤销" IsEnabled="{Binding CanPasteLook}" />
       </UniformGrid>
+      <local:PresentationPresetsPanel x:Name="AdvancedPresets" Margin="6,0,6,8" />
       <Expander x:Name="WhiteBalanceSection" Header="白平衡" Style="{StaticResource AdvancedSection}">
         <StackPanel>
           <local:DraftNumberSlider x:Name="TemperatureEditor" Label="色温" Minimum="-100" Maximum="100" Step="1" DecimalPlaces="0"

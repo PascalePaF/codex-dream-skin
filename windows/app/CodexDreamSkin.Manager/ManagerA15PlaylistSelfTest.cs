@@ -41,6 +41,18 @@ internal static class ManagerA15PlaylistSelfTest
         };
         return Task.FromResult(new ProcessResult(0, JsonSerializer.Serialize(response), ""));
       }
+      var restartRoot = Directory.CreateDirectory(Path.Combine(root, "restart")).FullName;
+      var restartStore = new SettingsStore(Path.Combine(restartRoot, "settings.json"));
+      var baseline = store.Load();
+      baseline.GroupPlaylists[first.Id].Durations = new() { [paths[1]] = 75 };
+      restartStore.Save(baseline);
+      var restartHost = new FixtureHost();
+      CheckPlaylistMemory(() => new ManagerViewModel(
+        new DreamSkinService(runtime, Execute, restartHost, Path.Combine(restartRoot, "native"), () => true),
+        new SettingsStore(restartStore.SettingsPath), false), first.Id, second.Id);
+      Check(restartHost.Played.Count == 0 && restartStore.Load().GroupPlaylists[first.Id].HasSameOptions(baseline.GroupPlaylists[first.Id]),
+        "Editing or restarting committed timing, membership or playback without Apply.");
+      report.Add("PASS restart remembers pinned group and last valid timings only, without playback, member changes or stale deletions");
       using var model = new ManagerViewModel(new DreamSkinService(runtime, Execute, host, Path.Combine(root, "native"), () => true), store, false);
       model.PlaylistClock = clock;
       Pump(model.InitializeAsync());
@@ -88,7 +100,7 @@ internal static class ManagerA15PlaylistSelfTest
         $"Regular Apply: running={model.PlaylistRunning}, plays={host.Played.Count}, pending={model.HasPlaylistChanges}, " +
         $"mode={applied.Mode}, groupSeconds={applied.IntervalSeconds}, memberSeconds={applied.Durations?.GetValueOrDefault(paths[1])}, status={model.PlaylistStatus}.");
       Check(model.HasAnyPlaylistChanges, "Applying one group hid another group's unpublished draft.");
-      report.Add("PASS A14 migration, independent in-memory group drafts, validation and explicit playlist Apply");
+      report.Add("PASS A14 migration, independent group drafts, validation and explicit playlist Apply");
 
       model.PlaylistEntries[1].Included = false; model.PlaylistMode = PlaylistMode.RepeatOne; model.CommitPlaylistInterval("90");
       SelectGroup(second.Id);
@@ -186,12 +198,12 @@ internal static class ManagerA15PlaylistSelfTest
       Check(host.Presentation == preview && model.Brightness == 25, "An explicit saved-profile choice used the new preview.");
       model.SelectedWallpaper = model.Wallpapers.Single(row => row.Item.Path == paths[1]); model.Brightness = 14;
       Press(panel.PlayButton); Press(panel.UsePreviewButton);
-      Check(host.Played[^1] == paths[0] && host.Presentation == preview && SavedFor(1)?.Brightness == 12,
-        "A later member's preview leaked to the first one or was saved before its own playback.");
+      Check(host.Played[^1] == paths[0] && host.Presentation == preview && SavedFor(0) == preview && SavedFor(1)?.Brightness == 14,
+        "Group acceptance did not immediately save only the later member's submitted preview.");
       clock.Advance(30); Pump(model.TickPlaylistAsync());
       Check(host.Played[^1] == paths[1] && host.Presentation.Brightness == 14 && SavedFor(1)?.Brightness == 14,
-        "The selected member did not save its submitted preview on first successful playback.");
-      report.Add("PASS explicit default / saved / preview choices, undo, cancellation, delayed per-member save and opt-out");
+        "The selected member did not play with its submitted preview.");
+      report.Add("PASS explicit default / saved / preview choices, undo, cancellation, immediate per-member save and opt-out");
 
       window.SetExpandedPreview(true); Drain();
       model.SelectedWallpaper = model.Wallpapers.Single(row => row.Item.Path == paths[0]);
@@ -326,6 +338,20 @@ internal static class ManagerA15PlaylistSelfTest
       Check(window.RemoveButton.Visibility == Wpf.Visibility.Visible && window.QuickStopButton.Visibility == Wpf.Visibility.Collapsed,
         "The single-wallpaper controls did not return.");
       report.Add("PASS direct member preview, inherited default, independent browsing, rename, fast switching, empty and deleted groups, safe stop");
+      SelectGroup(first.Id); Choose(first.Id);
+      model.SelectedWallpaper = model.Wallpapers.Single(row => row.Item.Path == paths[0]);
+      model.Brightness = 40;
+      model.SelectedWallpaper = model.Wallpapers.Single(row => row.Item.Path == paths[1]);
+      model.Brightness = 31;
+      host.Hold(); Click(window.ApplyButton); Pump(host.Entered);
+      Check(SavedFor(1)?.Brightness == 14, "Direct Apply committed a later member before the host accepted playback.");
+      model.Brightness = 32; host.Release(); Pump(model.TickPlaylistAsync()); WaitForApply();
+      Check(host.Played[^1] == paths[0] && host.Presentation.Brightness == 18 && SavedFor(0)?.Brightness == 18 &&
+        SavedFor(1)?.Brightness == 31 && model.Brightness == 32,
+        "Direct Apply did not isolate the submitted member, another member's draft and edits made during Apply.");
+      Click(window.QuickStopButton); Drain();
+      Check(!model.PlaylistRunning && SavedFor(1)?.Brightness == 31, "Stopping before the selected member played lost its parameters.");
+      report.Add("PASS direct Apply of a later member preserves its snapshot on immediate Stop and leaves other drafts alone");
       Check(!window.IsVisible && new System.Windows.Interop.WindowInteropHelper(window).Handle == IntPtr.Zero, "Fixture created a desktop window.");
       // A final group change schedules thumbnail reads of the same temporary images.
       // Let these readers finish before the fixture removes their directory.
@@ -343,6 +369,53 @@ internal static class ManagerA15PlaylistSelfTest
       foreach (var file in Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories)) SettingsStore.EnsureNoReparsePoints(file);
       Directory.Delete(root, recursive: true);
     }
+  }
+  private static void CheckPlaylistMemory(Func<ManagerViewModel> create, string first, string second)
+  {
+    ManagerViewModel Open()
+    {
+      var editor = create();
+      Pump(editor.InitializeAsync()); Pump(editor.PlaylistListingReady); Pump(editor.ThumbnailsReady); Drain();
+      Check(!editor.PlaylistRunning, "Restoring the preview started a group.");
+      return editor;
+    }
+    using (var editor = Open())
+    {
+      editor.PreviewPlaybackGroupId = second; Pump(editor.PlaylistListingReady);
+      Check(editor.CommitPlaylistInterval("41"), "Could not edit the second group's default.");
+      editor.PreviewPlaybackGroupId = first; Pump(editor.PlaylistListingReady);
+      editor.PlaylistMode = PlaylistMode.Shuffle;
+      Check(editor.CommitPlaylistInterval("150") && editor.CommitMemberInterval(editor.PlaylistEntries[1], "100"),
+        "Could not edit the first group's default or individual interval.");
+      editor.SelectPlaylistMembers(false);
+      editor.LoopIntervalInput = "40"; editor.ShuffleIntervalInput = "55"; editor.ShuffleIntervalInput = "2";
+      Check(editor.HasIntervalError, "The partial value unexpectedly passed validation.");
+    }
+    using (var editor = Open())
+    {
+      Check(editor.PreviewPlaybackGroupId == first && editor.HasPlaylistChanges && editor.PlaylistMode == PlaylistMode.Shuffle &&
+        editor.PlaylistIntervalText == "150 秒" && editor.LoopIntervalInput == "40 秒" && editor.ShuffleIntervalInput == "55 秒" &&
+        !editor.HasIntervalError && editor.PlaylistEntries.Count == 2 && editor.PlaylistEntries.All(row => row.Included),
+        "Restart lost valid timing, replayed invalid text or restored uncommitted membership.");
+      editor.PlaylistDetail = editor.PlaylistEntries[1];
+      Check(editor.PlaylistDetailInterval == "75 秒", "An unapplied individual duration replaced the last saved duration.");
+      editor.DiscardPlaylistDraft();
+      editor.PreviewPlaybackGroupId = second; Pump(editor.PlaylistListingReady);
+      Check(editor.PlaylistIntervalText == "41 秒" && editor.HasPlaylistChanges, "Discard removed a different group's edits.");
+      editor.PreviewPlaybackGroupId = "";
+    }
+    using (var editor = Open())
+    {
+      Check(!editor.UsePreviewGroup, "An explicit single-wallpaper choice was lost.");
+      editor.PreviewPlaybackGroupId = first; Pump(editor.PlaylistListingReady);
+      Check(!editor.HasPlaylistChanges && editor.PlaylistMode == PlaylistMode.RepeatOne && editor.PlaylistIntervalText == "90 秒" &&
+        editor.LoopIntervalInput == "" && editor.ShuffleIntervalInput == "", "Discarded group timings returned after restart.");
+      editor.PreviewPlaybackGroupId = second; Pump(editor.PlaylistListingReady);
+      Pump(editor.DeleteGroupAsync(editor.Groups.Single(group => group.Id == second))); Pump(editor.ThumbnailsReady);
+    }
+    using var final = Open();
+    Check(!final.UsePreviewGroup && !final.HasAnyPlaylistChanges && !final.Groups.Any(group => group.Id == second),
+      "A deleted group or its timing override survived restart.");
   }
   private static void CheckQuickLayout(Wpf.FrameworkElement view, ManagerWindow window, int width, int height)
   {

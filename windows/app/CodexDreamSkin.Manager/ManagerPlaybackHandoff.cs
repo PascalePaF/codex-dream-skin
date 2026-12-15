@@ -112,7 +112,7 @@ internal sealed partial class ManagerViewModel
     {
       foreach (var (key, history) in _presentationHistories)
       {
-        var saved = _presentations.GetValueOrDefault(key, WallpaperPresentation.Default);
+        var saved = _presentations.GetValueOrDefault(key, DefaultPresentation);
         if (saved != history.Current) drafts.Add(new(ManagerPlaybackHandoff.Key(key), ManagerPlaybackHandoff.Parameters(saved), history.Current));
       }
     }
@@ -167,11 +167,12 @@ internal sealed partial class ManagerViewModel
       var key = WallpaperLibraryState.KeyFor(entry);
       if (!drafts.Remove(ManagerPlaybackHandoff.Key(key), out var draft) || _presentationHistories.ContainsKey(key)) continue;
       WallpaperPresentation saved;
-      lock (_presentationGate) saved = _presentations.GetValueOrDefault(key, WallpaperPresentation.Default);
+      lock (_presentationGate) saved = _presentations.GetValueOrDefault(key, DefaultPresentation);
       if (draft.Saved != ManagerPlaybackHandoff.Parameters(saved)) continue;
       var history = new WallpaperEditHistory(saved, UndoHistoryLimit);
       history.Set(draft.Draft);
       _presentationHistories[key] = history;
+      if (SaveParametersOnApply && _editorMemory.Drafts.TryAdd(key, draft.Draft)) EditorMemoryChanged();
     }
     if (snapshot.Item is null) return;
     var item = library.SingleOrDefault(entry => ManagerPlaybackHandoff.Identity(entry) == snapshot.Item);
