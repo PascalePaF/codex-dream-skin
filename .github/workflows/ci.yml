@@ -93,6 +93,7 @@ jobs:
             Get-Content -LiteralPath (Join-Path $evidence 'codex-manager-self-test-error.log') -ErrorAction SilentlyContinue
             throw "Manager self-test failed with exit code $($test.ExitCode)"
           }
+          ./tools/verify-manager-self-test.ps1 -JournalPath $journal[0].FullName
           if ((Get-FileHash -LiteralPath $manager -Algorithm SHA256).Hash -ne $hash) { throw 'Manager changed during self-test' }
       - name: Build and test modern Setup
         shell: pwsh
