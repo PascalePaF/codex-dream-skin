@@ -49,14 +49,11 @@ internal sealed partial class ManagerViewModel
   }
 
   private static bool SameTiming(WallpaperGroupPlaylist a, WallpaperGroupPlaylist b) =>
-    a.Mode == b.Mode && a.IntervalSeconds == b.IntervalSeconds &&
-    a.LoopIntervalSeconds == b.LoopIntervalSeconds && a.ShuffleIntervalSeconds == b.ShuffleIntervalSeconds;
+    a.Mode == b.Mode && a.IntervalSeconds == b.IntervalSeconds;
 
   private static void CopyTiming(WallpaperGroupPlaylist from, WallpaperGroupPlaylist to)
   {
     to.Mode = from.Mode;
     to.IntervalSeconds = from.IntervalSeconds;
-    to.LoopIntervalSeconds = from.LoopIntervalSeconds;
-    to.ShuffleIntervalSeconds = from.ShuffleIntervalSeconds;
   }
 }

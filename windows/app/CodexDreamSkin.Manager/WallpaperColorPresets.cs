@@ -7,15 +7,20 @@ internal enum WallpaperColorPreset { Auto, Soft, Vivid }
 
 internal static class WallpaperColorPresets
 {
+  // Batch confirmation only saves the color recipe. A crop, media choice or
+  // playback edit still in Preview must not leak into the playback profile.
+  internal static WallpaperPresentation WithColors(WallpaperPresentation target, WallpaperPresentation colors) => target with
+  {
+    Exposure = colors.Exposure, Brightness = colors.Brightness, Gamma = colors.Gamma, Contrast = colors.Contrast,
+    Highlights = colors.Highlights, Shadows = colors.Shadows, Whites = colors.Whites, Blacks = colors.Blacks,
+    Hue = colors.Hue, Temperature = colors.Temperature, Tint = colors.Tint, Vibrance = colors.Vibrance, Saturation = colors.Saturation
+  };
+
   internal static WallpaperPresentation Build(WallpaperPresentation original, WallpaperColorPreset preset, BitmapSource? image = null)
   {
     // Replace the color recipe as a unit. Layout, playback and window reveal
     // stay on this wallpaper even after switching between several looks.
-    var neutral = original with
-    {
-      Exposure = 0, Brightness = 0, Gamma = 1, Contrast = 0, Highlights = 0, Shadows = 0,
-      Whites = 0, Blacks = 0, Hue = 0, Temperature = 0, Tint = 0, Vibrance = 0, Saturation = 0
-    };
+    var neutral = WithColors(original, WallpaperPresentation.Default);
     return preset switch
     {
       WallpaperColorPreset.Soft => neutral with { Contrast = -10, Highlights = -15, Shadows = 12, Temperature = 5, Saturation = -6 },

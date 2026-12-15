@@ -19,7 +19,11 @@ internal static class ManagerA15PlaylistSelfTest
       SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
       var library = Directory.CreateDirectory(Path.Combine(root, "media")).FullName;
       var paths = new[] { "A", "B", "C" }.Select(name => Path.Combine(library, name + ".png")).ToArray();
-      for (var i = 0; i < paths.Length; i++) WriteImage(paths[i], i);
+      for (var i = 0; i < paths.Length; i++)
+      {
+        WriteImage(paths[i], i);
+        File.SetLastWriteTimeUtc(paths[i], new DateTime(2025, 1, 10 - i, 12, 0, 0, DateTimeKind.Utc));
+      }
       var store = new SettingsStore(Path.Combine(root, "settings.json"));
       var settings = new AppSettings { LibraryPath = library };
       var first = WallpaperLibraryState.CreateGroup(settings, "雪原");
@@ -90,8 +94,9 @@ internal static class ManagerA15PlaylistSelfTest
         !Saved().GroupPlaylists.ContainsKey(second.Id), "Opening, editing or browsing applied or persisted a group draft.");
       var panel = window.PlaylistPanel;
       panel.IntervalEditor.SetCurrentValue(Controls.TextBox.TextProperty, "29 秒");
-      Press(panel.PlayButton);
-      Check(host.Played.Count == 0 && !model.PlaylistRunning && model.PlaylistStatus.Contains("30 秒"), "Invalid input started playback.");
+      Drain();
+      Check(!panel.PlayButton.IsEnabled && host.Played.Count == 0 && !model.PlaylistRunning &&
+        model.PlaylistStatus.Contains("30 秒"), "Invalid input started playback.");
       panel.IntervalEditor.SetCurrentValue(Controls.TextBox.TextProperty, "30 秒");
       Press(panel.PlayButton);
       var applied = Saved().GroupPlaylists[first.Id];
@@ -269,27 +274,32 @@ internal static class ManagerA15PlaylistSelfTest
       model.CommitMemberInterval(model.PlaylistEntries[0], "");
       model.CommitMemberInterval(model.PlaylistEntries[1], "60");
       Order(PlaylistMode.Loop);
-      Enter(intervals.LoopEditor, "29");
+      Enter(intervals.IntervalEditor, "29");
       Check(model.HasIntervalError && !window.ApplyButton.IsEnabled && !panel.PlayButton.IsEnabled,
         "An undersized interval was applicable.");
-      Enter(intervals.LoopEditor, "30 秒"); Enter(intervals.ShuffleEditor, "604801");
-      Check(!model.CanApplyPreview, "A shuffle interval longer than a week was applicable.");
-      Enter(intervals.ShuffleEditor, "7 天");
-      Check(model.CanApplyPreview && panel.ModeIntervals.LoopEditor.Text == "30 秒",
+      Enter(intervals.IntervalEditor, "");
+      Check(!model.CanApplyPreview && panel.IntervalEditor.Text.Length == 0, "Blank interval accepted or not shared.");
+      Enter(intervals.IntervalEditor, "604801");
+      Check(!model.CanApplyPreview, "An interval longer than a week was applicable.");
+      Enter(intervals.IntervalEditor, "7 天");
+      Check(model.CanApplyPreview && panel.IntervalEditor.Text == "7 天",
         "A boundary time or shared field was unavailable.");
       window.SetAdvancedOpen(true); window.SetPlaylistOpen(true); Pump(model.PlaylistListingReady); Drain();
-      Enter(panel.ModeIntervals.ShuffleEditor, "45 秒");
-      Check(intervals.ShuffleEditor.Text == "45 秒" && host.Played.Count == count &&
+      Enter(panel.IntervalEditor, "30 秒");
+      Check(intervals.IntervalEditor.Text == "30 秒" && host.Played.Count == count &&
         Saved().GroupPlaylists[first.Id].LoopIntervalSeconds is null, "A draft started playback, persisted or failed to synchronize.");
       CheckQuickLayout(view, window, 1720, 980);
       window.SetPlaylistOpen(false); window.SetAdvancedOpen(false); Drain();
       CheckQuickLayout(view, window, 1260, 920);
       Press(window.ApplyButton);
       applied = Saved().GroupPlaylists[first.Id];
-      Check(host.Played.Count == ++count && host.Played[^1] == paths[0] && applied.IntervalSeconds == 120 &&
-        applied.LoopIntervalSeconds == 30 && applied.ShuffleIntervalSeconds == 45 && !model.IsPlaylistChoicePending,
+      Check(host.Played.Count == ++count && host.Played[^1] == paths[0] && applied.IntervalSeconds == 30 &&
+        applied.LoopIntervalSeconds is null && applied.ShuffleIntervalSeconds is null && !model.IsPlaylistChoicePending,
         "One click with no selected card did not start the configured group.");
       Order(PlaylistMode.Shuffle);
+      Check(intervals.IntervalEditor.Text == "30 秒" && model.ActivePlaybackSummary.Contains("循环") &&
+        model.PreviewGroupSummary.Contains("待应用"), "An edit changed the running mode or lost the shared duration.");
+      Enter(intervals.IntervalEditor, "45 秒");
       Advance(29); Check(host.Played.Count == count, "Loop advanced early.");
       Advance(1); Check(host.Played.Count == ++count && host.Played[^1] == paths[1], "A draft overrode the active loop.");
       Advance(59); Check(host.Played.Count == count, "A per-wallpaper interval was lost.");
@@ -303,16 +313,18 @@ internal static class ManagerA15PlaylistSelfTest
       Check(host.Played.Count == ++count && Saved().GroupPlaylists[first.Id].Mode == PlaylistMode.Shuffle,
         "Preview did not start shuffle.");
       Advance(44); Check(host.Played.Count == count, "Shuffle advanced early.");
-      Advance(1); Check(host.Played.Count == ++count && host.Played[^1] != host.Played[^2], "Shuffle missed its own deadline.");
+      Advance(1); Check(host.Played.Count == ++count && host.Played[^1] != host.Played[^2], "Shuffle missed the newly applied group deadline.");
       report.Add("PASS preview Apply, shared intervals, boundary validation, failed switch recovery, loop, shuffle and per-member timing");
 
       SelectGroup(first.Id); model.SelectedWallpaper = model.Wallpapers.Single(row => row.Item.Path == paths[0]);
-      model.Brightness = 18; Order(PlaylistMode.Loop); Enter(intervals.LoopEditor, "");
+      model.Brightness = 18; Order(PlaylistMode.Loop);
+      Check(intervals.IntervalEditor.Text == "45 秒", "Changing back to loop revived an old interval.");
+      Enter(intervals.IntervalEditor, "120");
       Press(window.ApplyButton);
       Check(host.Presentation.Brightness == 18 && !model.IsPlaylistChoicePending &&
-        Saved().GroupPlaylists[first.Id].LoopIntervalSeconds is null, "One-click Apply ignored a selected member's preview or blank interval.");
+        Saved().GroupPlaylists[first.Id].IntervalSeconds == 120, "One-click Apply ignored a selected member or the shared interval.");
       count = host.Played.Count;
-      Advance(119); Check(host.Played.Count == count, "Clearing the loop override failed to inherit group timing.");
+      Advance(119); Check(host.Played.Count == count, "The shared interval elapsed early.");
       Advance(1); Check(host.Played.Count == ++count, "The group default was not honored.");
       SelectGroup(second.Id);
       Pump(model.RenameGroupAsync(model.Groups.Single(group => group.Id == first.Id), "雪山"));
@@ -388,13 +400,13 @@ internal static class ManagerA15PlaylistSelfTest
       Check(editor.CommitPlaylistInterval("150") && editor.CommitMemberInterval(editor.PlaylistEntries[1], "100"),
         "Could not edit the first group's default or individual interval.");
       editor.SelectPlaylistMembers(false);
-      editor.LoopIntervalInput = "40"; editor.ShuffleIntervalInput = "55"; editor.ShuffleIntervalInput = "2";
+      editor.PlaylistIntervalInput = "55"; editor.PlaylistIntervalInput = "2";
       Check(editor.HasIntervalError, "The partial value unexpectedly passed validation.");
     }
     using (var editor = Open())
     {
       Check(editor.PreviewPlaybackGroupId == first && editor.HasPlaylistChanges && editor.PlaylistMode == PlaylistMode.Shuffle &&
-        editor.PlaylistIntervalText == "150 秒" && editor.LoopIntervalInput == "40 秒" && editor.ShuffleIntervalInput == "55 秒" &&
+        editor.PlaylistIntervalText == "55 秒" && editor.PlaylistIntervalInput == "55 秒" &&
         !editor.HasIntervalError && editor.PlaylistEntries.Count == 2 && editor.PlaylistEntries.All(row => row.Included),
         "Restart lost valid timing, replayed invalid text or restored uncommitted membership.");
       editor.PlaylistDetail = editor.PlaylistEntries[1];
@@ -409,7 +421,7 @@ internal static class ManagerA15PlaylistSelfTest
       Check(!editor.UsePreviewGroup, "An explicit single-wallpaper choice was lost.");
       editor.PreviewPlaybackGroupId = first; Pump(editor.PlaylistListingReady);
       Check(!editor.HasPlaylistChanges && editor.PlaylistMode == PlaylistMode.RepeatOne && editor.PlaylistIntervalText == "90 秒" &&
-        editor.LoopIntervalInput == "" && editor.ShuffleIntervalInput == "", "Discarded group timings returned after restart.");
+        editor.PlaylistIntervalInput == "90 秒", "Discarded group timings returned after restart.");
       editor.PreviewPlaybackGroupId = second; Pump(editor.PlaylistListingReady);
       Pump(editor.DeleteGroupAsync(editor.Groups.Single(group => group.Id == second))); Pump(editor.ThumbnailsReady);
     }
@@ -422,7 +434,7 @@ internal static class ManagerA15PlaylistSelfTest
     var size = new Wpf.Size(width, height);
     for (var pass = 0; pass < 3; pass++) { view.Measure(size); view.Arrange(new Wpf.Rect(size)); view.UpdateLayout(); Drain(); }
     foreach (var field in new Controls.Control[] { window.QuickGroupSelector, window.QuickOrderSelector,
-      window.QuickIntervals.LoopEditor, window.QuickIntervals.ShuffleEditor })
+      window.QuickIntervals.IntervalEditor })
     {
       var bounds = field.TransformToAncestor(view).TransformBounds(new Wpf.Rect(field.RenderSize));
       Check(bounds.Width >= 82 && bounds.Height >= 30 && bounds.Right <= width + 1 && bounds.Bottom <= height + 1,

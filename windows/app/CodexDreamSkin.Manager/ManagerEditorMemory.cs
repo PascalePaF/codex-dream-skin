@@ -20,14 +20,15 @@ internal sealed partial class ManagerViewModel
   // at edit time, even if a slower Apply of a different value is still running.
   private void RememberEditedParameters()
   {
-    if (_presentationKey is not { } key || !SaveParametersOnApply) return;
-    if (_draft == SavedParametersFor(key) && !IsApplying && !_playlistSwitching)
-    {
-      if (_editorMemory.Drafts.Remove(key)) EditorMemoryChanged();
-      return;
-    }
-    _editorMemory.Drafts[key] = _draft;
-    EditorMemoryChanged();
+    if (_presentationKey is { } key && SaveParametersOnApply && UpdateDraftRecord(key, _draft)) EditorMemoryChanged();
+  }
+  // Stage multiple card edits before scheduling a single editor-file write.
+  private bool UpdateDraftRecord(string key, WallpaperPresentation value)
+  {
+    if (value == SavedParametersFor(key) && !IsApplying && !_playlistSwitching)
+      return _editorMemory.Drafts.Remove(key);
+    _editorMemory.Drafts[key] = value;
+    return true;
   }
   private void CompleteParameterSave(string key, WallpaperPresentation submitted)
   {

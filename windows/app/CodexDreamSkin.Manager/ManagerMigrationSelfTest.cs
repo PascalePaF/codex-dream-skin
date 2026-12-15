@@ -98,6 +98,8 @@ internal static class ManagerMigrationSelfTest
     }, default);
     var bytes = File.ReadAllText(transfer);
     Require(data.Omitted == 1 && data.Items.Length == 4 && bytes.Contains("991337") &&
+      data.Groups[0].Playback is { Interval: 604800, LoopInterval: null, ShuffleInterval: null } &&
+      !bytes.Contains("loopInterval") && !bytes.Contains("shuffleInterval") &&
       !new[] { "private-", "sensitive-", "first-PC", "FutureScheduler", "StartWithWindows", "AutoCheck", "Enabled", "LibraryPath",
         "WallpapEREngineImports", "relativePath", "workshopRoot", "mediaPath", "ExtensionData", "sessionId", "runtime" }
       .Any(marker => bytes.Contains(marker, StringComparison.OrdinalIgnoreCase)), "A transfer omitted metadata or exposed machine-specific data.");
@@ -141,7 +143,7 @@ internal static class ManagerMigrationSelfTest
       merged.FavoriteWallpaperKeys.SequenceEqual(new[] { moved.Path, relocated.Path }) && dest.WallpaperKeys.SequenceEqual(new[] { moved.Path }) &&
       merged.LibraryGroups.Single(g => g.Name == "Wallpaper Engine").WallpaperKeys.SequenceEqual(new[] { relocated.Path }) &&
       playlist.Mode == PlaylistMode.Shuffle && playlist.Members!.Single() == moved.Path && playlist.Durations![moved.Path] == 73 &&
-      playlist is { IntervalSeconds: 120, LoopIntervalSeconds: 30, ShuffleIntervalSeconds: 604800, EffectiveIntervalSeconds: 604800 } &&
+      playlist is { IntervalSeconds: 604800, LoopIntervalSeconds: null, ShuffleIntervalSeconds: null } &&
       profiles[moved.Path] == saved && profiles[relocated.Path].RevealPercent == 41 && !host.IsActive && !model.PlaylistRunning,
       "Cross-machine migration omitted data, activated playback or overwrote device-specific settings.");
     report.Add("PASS Workshop ID, renamed exact content, same-name rejection, duplicate and missing items, stale preview, backup and cross-machine merge");
@@ -162,6 +164,12 @@ internal static class ManagerMigrationSelfTest
     await model.ConfirmMigrationAsync(explicitStyle, true, default);
     Require(model.StatusbarFirstText && model.StatusbarTotal && !model.StatusbarEnabled, "Explicit style replacement changed activation or dropped style.");
 
+    merged = targetStore.Load();
+    var oldGroup = merged.GroupPlaylists[dest.Id];
+    oldGroup.IntervalSeconds = 120; oldGroup.LoopIntervalSeconds = 30; oldGroup.ShuffleIntervalSeconds = 604800;
+    var same = WallpaperMigration.Merge(data, preview.Plan.Match, merged, profiles);
+    Require(same.Conflicts == 0 && oldGroup.ShuffleIntervalSeconds == 604800,
+      "Equivalent old timing conflicted with a new transfer or was changed during preview.");
     merged = targetStore.Load(); profiles[moved.Path] = saved with { RevealPercent = 58 };
     merged.GroupPlaylists[dest.Id].IntervalSeconds = 420;
     var conflict = WallpaperMigration.Merge(data, preview.Plan.Match, merged, profiles);
@@ -175,8 +183,7 @@ internal static class ManagerMigrationSelfTest
   {
     var legacy = JsonNode.Parse(WallpaperMigration.Encode(valid))!;
     var playback = legacy["groups"]![0]!["playback"]!.AsObject();
-    playback.Remove("loopInterval");
-    playback.Remove("shuffleInterval");
+    playback["interval"] = 120;
     var parsed = WallpaperMigration.Parse(Encoding.UTF8.GetBytes(legacy.ToJsonString()));
     Require(parsed.Groups[0].Playback is { Interval: 120, LoopInterval: null, ShuffleInterval: null } &&
       JsonNode.DeepEquals(legacy, JsonNode.Parse(WallpaperMigration.Encode(parsed))), "Legacy group intervals did not round trip.");
@@ -185,19 +192,46 @@ internal static class ManagerMigrationSelfTest
     var oldHash = ManagerPlaybackHandoff.Digest("""{"Mode":0,"IntervalSeconds":120,"Members":null,"Durations":null}""");
     Require(ManagerPlaybackHandoff.Options(group) == oldHash && group.EffectiveIntervalSeconds == 120,
       "The A13 playback handoff cannot be resumed.");
-    var draft = group.Copy();
-    draft.LoopIntervalSeconds = 70;
-    Require(!draft.HasSameOptions(group) && draft.EffectiveIntervalSeconds == 70 && ManagerPlaybackHandoff.Options(draft) != oldHash,
-      "Loop interval is missing from the draft or handoff.");
-    draft.Mode = PlaylistMode.Shuffle;
-    var inherited = draft.Copy();
-    draft.ShuffleIntervalSeconds = 90;
-    Require(inherited.EffectiveIntervalSeconds == 120 && !draft.HasSameOptions(inherited) && draft.HasSameOptions(draft.Copy()) &&
-      draft.EffectiveIntervalSeconds == 90 && ManagerPlaybackHandoff.Options(draft) != ManagerPlaybackHandoff.Options(inherited),
-      "Shuffle interval is missing from the draft or handoff.");
-    draft.Mode = PlaylistMode.Sequential;
-    Require(draft.EffectiveIntervalSeconds == 120, "An override changed the sequential interval.");
-    report.Add("PASS legacy group transfers and handoff digest, independent loop and shuffle intervals, group default fallback");
+    var editor = new EditorMemory().Capture();
+    foreach (var (mode, expected) in new[] { (PlaylistMode.Loop, 70), (PlaylistMode.Shuffle, 90),
+        (PlaylistMode.Sequential, 120), (PlaylistMode.RepeatOne, 120) })
+    {
+      var previous = new WallpaperGroupPlaylist { Mode = mode, IntervalSeconds = 120,
+        LoopIntervalSeconds = 70, ShuffleIntervalSeconds = 90, Members = ["A"], Durations = new() { ["A"] = 73 } };
+      var hash = ManagerPlaybackHandoff.Options(previous);
+      var current = previous.UnifiedCopy();
+      Require(current.Mode == mode && current.IntervalSeconds == expected &&
+        current is { LoopIntervalSeconds: null, ShuffleIntervalSeconds: null } &&
+        current.Members!.Single() == "A" && current.Durations!["A"] == 73 &&
+        !ReferenceEquals(previous.Members, current.Members) && !ReferenceEquals(previous.Durations, current.Durations) &&
+        ManagerPlaybackHandoff.Options(previous) == hash, "Upgrading a playlist changed membership, overrides or the legacy handoff.");
+      foreach (var next in Enum.GetValues<PlaylistMode>())
+      {
+        current.Mode = next;
+        Require(current.EffectiveIntervalSeconds == expected, "Changing mode revived a discarded interval.");
+      }
+
+      playback["mode"] = (int)mode; playback["loopInterval"] = 70; playback["shuffleInterval"] = 90;
+      var imported = WallpaperMigration.Parse(Encoding.UTF8.GetBytes(legacy.ToJsonString())).Groups[0].Playback!;
+      Require(imported.Mode == mode && imported.Interval == expected && imported.LoopInterval is null &&
+        imported.ShuffleInterval is null && imported.Durations.Single().Seconds == 73, "Old transfer chose the wrong interval.");
+
+      editor.PlaylistTimings[AllGroupId] = new(mode, 120, 70, 90);
+      var memory = EditorMemory.Load(EditorMemory.Encode(editor));
+      var remembered = memory.PlaylistTimings[AllGroupId];
+      var roundTrip = EditorMemory.Load(EditorMemory.Encode(memory.Capture()));
+      Require(remembered.Mode == mode && remembered.IntervalSeconds == expected &&
+        remembered is { LoopIntervalSeconds: null, ShuffleIntervalSeconds: null } &&
+        remembered.HasSameOptions(roundTrip.PlaylistTimings[AllGroupId]), "Old editor timings changed after restart.");
+    }
+    editor.PlaylistTimings[AllGroupId] = new(PlaylistMode.Sequential, 120, 70, 29);
+    try
+    {
+      EditorMemory.Load(EditorMemory.Encode(editor));
+      throw new InvalidOperationException("An invalid inactive draft interval was silently discarded.");
+    }
+    catch (InvalidDataException) { }
+    report.Add("PASS legacy settings, handoff identity, editor and transfers use the active interval in all modes and preserve per-item times");
   }
 
   private static void RejectInvalid(WallpaperMigration.Package valid, List<string> report)

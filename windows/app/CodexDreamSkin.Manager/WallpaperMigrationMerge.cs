@@ -73,9 +73,9 @@ internal static partial class WallpaperMigration
     Playlist? ExportPlaylist(string id)
     {
       if (!settings.GroupPlaylists.TryGetValue(id, out var current)) return null;
-      return new(current.Mode, current.IntervalSeconds, current.Members is null ? null : Indices(current.Members),
+      return new(current.Mode, current.EffectiveIntervalSeconds, current.Members is null ? null : Indices(current.Members),
         current.Durations?.Where(pair => slots.ContainsKey(pair.Key)).Select(pair => new Duration(slots[pair.Key], pair.Value)).ToArray()
-        ?? Array.Empty<Duration>(), current.LoopIntervalSeconds, current.ShuffleIntervalSeconds);
+        ?? Array.Empty<Duration>());
     }
     var engine = EngineId(settings);
     var output = groups.Select(group =>
@@ -123,7 +123,7 @@ internal static partial class WallpaperMigration
   // reconstructed from transferred text or looked up by a display name.
   internal static Plan Merge(Package file, Match match, AppSettings target, Dictionary<string, WallpaperPresentation> profiles)
   {
-    Validate(file);
+    file = ValidateAndNormalize(file);
     var existing = GetOrderedGroups(target);
     var defaults = GetOrderedGroups(new AppSettings());
     var defaultOrder = defaults.Select(g => g.Id);
@@ -204,13 +204,12 @@ internal static partial class WallpaperMigration
       var options = new WallpaperGroupPlaylist
       {
         Mode = playlist.Mode, IntervalSeconds = playlist.Interval,
-        LoopIntervalSeconds = playlist.LoopInterval, ShuffleIntervalSeconds = playlist.ShuffleInterval,
         Members = playlist.Members is null ? null : Resolve(playlist.Members),
         Durations = playlist.Durations.Where(d => match.Keys[d.Slot] is not null)
           .ToDictionary(d => match.Keys[d.Slot]!, d => d.Seconds, Paths)
       };
       if (target.GroupPlaylists.TryAdd(id, options)) playlists++;
-      else if (!target.GroupPlaylists[id].HasSameOptions(options)) Conflict("保留「" + group.Name + "」的播放配置");
+      else if (!target.GroupPlaylists[id].UnifiedCopy().HasSameOptions(options)) Conflict("保留「" + group.Name + "」的播放配置");
     }
     Normalize(target);
     var current = Display.From(target.CodexStatusbar ?? new());

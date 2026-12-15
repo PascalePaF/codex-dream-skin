@@ -36,13 +36,23 @@ internal sealed partial class ManagerViewModel
 {
   private LibraryKindFilter _kindFilter;
   private LibraryOriginFilter _originFilter;
-  private LibrarySortOrder _sortOrder;
   private bool _favoritesOnly, _batchMode, _batchEditing;
   private readonly HashSet<string> _markedKeys = new(StringComparer.OrdinalIgnoreCase);
   private string? _markAnchor;
   public LibraryKindFilter KindFilter { get => _kindFilter; set { if (Enum.IsDefined(value) && Set(ref _kindFilter, value)) QueryChanged(); } }
   public LibraryOriginFilter OriginFilter { get => _originFilter; set { if (Enum.IsDefined(value) && Set(ref _originFilter, value)) QueryChanged(); } }
-  public LibrarySortOrder SortOrder { get => _sortOrder; set { if (Enum.IsDefined(value) && Set(ref _sortOrder, value)) QueryChanged(); } }
+  public LibrarySortOrder SortOrder
+  {
+    get => Enum.IsDefined(_settings.LibrarySort) ? _settings.LibrarySort : LibrarySortOrder.Newest;
+    set
+    {
+      if (_disposed || IsUpdateReserved || !Enum.IsDefined(value) || value == SortOrder) return;
+      ChangeSettings(settings => settings.LibrarySort = value, nameof(SortOrder), invalidatePlaylist: false);
+      if (SortOrder != value) return;
+      PlaylistSortChanged();
+      QueryChanged();
+    }
+  }
   public bool FavoritesOnly { get => _favoritesOnly; set { if (Set(ref _favoritesOnly, value)) QueryChanged(); } }
   public bool IsBatchMode
   {
@@ -79,6 +89,8 @@ internal sealed partial class ManagerViewModel
   public void MarkWallpaper(WallpaperCard card, bool marked, bool extend = false)
   {
     if (!CanSelectLibraryItems || IsBatchEditing || !Wallpapers.Contains(card)) return;
+    CancelBatchColor();
+    CancelColorSave();
     IsBatchMode = true;
     var first = -1;
     if (extend && _markAnchor is { } anchor)
@@ -102,12 +114,18 @@ internal sealed partial class ManagerViewModel
   private void MarkBatch(IEnumerable<WallpaperCard> cards)
   {
     if (!CanSelectLibraryItems || IsBatchEditing) return;
+    CancelBatchColor();
+    CancelColorSave();
     IsBatchMode = true;
     _markAnchor = null;
     foreach (var card in cards) _markedKeys.Add(card.Key);
     ReconcileBatchSelection();
   }
-  public void ClearBatchSelection() { _markedKeys.Clear(); _markAnchor = null; ReconcileBatchSelection(); }
+  public void ClearBatchSelection()
+  {
+    CancelBatchColor(); CancelColorSave();
+    _markedKeys.Clear(); _markAnchor = null; ReconcileBatchSelection();
+  }
   private void ReconcileBatchSelection()
   {
     if (_markedKeys.Count > 0 || _markAnchor is not null)

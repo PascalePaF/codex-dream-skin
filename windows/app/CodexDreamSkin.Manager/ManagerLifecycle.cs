@@ -8,7 +8,7 @@ internal sealed partial class ManagerViewModel
   private bool _updateReserved;
   public bool IsUpdateReserved => _updateReserved;
   internal bool CanReserveUpdate => !_disposed && !_stoppingGeneration && !_updateReserved && !IsApplying &&
-    !IsImportQueueBusy && !IsCacheBusy && !IsBatchEditing && _recyclingProjects.Count == 0 && _libraryOperations == 0 &&
+    !IsImportQueueBusy && !IsCacheBusy && !IsBatchEditing && !IsColorSavePending && _recyclingProjects.Count == 0 && _libraryOperations == 0 &&
     _sceneReferenceSync.IsCompleted && CurrentSettingsHistory?.IsEditing != true && !HasAnyPlaylistChanges &&
     _requestedPlayback is null && _playback?.Retry is null && !_playlistSwitching && !_resumingUpdate;
   internal bool ReserveUpdate()

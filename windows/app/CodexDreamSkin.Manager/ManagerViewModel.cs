@@ -500,8 +500,8 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   }
   private void PersistPresentationProfiles()
   {
-    // This store contains successful Apply snapshots only. Unapplied changes
-    // persist separately and must never become playback inputs by accident.
+    // Only successful Apply snapshots and explicitly confirmed batch color changes
+    // belong here. Unsubmitted preview drafts persist separately.
     lock (_presentationStorageGate)
     {
       Dictionary<string, WallpaperPresentation> snapshot; long revision;

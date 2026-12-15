@@ -7,7 +7,7 @@ namespace CodexDreamSkin.Manager;
 // The launch argument contains a nonce and a digest only. Files and group membership
 // always come from the re-opened library. Never open a media path from a handoff.
 internal sealed record PlaybackQueueSnapshot(string Group, string Options, string[] Members, string[] Remaining, long Ticks,
-  string? PreviewKey, WallpaperPresentation? Preview, bool SavePreview);
+  string? PreviewKey, WallpaperPresentation? Preview, bool SavePreview, LibrarySortOrder? Sort = null);
 internal sealed record PlaybackDraft(string Identity, string Saved, WallpaperPresentation Draft);
 internal sealed record ManagerPlaybackHandoff(int Schema, string Id, string InstallationId, long CreatedUtcTicks,
   string? Item, string? Presentation, PlaybackQueueSnapshot? Queue, PlaybackDraft[] Drafts)
@@ -56,7 +56,7 @@ internal sealed record ManagerPlaybackHandoff(int Schema, string Id, string Inst
     foreach (var draft in Drafts) draft.Draft.Validate();
     if (Queue is { } list && (Item is null || !ManagerUpdateProtocol.IsHash(list.Group) || !ManagerUpdateProtocol.IsHash(list.Options) ||
         list.Ticks < 0 || list.Ticks > TimeSpan.FromSeconds(WallpaperGroupPlaylist.MaximumSeconds).Ticks ||
-        !ValidKeys(list.Members) || list.Members.Length == 0 || !ValidKeys(list.Remaining) || list.Remaining.Except(list.Members).Any() ||
+        (list.Sort is { } sort && !Enum.IsDefined(sort)) || !ValidKeys(list.Members) || list.Members.Length == 0 || !ValidKeys(list.Remaining) || list.Remaining.Except(list.Members).Any() ||
         (list.PreviewKey is null) != (list.Preview is null) || (list.PreviewKey is not null && !list.Members.Contains(list.PreviewKey))))
       throw new InvalidDataException("分组播放的更新记录不完整。");
     Queue?.Preview?.Validate();
@@ -119,14 +119,14 @@ internal sealed partial class ManagerViewModel
     var item = _service.ActiveSelection;
     if (item is null && drafts.Count == 0) return ticket;
     PlaybackQueueSnapshot? queue = null;
-    if (item is not null && _playback is { } active && active.Members.Contains(WallpaperLibraryState.KeyFor(item)) &&
+    if (item is not null && _playback is { } active && active.Members.Contains(WallpaperLibraryState.KeyFor(item), StringComparer.OrdinalIgnoreCase) &&
         active.Options.HasSameOptions(SavedPlaylist(active.Group)))
     {
       var elapsed = active.WasSuspended || _service.PlaybackHoldReason is not null ? TimeSpan.Zero : PlaylistClock.GetElapsedTime(active.Stamp);
       var ticks = Math.Max(0, (active.Remaining - elapsed).Ticks);
       queue = new(ManagerPlaybackHandoff.Key(active.Group), ManagerPlaybackHandoff.Options(active.Options),
         active.Members.Select(ManagerPlaybackHandoff.Key).ToArray(), active.Order.RemainingKeys.Select(ManagerPlaybackHandoff.Key).ToArray(), ticks,
-        active.Preview is null ? null : ManagerPlaybackHandoff.Key(active.Preview.Key), active.Preview?.Parameters, active.Preview?.Save == true);
+        active.Preview is null ? null : ManagerPlaybackHandoff.Key(active.Preview.Key), active.Preview?.Parameters, active.Preview?.Save == true, active.Sort);
     }
     return new ManagerPlaybackHandoff(1, ticket.Id, ticket.InstallationId, ticket.CreatedUtcTicks,
       item is null ? null : ManagerPlaybackHandoff.Identity(item), item is null ? null : ManagerPlaybackHandoff.Parameters(_service.GetPresentation()),
@@ -156,7 +156,7 @@ internal sealed partial class ManagerViewModel
   {
     var version = _playlistSettingsVersion;
     var intent = _playbackIntent;
-    var library = await LoadGroupForPlaybackAsync(WallpaperLibraryState.AllGroupId, token);
+    var library = await LoadGroupForPlaybackAsync(WallpaperLibraryState.AllGroupId, token, SortOrder);
     token.ThrowIfCancellationRequested();
     if (_disposed || IsApplying || PlaylistRunning || intent != _playbackIntent || version != _playlistSettingsVersion ||
         _service.GetStatus().WatcherRunning) return;
@@ -187,17 +187,32 @@ internal sealed partial class ManagerViewModel
     try
     {
       if (snapshot.Queue is { } queue && Groups.SingleOrDefault(g => ManagerPlaybackHandoff.Key(g.Id) == queue.Group) is { } group &&
-          SavedPlaylist(group.Id) is { } options && ManagerPlaybackHandoff.Options(options) == queue.Options)
+          SavedPlaylist(group.Id) is { } options && (ManagerPlaybackHandoff.Options(options) == queue.Options ||
+            (_settings.GroupPlaylists.TryGetValue(group.Id, out var original) && ManagerPlaybackHandoff.Options(original) == queue.Options)))
       {
         var members = queue.Members.ToHashSet(StringComparer.Ordinal);
-        var byDigest = WallpaperLibraryState.Filter(CloneSettings(), library, group.Id)
-          .Select(WallpaperLibraryState.KeyFor).Distinct(StringComparer.OrdinalIgnoreCase).ToDictionary(ManagerPlaybackHandoff.Key);
+        var libraryOrder = WallpaperLibraryState.Filter(CloneSettings(), library, group.Id)
+          .Select(WallpaperLibraryState.KeyFor).ToArray();
+        var byDigest = libraryOrder.ToDictionary(ManagerPlaybackHandoff.Key);
         if (members.Contains(ManagerPlaybackHandoff.Key(keyNow)) && members.All(byDigest.ContainsKey) &&
             !queue.Remaining.Contains(ManagerPlaybackHandoff.Key(keyNow)))
         {
-          pending = new PlaybackSession(group.Id, options.Copy(), members.Select(k => byDigest[k]).ToHashSet(StringComparer.OrdinalIgnoreCase),
-            keyNow, _lifetime.Token, PlaylistClock);
-          pending.Order.Resume(keyNow, queue.Remaining.Select(k => byDigest[k]));
+          // A15 had no sort marker and used alphabetical order. Migrate
+          // only unplayed members of its ordered queues, preserving the
+          // current wallpaper, its remaining time, and shuffled queues.
+          var legacyOrder = queue.Sort is null && options.Mode is PlaylistMode.Sequential or PlaylistMode.Loop;
+          var orderedKeys = legacyOrder
+            ? libraryOrder.Where(key => members.Contains(ManagerPlaybackHandoff.Key(key))).ToArray()
+            : queue.Members.Select(k => byDigest[k]).ToArray();
+          var remaining = queue.Remaining.Select(k => byDigest[k]);
+          if (legacyOrder)
+          {
+            var unplayed = remaining.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            remaining = orderedKeys.Where(unplayed.Contains);
+          }
+          pending = new PlaybackSession(group.Id, options.Copy(), orderedKeys, keyNow, _lifetime.Token, PlaylistClock)
+            { Sort = queue.Sort ?? SortOrder, DefaultParameters = DefaultPresentation };
+          pending.Order.Resume(keyNow, remaining);
           if (queue.PreviewKey is not null && queue.Preview is not null)
             pending.Preview = new PlaylistPreview(byDigest[queue.PreviewKey], queue.Preview, queue.SavePreview);
           pending.Remaining = TimeSpan.FromTicks(Math.Min(queue.Ticks, pending.DurationFor(keyNow).Ticks));

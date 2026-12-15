@@ -133,7 +133,7 @@ internal sealed partial class ManagerViewModel
             Changed(property);
         }
         foreach (var (id, draft) in _playlistDrafts.ToArray())
-          if (draft.HasSameOptions(preview.Original.GroupPlaylists.GetValueOrDefault(id) ?? new())) _playlistDrafts.Remove(id);
+          if (draft.HasSameOptions(preview.Original.GroupPlaylists.GetValueOrDefault(id)?.UnifiedCopy() ?? new())) _playlistDrafts.Remove(id);
         RefreshGroups(); NotifyPlaylistInputs();
         if (!await ReloadLibraryAsync(reportErrors: false)) result += "。请重新打开壁纸库以刷新列表。";
         return result;

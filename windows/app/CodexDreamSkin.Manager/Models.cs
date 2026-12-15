@@ -147,6 +147,8 @@ internal sealed class AppSettings
   public int UndoHistoryLimit { get; set; } = 20;
   public bool SaveParametersOnApply { get; set; } = true;
   public int WallpaperCardWidth { get; set; } = 226;
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+  public LibrarySortOrder LibrarySort { get; set; }
   public bool AutoGroupWallpaperEngine { get; set; } = true;
   public string? WallpaperEngineAutoGroupId { get; set; }
   public bool AutoGenerateEnabled { get; set; } = true;
