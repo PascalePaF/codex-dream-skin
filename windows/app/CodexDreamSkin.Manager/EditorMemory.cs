@@ -17,13 +17,14 @@ internal sealed class EditorMemory
 
   // Keep each snapshot independent of mutable playlist rows. Never serialize
   // references to active media, the queue, member checkboxes or window handles.
-  internal sealed record Timing(PlaylistMode Mode, int Seconds, int? Loop, int? Shuffle);
+  // A15 requires both legacy properties on disk, including when null. Preserve
+  // that envelope for rollback while storing a single interval from now on.
+  internal sealed record Timing(PlaylistMode Mode, int Seconds, int? Loop = null, int? Shuffle = null);
   internal sealed record Snapshot(int SchemaVersion, WallpaperPresentation? CustomDefault,
     Dictionary<string, WallpaperPresentation> Drafts, Dictionary<string, WallpaperPresentation> Presets,
     string PreviewGroupId, Dictionary<string, Timing> PlaylistTimings);
   internal Snapshot Capture() => new(1, CustomDefault, new(Drafts), new(Presets), PreviewGroupId,
-    PlaylistTimings.ToDictionary(kv => kv.Key, kv => new Timing(kv.Value.Mode, kv.Value.IntervalSeconds,
-      kv.Value.LoopIntervalSeconds, kv.Value.ShuffleIntervalSeconds), StringComparer.Ordinal));
+    PlaylistTimings.ToDictionary(kv => kv.Key, kv => new Timing(kv.Value.Mode, kv.Value.EffectiveIntervalSeconds), StringComparer.Ordinal));
 
   private static readonly JsonSerializerOptions Options = new()
   {
@@ -76,8 +77,8 @@ internal sealed class EditorMemory
       {
         if (!ValidGroup(id) || value is null || !Enum.IsDefined(value.Mode) ||
             !WallpaperGroupPlaylist.ValidIntervals(value.Seconds, value.Loop, value.Shuffle)) throw Invalid();
-        memory.PlaylistTimings[id] = new WallpaperGroupPlaylist { Mode = value.Mode, IntervalSeconds = value.Seconds,
-          LoopIntervalSeconds = value.Loop, ShuffleIntervalSeconds = value.Shuffle };
+        memory.PlaylistTimings[id] = new WallpaperGroupPlaylist { Mode = value.Mode,
+          IntervalSeconds = WallpaperGroupPlaylist.ResolveInterval(value.Mode, value.Seconds, value.Loop, value.Shuffle) };
       }
       return memory;
     }

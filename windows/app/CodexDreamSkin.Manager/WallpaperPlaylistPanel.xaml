@@ -17,15 +17,7 @@
         <TextBlock Text="播放方式" Style="{DynamicResource FieldLabel}"/>
         <ComboBox x:Name="ModeSelector" ItemsSource="{Binding PlaybackOrders}" IsSynchronizedWithCurrentItem="False" DisplayMemberPath="Label" SelectedValuePath="Value" AutomationProperties.Name="播放方式"
                   SelectedValue="{Binding PlaylistMode, Mode=TwoWay}"/>
-        <DockPanel Margin="0,12,0,0">
-          <TextBox x:Name="IntervalEditor" DockPanel.Dock="Right" Width="100" Height="32" MinHeight="32" Padding="8,3"
-                 MaxLength="32" AutomationProperties.Name="播放时长"
-                 Text="{Binding PlaylistIntervalText, Mode=OneWay}" PreviewKeyDown="OnIntervalKey" LostKeyboardFocus="OnIntervalBlur"
-                 GotKeyboardFocus="OnIntervalFocus" TextChanged="OnIntervalChanged"
-                 ToolTip="可输入秒、分钟、小时或天，例如 1.5 小时。"/>
-          <TextBlock Text="分组默认时长" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
-        </DockPanel>
-        <local:PlaylistIntervals x:Name="ModeIntervals" Margin="0,0,0,9"/>
+        <local:PlaylistIntervals x:Name="GroupInterval" Margin="0,0,0,9"/>
       </StackPanel>
       <Border Grid.Row="2" Height="1" Background="{DynamicResource LineBrush}" Margin="0,2,0,10"/>
       <DockPanel Grid.Row="3" Margin="0,0,0,6">
@@ -62,6 +54,9 @@
             <Button Content="用默认" Click="OnUseGroupTime" MinHeight="32" Padding="8,3" Margin="6,0,0,0"/>
           </StackPanel>
         </StackPanel>
+        <TextBlock Text="{Binding ActivePlaybackSummary}" FontSize="12" Margin="0,6,0,0" TextTrimming="CharacterEllipsis"
+                   ToolTip="{Binding ActivePlaybackSummary}" Foreground="{DynamicResource AccentBrush}"
+                   Visibility="{Binding PlaylistRunning, Converter={StaticResource PlaylistVisibility}}"/>
         <TextBlock x:Name="PlaylistMessage" Text="{Binding PlaylistStatus}" TextWrapping="Wrap" Margin="0,8,0,0" MaxHeight="62"
                    ToolTip="{Binding PlaylistStatus}" Foreground="{DynamicResource MutedBrush}"/>
         <DockPanel Margin="0,4,0,0" Visibility="{Binding HasPlaylistChanges, Converter={StaticResource PlaylistVisibility}}">

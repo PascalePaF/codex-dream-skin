@@ -378,13 +378,32 @@
           <CheckBox x:Name="OnlyFavoritesCheckBox" Content="仅收藏" Tag="&#xE734;" IsChecked="{Binding FavoritesOnly}" Style="{StaticResource LibraryFilterChip}" Margin="0,0,6,4" />
           <CheckBox x:Name="BatchModeCheckBox" Content="批量" Tag="&#xE762;" IsChecked="{Binding IsBatchMode}" Style="{StaticResource LibraryFilterChip}" Margin="0,0,0,4" />
         </local:WrappingActionBar>
-        <WrapPanel x:Name="LibraryBatchToolbar" Grid.Row="3" Margin="0,4,0,4" IsEnabled="{Binding CanSelectLibraryItems}" Visibility="{Binding IsBatchMode, Converter={StaticResource BoolVisibility}}">
+        <WrapPanel x:Name="LibraryBatchToolbar" Grid.Row="3" Margin="0,4,0,4" IsEnabled="{Binding CanSelectLibraryItems}">
+          <WrapPanel.Style>
+            <Style TargetType="WrapPanel">
+              <Setter Property="Visibility" Value="Collapsed" />
+              <Style.Triggers>
+                <DataTrigger Binding="{Binding IsBatchMode}" Value="True"><Setter Property="Visibility" Value="Visible" /></DataTrigger>
+                <DataTrigger Binding="{Binding IsBatchColoring}" Value="True"><Setter Property="Visibility" Value="Hidden" /></DataTrigger>
+                <DataTrigger Binding="{Binding IsColorSavePending}" Value="True"><Setter Property="Visibility" Value="Hidden" /></DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </WrapPanel.Style>
           <TextBlock Text="{Binding BatchSelectionLabel}" VerticalAlignment="Center" Margin="0,0,12,6" />
           <Button x:Name="BatchSelectPageButton" Content="全选本页" Click="OnBatchSelectPage" Margin="0,0,6,6" Padding="8,5"
                   ToolTip="保留其他页的勾选" Visibility="{Binding HasLibraryPages, Converter={StaticResource BoolVisibility}}" />
           <Button x:Name="BatchSelectAllButton" Content="{Binding SelectAllResultsLabel}" Click="OnBatchSelectAll" Margin="0,0,6,6" Padding="8,5"
                   ToolTip="选中当前分组内符合搜索和筛选条件的所有结果" />
           <Button Content="取消所选" Click="OnBatchClear" Margin="0,0,6,6" Padding="8,5" />
+          <Button x:Name="BatchColorButton" Content="自动调色" Click="OnBatchAutoColor" IsEnabled="{Binding HasBatchSelection}"
+                  Style="{StaticResource PrimaryButton}" Margin="0,0,6,6" Padding="8,5"
+                  ToolTip="逐张分析勾选的壁纸，只调整预览颜色。保存调色结果后用于轮播。" />
+          <Button x:Name="SaveBatchColorsButton" Content="保存调色结果" Click="OnRequestColorSave" Margin="0,0,6,6" Padding="8,5"
+                  Visibility="{Binding HasBatchColors, Converter={StaticResource BoolVisibility}}" IsEnabled="{Binding HasBatchSelection}"
+                  ToolTip="仅保存本批仍勾选且未再次修改的颜色，点击后确认" />
+          <Button x:Name="UndoBatchColorsButton" Content="撤销调色" Click="OnUndoBatchColors" Margin="0,0,6,6" Padding="8,5"
+                  Visibility="{Binding HasBatchColorUndo, Converter={StaticResource BoolVisibility}}"
+                  ToolTip="撤销上批未确认保存的调色，保留之后的手动修改" />
           <Button x:Name="BatchAddGroupButton" Content="加入分组" Click="OnBatchAddGroup" IsEnabled="{Binding HasBatchSelection}" Margin="0,0,6,6" Padding="8,5" />
           <Button x:Name="BatchMoveGroupButton" Content="移动到分组" Click="OnBatchMoveGroup" IsEnabled="{Binding HasBatchSelection}"
                   Visibility="{Binding HasBatchMoveTargets, Converter={StaticResource BoolVisibility}}" Margin="0,0,6,6" Padding="8,5"
@@ -392,6 +411,22 @@
           <Button Content="移出当前分组" Click="OnBatchRemoveGroup" IsEnabled="{Binding BatchCanRemoveFromGroup}" Margin="0,0,6,6" Padding="8,5" />
           <Button Content="移除所选" Click="OnBatchRemoveLibrary" IsEnabled="{Binding HasBatchSelection}" Style="{StaticResource DangerButton}" Margin="0,0,0,6" Padding="8,5" />
         </WrapPanel>
+        <Grid Grid.Row="3" Margin="0,4,0,8" VerticalAlignment="Center"
+              Visibility="{Binding IsBatchColoring, Converter={StaticResource BoolVisibility}}">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+          <TextBlock Text="{Binding BatchColorProgressLabel}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
+          <ProgressBar Grid.Column="1" Value="{Binding BatchColorProgress, Mode=OneWay}" Maximum="{Binding BatchColorTotal}"
+                       Height="5" Margin="12,0" VerticalAlignment="Center" />
+          <Button x:Name="CancelBatchColorButton" Grid.Column="2" Content="取消调色" Click="OnCancelBatchColor" Padding="8,5" />
+        </Grid>
+        <StackPanel Grid.Row="3" Margin="0,4,0,8" VerticalAlignment="Center"
+                    Visibility="{Binding IsColorSavePending, Converter={StaticResource BoolVisibility}}">
+          <TextBlock Text="{Binding ColorSavePrompt}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+          <WrapPanel Margin="0,8,0,0">
+            <Button x:Name="ConfirmColorSaveButton" Content="确认保存" Click="OnConfirmColorSave" Padding="10,5" Style="{StaticResource PrimaryButton}" />
+            <Button x:Name="CancelColorSaveButton" Content="取消" Click="OnCancelColorSave" Padding="10,5" Margin="6,0,0,0" />
+          </WrapPanel>
+        </StackPanel>
         <Grid Grid.Row="4" Margin="1,9,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition /></Grid.ColumnDefinitions>
           <TextBlock Text="{Binding LibraryCountText}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource MutedBrush}" />
           <Button x:Name="GenerationSummaryButton" Grid.Column="1" Style="{StaticResource QuietButton}" Padding="6,4" Margin="8,0,0,0"
@@ -691,6 +726,9 @@
               <TextBlock Text="{Binding PreviewGroupSummary}" Margin="0,5,0,0" FontSize="12" TextWrapping="Wrap"
                          Foreground="{DynamicResource AccentBrush}"/>
             </StackPanel>
+            <TextBlock x:Name="ActivePlaybackLabel" Text="{Binding ActivePlaybackSummary}" FontSize="12" Margin="0,5,0,0"
+                       Visibility="{Binding PlaylistRunning, Converter={StaticResource BoolVisibility}}" TextWrapping="Wrap"
+                       Foreground="{DynamicResource MutedBrush}"/>
           </StackPanel>
           <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,12,0,10"/>
           <Grid Margin="0,0,0,6"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="72" /></Grid.ColumnDefinitions>

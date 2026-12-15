@@ -10,7 +10,8 @@ internal sealed class WallpaperGroupPlaylist
   public const int MinimumSeconds = 30;
   public const int MaximumSeconds = 7 * 24 * 60 * 60;
   public int IntervalSeconds { get; set; } = 300;
-  // An absent override inherits the group interval, including on upgrades.
+  // A14/A15 only. Keep the raw values available for the old update handoff
+  // digest. Editing, playback and transfers use a single group interval.
   [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
   public int? LoopIntervalSeconds { get; set; }
   [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -22,11 +23,21 @@ internal sealed class WallpaperGroupPlaylist
   public Dictionary<string, int>? Durations { get; set; }
 
   [JsonIgnore]
-  internal int EffectiveIntervalSeconds => Mode switch {
-    PlaylistMode.Loop => LoopIntervalSeconds ?? IntervalSeconds,
-    PlaylistMode.Shuffle => ShuffleIntervalSeconds ?? IntervalSeconds,
-    _ => IntervalSeconds
+  internal int EffectiveIntervalSeconds => ResolveInterval(Mode, IntervalSeconds, LoopIntervalSeconds, ShuffleIntervalSeconds);
+
+  internal static int ResolveInterval(PlaylistMode mode, int interval, int? loop, int? shuffle) => mode switch {
+    PlaylistMode.Loop => loop ?? interval,
+    PlaylistMode.Shuffle => shuffle ?? interval,
+    _ => interval
   };
+
+  internal WallpaperGroupPlaylist UnifiedCopy()
+  {
+    var copy = Copy();
+    copy.IntervalSeconds = EffectiveIntervalSeconds;
+    copy.LoopIntervalSeconds = copy.ShuffleIntervalSeconds = null;
+    return copy;
+  }
 
   internal static bool ValidIntervals(int interval, int? loop, int? shuffle) =>
     interval is >= MinimumSeconds and <= MaximumSeconds &&

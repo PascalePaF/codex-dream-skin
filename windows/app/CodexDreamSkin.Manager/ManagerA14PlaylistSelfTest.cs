@@ -24,7 +24,11 @@ internal static class ManagerA14PlaylistSelfTest
       var library = Path.Combine(root, "media");
       Directory.CreateDirectory(library);
       var paths = new[] { "A · 雪原", "B · 霞光", "C · 深海" }.Select(name => Path.Combine(library, name + ".png")).ToArray();
-      for (var i = 0; i < paths.Length; i++) WriteImage(paths[i], i);
+      for (var i = 0; i < paths.Length; i++)
+      {
+        WriteImage(paths[i], i);
+        File.SetLastWriteTimeUtc(paths[i], new DateTime(2025, 1, 10 - i, 12, 0, 0, DateTimeKind.Utc));
+      }
       var store = new SettingsStore(Path.Combine(root, "settings.json"));
       var settings = new AppSettings { LibraryPath = library };
       var group = WallpaperLibraryState.CreateGroup(settings, "冬日轮播");

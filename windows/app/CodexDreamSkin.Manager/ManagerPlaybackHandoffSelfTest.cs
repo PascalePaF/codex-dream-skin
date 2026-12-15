@@ -24,7 +24,11 @@ internal static class ManagerPlaybackHandoffSelfTest
       Directory.CreateDirectory(install.Cache);
       var library = Directory.CreateDirectory(Path.Combine(root, "photos")).FullName;
       var paths = new[] { "A", "B", "C" }.Select(name => Path.Combine(library, name + ".png")).ToArray();
-      for (var i = 0; i < paths.Length; i++) WriteImage(paths[i], i);
+      for (var i = 0; i < paths.Length; i++)
+      {
+        WriteImage(paths[i], i);
+        File.SetLastWriteTimeUtc(paths[i], new DateTime(2025, 1, 10 - i, 12, 0, 0, DateTimeKind.Utc));
+      }
       var store = new SettingsStore(Path.Combine(root, "manager.json"));
       var settings = new AppSettings { LibraryPath = library };
       var group = WallpaperLibraryState.CreateGroup(settings, "雪原");
@@ -105,6 +109,20 @@ internal static class ManagerPlaybackHandoffSelfTest
         var paused = ManagerPlaybackHandoff.Claim(Stage(model.SaveUpdatePlayback(Ticket())), install);
         Require(paused.Item is null && paused.Queue is null, "Paused playback would be reactivated.");
         model.ReleaseUpdateReservation();
+      }
+      // A15 did not save the sort key. Only its unplayed entries may be
+      // reordered, without replaying the current item or resetting its time.
+      var originalQueue = snapshot.Queue ?? throw new InvalidDataException("Missing playback queue.");
+      Require(originalQueue.Sort == LibrarySortOrder.Newest && originalQueue.Remaining.Length == 2, "Incomplete order snapshot.");
+      var legacy = snapshot with { Queue = originalQueue with { Sort = null, Remaining = originalQueue.Remaining.Reverse().ToArray() } };
+      host = new FixtureHost();
+      using (var model = Open(host))
+      {
+        Pump(model.InitializeAsync()); Pump(model.RestoreUpdatePlaybackAsync(legacy, default));
+        clock.Advance(21); Pump(model.TickPlaylistAsync());
+        Require(host.Played.SequenceEqual(paths.Take(1)), "Legacy upgrade changed the remaining duration.");
+        clock.Advance(1); Pump(model.TickPlaylistAsync());
+        Require(host.Played.SequenceEqual(paths.Take(2)), "Legacy order was not aligned to the library.");
       }
       host = new FixtureHost();
       using (var model = Open(host))

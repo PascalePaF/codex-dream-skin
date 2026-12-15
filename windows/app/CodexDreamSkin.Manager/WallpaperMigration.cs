@@ -66,7 +66,7 @@ internal static partial class WallpaperMigration
 
   internal static byte[] Encode(Package file)
   {
-    Validate(file);
+    file = ValidateAndNormalize(file);
     var bytes = JsonSerializer.SerializeToUtf8Bytes(file, Options);
     if (bytes.Length > MaxBytes) throw new InvalidDataException("迁移文件超出 8 MiB 上限。");
     return bytes;
@@ -97,8 +97,7 @@ internal static partial class WallpaperMigration
         else if (reader.TokenType == JsonTokenType.PropertyName && !objects.Peek().Add(reader.GetString()!)) throw Invalid();
       }
       var value = JsonSerializer.Deserialize<Package>(bytes, Options) ?? throw Invalid();
-      Validate(value);
-      return value;
+      return ValidateAndNormalize(value);
     }
     catch (Exception error) when (error is JsonException or ArgumentException or FormatException or OverflowException)
     { throw Invalid(); }
@@ -106,7 +105,7 @@ internal static partial class WallpaperMigration
 
   private static InvalidDataException Invalid() => new("配置文件不完整、格式不受支持或内容超出允许范围。");
 
-  private static void Validate(Package file)
+  private static Package ValidateAndNormalize(Package file)
   {
     if (file.Format != Format || file.Version != 1 || file.Omitted is < 0 or > 250_000 ||
         file.Items is not { Length: <= MaxItems } || file.Groups is not { Length: >= 3 and <= MaxGroups } ||
@@ -145,6 +144,15 @@ internal static partial class WallpaperMigration
       Slots(playlist.Durations.Select(d => d.Slot).ToArray(), ref playlistSlots);
     }
     if (roles.Count(WallpaperLibraryState.IsBuiltInGroup) != 3) throw Invalid();
+
+    // Validate even unused overrides before collapsing A14/A15 transfers.
+    // Keep the caller's snapshot intact for comparison and stale-preview checks.
+    if (!file.Groups.Any(g => g.Playback?.LoopInterval is not null || g.Playback?.ShuffleInterval is not null)) return file;
+    return file with { Groups = file.Groups.Select(group => group.Playback is not { } p ? group :
+      group with { Playback = p with {
+        Interval = WallpaperGroupPlaylist.ResolveInterval(p.Mode, p.Interval, p.LoopInterval, p.ShuffleInterval),
+        LoopInterval = null, ShuffleInterval = null
+      } }).ToArray() };
 
     void Slots(int[] slots, ref int count)
     {
