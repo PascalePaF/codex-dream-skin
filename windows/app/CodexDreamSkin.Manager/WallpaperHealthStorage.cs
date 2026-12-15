@@ -51,7 +51,7 @@ internal static class WallpaperHealthStorage
         for (var current = new DirectoryInfo(_root); current != null; current = current.Parent) chain.Push(current.FullName);
         foreach (var path in chain)
         {
-          var handle = CreateFile(path, 0x80, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+          var handle = CreateFile(LocalStoragePath.ForHandle(path), 0x80, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
           _locks.Add(handle);
           Verify(handle, path);
         }

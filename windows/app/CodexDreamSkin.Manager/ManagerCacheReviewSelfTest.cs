@@ -7,6 +7,56 @@ namespace CodexDreamSkin.Manager;
 
 internal static class ManagerCacheReviewSelfTest
 {
+  private static void VerifyLongLocalPaths(string fixture)
+  {
+    var edge = @"D:\" + new string('a', 128) + "\\" + new string('b', 127);
+    Require(LocalStoragePath.ForHandle(edge) == edge &&
+      LocalStoragePath.ForHandle(edge + "0") == @"\\?\" + edge + "0", "Incorrect native path threshold.");
+    foreach (var invalid in new[] { @"relative\foo", @"\\server\share", @"\\?\D:\file", @"D:\x\..\file", @"D:\file:extra" })
+    {
+      try { LocalStoragePath.ForHandle(invalid); throw new InvalidOperationException("Invalid storage path accepted."); }
+      catch (InvalidDataException) { }
+    }
+    var deep = Path.Combine(fixture, "长路径测试");
+    while (deep.Length < 268) deep = Path.Combine(deep, "wallpaper-0123456789");
+    var root = Path.Combine(deep, "cache");
+    var proxies = Directory.CreateDirectory(Path.Combine(root, "playback-proxies")).FullName;
+    var scenes = Directory.CreateDirectory(Path.Combine(root, "scene-renders")).FullName;
+    var bytes = "deep cache fixture"u8.ToArray();
+    var digest = Convert.ToBase64String(SHA256.HashData(bytes)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+    var proxy = Path.Combine(proxies, $"v1-{new string('a', 43)}-1280x720-{digest}.mp4");
+    var temp = Path.Combine(scenes, $".capture-{Guid.NewGuid():N}.tmp");
+    var unknown = Path.Combine(proxies, "keep-this.mp4");
+    foreach (var file in new[] { proxy, temp, unknown })
+    {
+      File.WriteAllBytes(file, bytes);
+      File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-8));
+    }
+    var cache = new WallpaperCacheMaintenance(root);
+    CacheReview Review(params string[] pinned) =>
+      cache.Review(cache.Inspect(pinned, default), new(false, 7), () => [], default);
+    var plan = Review();
+    Require(plan.Estimate == 2L * bytes.Length && plan.Candidates.Length == 2 &&
+      plan.Candidates.All(entry => entry.Path.Length > 260 && !entry.Path.StartsWith(@"\\", StringComparison.Ordinal)),
+      "Cache review lost a deep local file or exposed a device path.");
+    var pinned = Review(proxy);
+    Require(pinned.Protected == bytes.Length && pinned.Candidates.Single().Path == temp, "Long playback pin lost.");
+    Reject(() => pinned.Confirm(plan));
+    using (File.OpenRead(proxy))
+      Require(Review().Candidates.Single().Path == temp, "An in-use deep proxy became eligible.");
+    var cleanup = cache.Delete(Review().Confirm(plan), default);
+    Require(cleanup.DeletedFiles == 2 && !File.Exists(temp) && !File.Exists(proxy) && File.Exists(unknown),
+      "Deep cleanup did not respect the approved files.");
+
+    var target = Directory.CreateDirectory(Path.Combine(deep, "导出")).FullName;
+    File.WriteAllText(Path.Combine(target, "样例.txt"), "keep");
+    using (var destination = new WallpaperHealthStorage.Destination(target, root))
+      destination.Write("样例", ".txt", output => output.Write(bytes), default);
+    Require(File.ReadAllText(Path.Combine(target, "样例.txt")) == "keep" &&
+      File.ReadAllBytes(Path.Combine(target, "样例 (2).txt")).SequenceEqual(bytes),
+      "A long export did not preserve the existing file.");
+  }
+
   private static void VerifyInventoryChanges()
   {
     var empty = new WallpaperCacheMaintenance.Plan(new(0, 0, 0, 0, 0, 0), [], []);
@@ -77,6 +127,7 @@ internal static class ManagerCacheReviewSelfTest
       SettingsStore.EnsureNoReparsePoints(path);
       SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
       VerifyInventoryChanges();
+      VerifyLongLocalPaths(path);
       var root = Directory.CreateDirectory(Path.Combine(path, "cache")).FullName;
       var dir = Directory.CreateDirectory(Path.Combine(root, "playback-proxies")).FullName;
       var scenes = Directory.CreateDirectory(Path.Combine(root, "scene-renders")).FullName;
@@ -158,7 +209,7 @@ internal static class ManagerCacheReviewSelfTest
       Require(!File.Exists(proxy) && new[] { original, orphan, protectedTemp, damaged, huge, temp, proxy + ".old" }.All(File.Exists) &&
         !model.HasCleanupPreview && !model.IsCacheBusy && model.CacheResult.Contains("已清理 1 个"), "Confirmed cleanup changed unrelated data.");
       File.WriteAllText(Path.Combine(Path.GetTempPath(), "codex-cache-review.log"),
-        "PASS stable re-enumeration, preview, cancellation, age, protected/unknown items, size, hash, lease, replacement, settings change, selective cleanup and offscreen confirmation");
+        "PASS long local paths and export, stable re-enumeration, preview, cancellation, age, protected/unknown items, size, hash, lease, replacement, settings change, selective cleanup and offscreen confirmation");
     }
     finally
     {

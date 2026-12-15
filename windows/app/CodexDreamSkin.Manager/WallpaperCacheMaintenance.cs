@@ -188,7 +188,7 @@ internal sealed partial class WallpaperCacheMaintenance
       foreach (var path in paths.OrderBy(path => path.Length))
       {
         SettingsStore.EnsureNoReparsePoints(path);
-        var handle = CreateFile(path, 0x80, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        var handle = CreateFile(LocalStoragePath.ForHandle(path), 0x80, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
         if (handle.IsInvalid) { var error = Marshal.GetLastWin32Error(); handle.Dispose(); throw new Win32Exception(error); }
         handles.Items.Add(handle); _ = Facts(handle, path, directory: true);
       }
@@ -256,7 +256,7 @@ internal sealed partial class WallpaperCacheMaintenance
   }
   private static SafeFileHandle Open(string path, bool delete)
   {
-    var handle = CreateFile(path, 0x80000000u | (delete ? 0x00010000u : 0u), 1, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
+    var handle = CreateFile(LocalStoragePath.ForHandle(path), 0x80000000u | (delete ? 0x00010000u : 0u), 1, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
     if (handle.IsInvalid) { var error = Marshal.GetLastWin32Error(); handle.Dispose(); throw new Win32Exception(error); }
     return handle;
   }
