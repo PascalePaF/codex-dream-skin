@@ -777,6 +777,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     if (_viewModel.UsePreviewGroup && _playlistOpen && !PlaylistPanel.CommitEdits()) return;
     await _viewModel.ApplyPreviewAsync();
   }
+  private void OnIncludePreviewInPlayback(object sender, RoutedEventArgs args) => _viewModel.IncludePreviewInPlayback();
   private async void OnTogglePause(object sender, RoutedEventArgs args) => await _viewModel.TogglePauseAsync();
   private void OnQuickStop(object sender, RoutedEventArgs args) => _viewModel.StopPlaylist();
   private async void OnRemove(object sender, RoutedEventArgs args) => await _viewModel.RemoveAsync();
@@ -937,7 +938,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   internal WpfContextMenu BuildWallpaperContextMenu(WallpaperCard card)
   {
     var menu = PrepareContextMenu(WallpaperItems.ContextMenu);
-    AddMenuItem(menu, "选择并预览", () => { _viewModel.SelectedWallpaper = card; return Task.CompletedTask; });
+    AddMenuItem(menu, "选择并预览", () => { _viewModel.ReaffirmPlaylistStart(card); _viewModel.SelectedWallpaper = card; return Task.CompletedTask; });
     AddMenuItem(menu, _viewModel.IsFavorite(card) ? "取消收藏" : "收藏壁纸", () => _viewModel.ToggleFavoriteAsync(card));
     AddMenuItem(menu, "复制画面参数", () => { CopyWallpaperLook(card); return Task.CompletedTask; });
     AddMenuItem(menu, "粘贴到预览", () => { PasteWallpaperLook(card); return Task.CompletedTask; }).IsEnabled = _viewModel.HasCopiedLook;

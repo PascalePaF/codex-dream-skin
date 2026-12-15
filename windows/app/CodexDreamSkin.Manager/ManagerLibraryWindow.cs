@@ -154,7 +154,11 @@ public partial class ManagerWindow
     if (FindAncestor<Controls.Primitives.ButtonBase>(args.OriginalSource as DependencyObject) is not null) return;
     if (FindAncestor<Controls.ListBoxItem>(args.OriginalSource as DependencyObject)?.DataContext is not WallpaperCard card) return;
     var modifiers = Input.Keyboard.Modifiers;
-    if (!_viewModel.IsBatchMode && (modifiers & (Input.ModifierKeys.Control | Input.ModifierKeys.Shift)) == 0) return;
+    if (!_viewModel.IsBatchMode && (modifiers & (Input.ModifierKeys.Control | Input.ModifierKeys.Shift)) == 0)
+    {
+      _viewModel.ReaffirmPlaylistStart(card);
+      return;
+    }
     _viewModel.MarkWallpaper(card, !card.IsMarked, (modifiers & Input.ModifierKeys.Shift) != 0);
     args.Handled = true;
   }

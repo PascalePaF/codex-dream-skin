@@ -112,6 +112,21 @@ internal static class ManagerPlaybackHandoffSelfTest
       }
       // A15 did not save the sort key. Only its unplayed entries may be
       // reordered, without replaying the current item or resetting its time.
+      var missing = paths[1] + ".missing";
+      File.Move(paths[1], missing);
+      try
+      {
+        host = new FixtureHost();
+        using var model = Open(host);
+        Pump(model.InitializeAsync()); Pump(model.RestoreUpdatePlaybackAsync(snapshot, default));
+        clock.Advance(22); Pump(model.TickPlaylistAsync());
+        Require(model.PlaylistRunning && host.Played.SequenceEqual(new[] { paths[0], paths[2] }),
+          "A missing future member discarded the entire update queue or restarted at the beginning.");
+        clock.Advance(30); Pump(model.TickPlaylistAsync());
+        Require(!model.PlaylistRunning && host.Played.Count == 2, "Restored sequential queue wrapped.");
+        Pump(model.ThumbnailsReady);
+      }
+      finally { File.Move(missing, paths[1]); }
       var originalQueue = snapshot.Queue ?? throw new InvalidDataException("Missing playback queue.");
       Require(originalQueue.Sort == LibrarySortOrder.Newest && originalQueue.Remaining.Length == 2, "Incomplete order snapshot.");
       var legacy = snapshot with { Queue = originalQueue with { Sort = null, Remaining = originalQueue.Remaining.Reverse().ToArray() } };
@@ -137,7 +152,7 @@ internal static class ManagerPlaybackHandoffSelfTest
       restored.Resume(first, sequence.RemainingKeys);
       Require(restored.Next(paths) == sequence.Next(paths) && restored.Next(paths) == sequence.Next(paths), "Lost shuffle order.");
       File.WriteAllText(Path.Combine(Path.GetTempPath(), "codex-playback-handoff.log"),
-        "PASS hidden draft, unchanged selection, single-use digest, tamper, identity, remaining 22 s, shuffle, unsaved adjustment, paused state and changed source");
+        "PASS hidden draft, unchanged selection, single-use digest, tamper, identity, remaining 22 s, missing future member, shuffle, unsaved adjustment, paused state and changed source");
     }
     finally
     {

@@ -89,10 +89,10 @@ internal sealed class WallpaperGroupPlaylist
 
 // Each traversal visits a wallpaper at most once. Items removed from the
 // group are skipped, and a new loop takes a fresh list of eligible members.
-internal sealed class PlaylistOrder(PlaylistMode mode, string? preferredSingle, Random random)
+internal sealed class PlaylistOrder(PlaylistMode mode, string? startKey, Random random, string? previous = null)
 {
   private readonly Queue<string> _remaining = new();
-  private string? _last;
+  private string? _last = previous;
   private bool _started;
 
   internal string[] RemainingKeys => _remaining.ToArray();
@@ -108,23 +108,45 @@ internal sealed class PlaylistOrder(PlaylistMode mode, string? preferredSingle, 
   {
     if (keys.Count == 0) return null;
     var eligible = keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+    // A restored queue already has its own cursor. Never seek again after
+    // a lap, a deferred switch or an update handoff.
+    var first = !_started;
+    if (first && startKey is not null && !eligible.Contains(startKey)) return null;
     if (mode == PlaylistMode.RepeatOne)
     {
-      _last ??= preferredSingle is not null && eligible.Contains(preferredSingle) ? preferredSingle : keys[0];
-      return eligible.Contains(_last) ? _last : null;
+      if (first) { _last = startKey ?? keys[0]; _started = true; }
+      return _last is not null && eligible.Contains(_last) ? _last : null;
     }
     while (_remaining.TryDequeue(out var next))
       if (eligible.Contains(next)) return _last = next;
     if (_started && mode == PlaylistMode.Sequential) return null;
     _started = true;
-    var ordered = keys.ToArray();
+    var start = first ? startKey : null;
     if (mode == PlaylistMode.Shuffle)
     {
+      var ordered = keys.ToArray();
       random.Shuffle(ordered);
-      if (ordered.Length > 1 && string.Equals(ordered[0], _last, StringComparison.OrdinalIgnoreCase))
-        (ordered[0], ordered[1]) = (ordered[1], ordered[0]);
+      if (start is not null)
+      {
+        var index = Array.FindIndex(ordered, key => StringComparer.OrdinalIgnoreCase.Equals(key, start));
+        (ordered[0], ordered[index]) = (ordered[index], ordered[0]);
+      }
+      else if (ordered.Length > 1 && StringComparer.OrdinalIgnoreCase.Equals(ordered[0], _last))
+      {
+        var index = random.Next(1, ordered.Length);
+        (ordered[0], ordered[index]) = (ordered[index], ordered[0]);
+      }
+      foreach (var key in ordered) _remaining.Enqueue(key);
     }
-    foreach (var key in ordered) _remaining.Enqueue(key);
+    else
+    {
+      // Sequential ends at the last checked member. Loop picks up at the
+      // beginning on the next traversal, without repeating the selected tail.
+      var index = 0;
+      if (start is not null)
+        while (!StringComparer.OrdinalIgnoreCase.Equals(keys[index], start)) index++;
+      for (; index < keys.Count; index++) _remaining.Enqueue(keys[index]);
+    }
     return _last = _remaining.Dequeue();
   }
 }

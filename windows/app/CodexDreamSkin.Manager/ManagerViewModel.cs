@@ -74,6 +74,7 @@ internal sealed class WallpaperCard : ObservableState
   private bool _unavailable;
   private bool _isSelected;
   private bool _isMarked;
+  private bool _isCurrent;
   public WallpaperCard(WallpaperItem item) : this(item, WallpaperThumbnailSource.Read(item)) { }
   internal WallpaperCard(WallpaperItem item, WallpaperThumbnailSource source)
   { _item = item; Key = WallpaperLibraryState.KeyFor(item); ThumbnailSource = source; }
@@ -97,6 +98,7 @@ internal sealed class WallpaperCard : ObservableState
   public bool ThumbnailUnavailable { get => _unavailable; internal set => Set(ref _unavailable, value); }
   public bool IsSelected { get => _isSelected; set => Set(ref _isSelected, value); }
   public bool IsMarked { get => _isMarked; set => Set(ref _isMarked, value); }
+  public bool IsCurrent { get => _isCurrent; internal set => Set(ref _isCurrent, value); }
   internal WallpaperThumbnailSource ThumbnailSource { get; private set; }
   internal long ThumbnailRevision { get; private set; }
 
@@ -523,11 +525,11 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       nameof(Saturation), nameof(Hue), nameof(Gamma), nameof(PlaybackSpeed), nameof(IsMuted),
       nameof(PauseWhenFullscreen), nameof(PauseOnBattery) }) Changed(name);
   }
-  public bool IsPaused { get => _isPaused; private set => Set(ref _isPaused, value); }
+  public bool IsPaused { get => _isPaused; private set { if (Set(ref _isPaused, value)) Changed(nameof(ActivePlaybackSummary)); } }
   public bool ClientRunning { get => _clientRunning; private set { if (Set(ref _clientRunning, value)) Changed(nameof(ClientHasError)); } }
   public bool ClientHasError => !ClientRunning && ApplyState == WallpaperApplyState.Failed;
   public bool WallpaperHasError => _runtimeStatusError || ApplyState == WallpaperApplyState.Failed;
-  public bool WallpaperAutomaticallyPaused { get => _wallpaperAutomaticallyPaused; private set => Set(ref _wallpaperAutomaticallyPaused, value); }
+  public bool WallpaperAutomaticallyPaused { get => _wallpaperAutomaticallyPaused; private set { if (Set(ref _wallpaperAutomaticallyPaused, value)) Changed(nameof(ActivePlaybackSummary)); } }
   public bool WallpaperRunning => _hasWallpaper;
   public WallpaperApplyState ApplyState
   {
@@ -1008,6 +1010,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       else card = new WallpaperCard(entry.Item, source);
       if (items.Count <= WarmLibraryLimit && card.Thumbnail is null && _thumbnailCache.TryGet(entry.Source, out var cached)) card.Thumbnail = cached;
       card.IsSelected = card.Key.Equals(SelectedWallpaper?.Key, StringComparison.OrdinalIgnoreCase);
+      card.IsCurrent = StringComparer.OrdinalIgnoreCase.Equals(card.Key, _currentWallpaperKey);
       next.Add(card);
     }
 
@@ -1332,6 +1335,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     if (Set(ref _activeWallpaperName, hasName ? status.CurrentWallpaperLabel : null, nameof(ActiveWallpaperName)))
       Changed(nameof(CanCopyActiveWallpaperName));
     IsPaused = status.Paused; _hasWallpaper = status.WatcherRunning;
+    SyncPlayingWallpaper(status.RuntimeError);
     RefreshParameterMatch();
     Changed(nameof(WallpaperRunning));
     ApplyAvailabilityChanged();

@@ -194,7 +194,7 @@ internal sealed partial class ManagerViewModel
         var libraryOrder = WallpaperLibraryState.Filter(CloneSettings(), library, group.Id)
           .Select(WallpaperLibraryState.KeyFor).ToArray();
         var byDigest = libraryOrder.ToDictionary(ManagerPlaybackHandoff.Key);
-        if (members.Contains(ManagerPlaybackHandoff.Key(keyNow)) && members.All(byDigest.ContainsKey) &&
+        if (members.Contains(ManagerPlaybackHandoff.Key(keyNow)) && byDigest.ContainsKey(ManagerPlaybackHandoff.Key(keyNow)) &&
             !queue.Remaining.Contains(ManagerPlaybackHandoff.Key(keyNow)))
         {
           // A15 had no sort marker and used alphabetical order. Migrate
@@ -203,18 +203,19 @@ internal sealed partial class ManagerViewModel
           var legacyOrder = queue.Sort is null && options.Mode is PlaylistMode.Sequential or PlaylistMode.Loop;
           var orderedKeys = legacyOrder
             ? libraryOrder.Where(key => members.Contains(ManagerPlaybackHandoff.Key(key))).ToArray()
-            : queue.Members.Select(k => byDigest[k]).ToArray();
-          var remaining = queue.Remaining.Select(k => byDigest[k]);
+            : queue.Members.Where(byDigest.ContainsKey).Select(k => byDigest[k]).ToArray();
+          var remaining = queue.Remaining.Where(byDigest.ContainsKey).Select(k => byDigest[k]);
           if (legacyOrder)
           {
             var unplayed = remaining.ToHashSet(StringComparer.OrdinalIgnoreCase);
             remaining = orderedKeys.Where(unplayed.Contains);
           }
           pending = new PlaybackSession(group.Id, options.Copy(), orderedKeys, keyNow, _lifetime.Token, PlaylistClock)
-            { Sort = queue.Sort ?? SortOrder, DefaultParameters = DefaultPresentation };
+            { Sort = queue.Sort ?? SortOrder, DefaultParameters = DefaultPresentation, CurrentKey = keyNow,
+              SubmittedRevision = _draftRevision };
           pending.Order.Resume(keyNow, remaining);
-          if (queue.PreviewKey is not null && queue.Preview is not null)
-            pending.Preview = new PlaylistPreview(byDigest[queue.PreviewKey], queue.Preview, queue.SavePreview);
+          if (queue.PreviewKey is not null && queue.Preview is not null && byDigest.TryGetValue(queue.PreviewKey, out var previewKey))
+            pending.Preview = new PlaylistPreview(previewKey, queue.Preview, queue.SavePreview);
           pending.Remaining = TimeSpan.FromTicks(Math.Min(queue.Ticks, pending.DurationFor(keyNow).Ticks));
           pending.Name = item.Name;
         }

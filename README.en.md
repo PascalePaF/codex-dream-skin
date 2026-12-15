@@ -6,7 +6,7 @@ Image and video wallpapers for a normally launched official Codex desktop window
 
 [简体中文](README.md) · [Downloads](https://github.com/PascalePaF/codex-dream-skin/releases) · [Changes](CUSTOM_CHANGELOG.md) · [Issues](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.1.A16**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
+This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.1.A17**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
 
 ## Features
 
@@ -16,8 +16,8 @@ This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-D
 
 - The suit logo follows the light or dark palette. Click the current wallpaper name in the sidebar to copy it.
 - A permanent Favorites group collects existing favorites. Completed Workshop downloads are added automatically by default, with an option in Settings.
-- In Preview, choose a playback group and select Loop, Sequential, Shuffle or Repeat one. Click **应用播放** (Apply playback) to start. Browsing the library keeps that target. Stop playback keeps the current image. To apply a single wallpaper again, choose **仅当前壁纸** (Current wallpaper only).
-- Sequential plays the checked wallpapers once in library order. Loop repeats that order. Shuffle mixes each pass. Apply captures membership and ordering, independent of search, filters and pagination. The library remembers the sort choice. Press Apply playback again to submit changes.
+- Choose a playback group in Preview. Both group selectors stay in sync. Select a member and click **应用播放** (Apply playback) to start there. You can include an unchecked wallpaper directly from Preview. Browsing or editing leaves the current queue running until you apply. Stop playback keeps the current image. For a single wallpaper, choose **仅当前壁纸** (Current wallpaper only).
+- Sequential follows library order from the selection to the last checked member and stops. Loop wraps to the beginning. Shuffle starts with the selection and plays every member once per pass. Applying the same shuffle again advances to the next member. Repeat one keeps the selected wallpaper. Search, filters and pagination leave the submitted queue intact.
 - Preview and Advanced → Playback share one interval per group, from 30 seconds to seven days. Bare numbers mean seconds. Upgrades keep the previous mode's effective time. The full panel lets you select members, override an individual time or restore the group interval. Pending drafts defer automatic updates.
 - Select wallpapers in Batch mode and choose Auto color to analyze each image independently. Cancel while processing or undo the previews before saving. Confirm Save color results to update only the selected colors, preserving saved framing, opacity and playback settings. Reapply the playlist to use the new colors.
 - The enlarged preview scales the full client window to fit. The sidebar shows the manager’s CPU, GPU and memory usage.

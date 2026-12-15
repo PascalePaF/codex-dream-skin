@@ -26,6 +26,8 @@ internal static class ManagerPlaylistOrderSelfTest
       var settings = new AppSettings { LibraryPath = library };
       var group = WallpaperLibraryState.CreateGroup(settings, "本次播放");
       group.WallpaperKeys.AddRange(paths.Reverse());
+      var small = WallpaperLibraryState.CreateGroup(settings, "常用");
+      small.WallpaperKeys.AddRange(paths.Skip(1));
       store.Save(settings);
       var host = new FixtureHost();
       var clock = new FixtureClock();
@@ -82,6 +84,111 @@ internal static class ManagerPlaylistOrderSelfTest
       var names = paths.OrderBy(p => p).ToArray();
       Require(model.PlaylistRunning && host.Played.SequenceEqual(names.Concat(names)), "Metadata edits or resorting reshuffled a running loop.");
       report.Add("PASS name loop A B C D repeated in order across two laps despite a metadata and sort change");
+      model.StopPlaylist();
+      CheckOrder(LibrarySortOrder.Name, names);
+      void Choose(string path) => model.SelectedWallpaper = model.Wallpapers.Single(c => c.Key == path);
+      void Start(PlaylistMode mode, string path)
+      {
+        host.Played.Clear();
+        Choose(path);
+        model.PlaylistMode = mode;
+        Require(model.CommitPlaylistInterval("30") && model.CanApplyPreview, "Expected a playable draft.");
+        Pump(model.ApplyPreviewAsync());
+        Require(host.Played.SequenceEqual(new[] { path }) && model.Wallpapers.Single(c => c.IsCurrent).Key == path,
+          $"{mode} did not begin on the selected member.");
+      }
+      Start(PlaylistMode.Sequential, names[2]);
+      Next(); Next();
+      Require(!model.PlaylistRunning && host.Played.SequenceEqual(names.Skip(2)), "Sequential wrapped or skipped the tail.");
+      Start(PlaylistMode.Sequential, names[3]);
+      Next();
+      Require(!model.PlaylistRunning && host.Played.Count == 1, "Sequential repeated after starting at the end.");
+      Start(PlaylistMode.Loop, names[2]);
+      for (var i = 0; i < 6; i++) Next();
+      Require(host.Played.SequenceEqual(names.Skip(2).Concat(names).Append(names[0])) &&
+        model.SelectedWallpaper?.Key == names[2] && model.Wallpapers.Single(c => c.IsCurrent).Key == names[0],
+        "Loop did not wrap to A or changed the editor selection on advance.");
+      Start(PlaylistMode.RepeatOne, names[1]);
+      Next(); Next();
+      Require(host.Played.Count == 1 && model.PlaylistRunning, "Repeat One restarted the stream or advanced.");
+      report.Add("PASS selected C plays C D stop, selected D stops at D, loop C D A B C D A, Repeat One stays on B");
+      Start(PlaylistMode.Shuffle, names[2]);
+      for (var i = 1; i < 32; i++)
+      {
+        if (i % 3 == 0) Next(); else Pump(model.ApplyPreviewAsync());
+        Require(host.Played.Count == i + 1 && host.Played[^1] != host.Played[^2], "Shuffle repeated across an Apply or lap.");
+      }
+      Require(host.Played.Chunk(4).All(lap => lap.Order().SequenceEqual(names)), "A manual reshuffle reset an unfinished lap.");
+      if (host.Played[^1] == names[2]) Next();
+      model.ReaffirmPlaylistStart(model.SelectedWallpaper!);
+      Pump(model.ApplyPreviewAsync());
+      Require(host.Played[^1] == names[2], "Clicking the highlighted preview did not re-anchor shuffle.");
+      var newStart = names.First(path => path != names[2] && path != host.Played[^1]);
+      Start(PlaylistMode.Shuffle, newStart);
+      model.SelectPlaylistMembers(false);
+      Require(model.PreviewExcluded && !model.CanApplyPreview, "An unchecked selection was applicable.");
+      model.PlaylistEntries.Single(r => r.Key == names[2]).Included = true;
+      Pump(model.ApplyPreviewAsync());
+      Require(host.Played.Count == 1 && !model.CanApplyPreview, "Unchecked selection silently fell back to a different wallpaper.");
+      model.IncludePreviewInPlayback();
+      Require(model.CanApplyPreview && !model.PreviewExcluded, "Including the preview did not enable Apply.");
+      Pump(model.ApplyPreviewAsync());
+      Next();
+      Require(host.Played[^2] == newStart && host.Played[^1] == names[2], "Included member was not the new start.");
+      model.PlaylistEntries.Single(r => r.Key == names[2]).Included = false;
+      Pump(model.ApplyPreviewAsync());
+      Next(); Next();
+      Require(host.Played[^1] == newStart && host.Played.Count == 4 && model.PreviewGroupSummary.Contains("仅 1 张"),
+        "Single-member shuffle silently restarted the stream or lacked an explanation.");
+      report.Add("PASS 8 shuffle laps mixing manual re-apply and timeouts, fresh selection, unchecked, opt-in and singleton cases");
+
+      void WaitForGroup() { Pump(model.ReloadLibraryAsync()); Pump(model.PlaylistListingReady); Drain(); }
+      model.PreviewPlaybackGroupId = small.Id;
+      WaitForGroup();
+      Require(model.SelectedGroup?.Id == small.Id && model.PlaylistEntries.Count == 3, "Right picker did not retarget the library.");
+      Start(PlaylistMode.RepeatOne, names[3]);
+      model.SelectedGroup = model.Groups.Single(g => g.Id == WallpaperLibraryState.AllGroupId);
+      WaitForGroup();
+      Require(model.PreviewPlaybackGroupId == WallpaperLibraryState.AllGroupId && model.PlaylistEntries.Count == 4 &&
+        model.ActivePlaybackSummary.Contains("常用"), "Left picker did not retarget preview or changed the submitted group.");
+      Start(PlaylistMode.Sequential, names[2]);
+      Require(!small.WallpaperKeys.Contains(names[2]) && model.ActivePlaybackSummary.Contains("顺序"), "Fixture must exercise the old group mismatch.");
+      model.PreviewPlaybackGroupId = small.Id;
+      WaitForGroup();
+      Require(model.SelectedWallpaper is null && model.PreviewPlaybackGroupId == small.Id && model.PlaylistMode == PlaylistMode.RepeatOne,
+        "The foreign selection or previous group's draft leaked into the smaller group.");
+      Next();
+      Require(host.Played.SequenceEqual(names.Skip(2)), "Changing groups before Apply hijacked the running order.");
+      Pump(model.TogglePauseAsync());
+      Require(model.IsPaused && model.ActivePlaybackSummary.Contains("已暂停"), "Pause was not reflected in the active label.");
+      Start(PlaylistMode.Loop, names[1]);
+      Require(!model.IsPaused && host.IsActive, "Explicit replacement blocked on the old manual pause.");
+      report.Add("PASS both selectors follow the same group, foreign selection cleared, existing order plays until Apply, replacement resumes manual pause");
+
+      var prior = host.Played.Count;
+      Choose(names[3]);
+      host.WindowPending = true;
+      Pump(model.ApplyPreviewAsync());
+      Require(host.Played.Count == prior && model.ActivePlaybackSummary.Contains("等待"), "Lost window did not defer start.");
+      host.WindowPending = false;
+      Pump(model.ThumbnailsReady);
+      var hidden = names[3] + ".unavailable";
+      File.Move(names[3], hidden);
+      try
+      {
+        Pump(model.TickPlaylistAsync());
+        Require(model.PlaylistRunning && host.Played.Count == prior && model.PlaylistStatus.Contains("不可用"),
+          "A missing requested start silently substituted another member or discarded the previous queue.");
+      }
+      finally { File.Move(hidden, names[3]); }
+      Next();
+      Require(host.Played[^1] == names[3], "Old session's order changed on failed replacement.");
+      host.RollBack();
+      model.RefreshStatus();
+      Next();
+      Require(!model.PlaylistRunning && model.Wallpapers.Single(c => c.IsCurrent).Key == names[1] &&
+        model.PlaylistStatus.Contains("decoder failure"), "Late decoder fallback left a stale badge or timer.");
+      report.Add("PASS unavailable start during window retry keeps previous queue, late decoder rollback stops the timer and moves the badge");
       Pump(model.ThumbnailsReady);
     }
     catch (Exception error) { report.Add("FAIL " + error); throw; }

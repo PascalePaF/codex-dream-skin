@@ -90,7 +90,7 @@
             <Grid.Style><Style TargetType="Grid"><Style.Triggers>
               <DataTrigger Binding="{Binding IsPlaylistChoicePending}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
             </Style.Triggers></Style></Grid.Style>
-            <Button x:Name="PlayButton" Content="应用轮播" IsEnabled="{Binding CanApplyPlaylist}" ToolTip="应用当前分组的播放设置"
+            <Button x:Name="PlayButton" Content="{Binding GroupCommandLabel}" IsEnabled="{Binding CanApplyPlaylist}" ToolTip="应用当前分组的播放设置"
                     Style="{DynamicResource PrimaryButton}" Padding="8,4" MinHeight="38" Click="OnApplyPlayback"/>
           </Grid>
           <Button x:Name="CancelChoiceButton" Grid.Column="1" Content="取消" Click="OnCancelChoice" MinHeight="38" Padding="8,4"

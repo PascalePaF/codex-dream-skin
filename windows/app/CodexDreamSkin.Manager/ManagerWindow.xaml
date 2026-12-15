@@ -539,6 +539,11 @@
                 </Grid>
               </Button>
             </StackPanel>
+            <Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="8" Padding="7,3" CornerRadius="6"
+                    Background="#E00F554C" IsHitTestVisible="False"
+                    Visibility="{Binding IsCurrent, Converter={StaticResource BoolVisibility}}">
+              <TextBlock Text="当前壁纸" Foreground="White" FontSize="11" FontWeight="SemiBold" />
+            </Border>
             <CheckBox x:Name="WallpaperBatchCheckBox" IsChecked="{Binding IsMarked, Mode=OneWay}" Click="OnWallpaperMarked"
                       Visibility="{Binding DataContext.IsBatchMode, RelativeSource={RelativeSource AncestorType=ListBox}, Converter={StaticResource BoolVisibility}}"
                       HorizontalAlignment="Left" VerticalAlignment="Top" Margin="9" Padding="4" Background="{DynamicResource SurfaceBrush}" />
@@ -723,8 +728,11 @@
                           SelectedValue="{Binding PlaylistMode, Mode=TwoWay}" IsEnabled="{Binding CanEditPlaylist}"/>
               </DockPanel>
               <local:PlaylistIntervals x:Name="QuickIntervals"/>
-              <TextBlock Text="{Binding PreviewGroupSummary}" Margin="0,5,0,0" FontSize="12" TextWrapping="Wrap"
+              <TextBlock x:Name="PreviewQueueLabel" Text="{Binding PreviewGroupSummary}" Margin="0,5,0,0" FontSize="12" TextWrapping="Wrap"
                          Foreground="{DynamicResource AccentBrush}"/>
+              <Button Content="勾选这张加入轮播" Click="OnIncludePreviewInPlayback" Margin="0,6,0,0"
+                      Style="{DynamicResource PanelCommand}" IsEnabled="{Binding CanEditPlaylist}"
+                      Visibility="{Binding PreviewExcluded, Converter={StaticResource BoolVisibility}}"/>
             </StackPanel>
             <TextBlock x:Name="ActivePlaybackLabel" Text="{Binding ActivePlaybackSummary}" FontSize="12" Margin="0,5,0,0"
                        Visibility="{Binding PlaylistRunning, Converter={StaticResource BoolVisibility}}" TextWrapping="Wrap"

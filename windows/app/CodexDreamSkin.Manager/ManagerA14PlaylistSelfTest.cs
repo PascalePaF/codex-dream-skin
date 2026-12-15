@@ -312,6 +312,9 @@ internal static class ManagerA14PlaylistSelfTest
     public bool IsActive { get; private set; }
     public bool IsPaused { get; private set; }
     public long ActiveGeneration { get; private set; }
+    public long FallbackGeneration => ActiveGeneration - 1;
+    public string? LastError { get; private set; }
+    internal void RollBack() { ActiveGeneration--; LastError = "fixture decoder failure"; }
     public string? AutomaticPauseReason { get; set; }
     public WallpaperPresentation Presentation { get; private set; } = WallpaperPresentation.Default;
     public int RevealPercent => Presentation.RevealPercent;
@@ -325,7 +328,7 @@ internal static class ManagerA14PlaylistSelfTest
         _entered.TrySetResult(); if (_gate is not null) await _gate.Task.WaitAsync(token);
         if (Fail) throw new IOException("fixture failure");
         token.ThrowIfCancellationRequested(); Played.Add(path); Presentation = presentation!;
-        IsActive = true; IsPaused = false; ActiveGeneration++;
+        IsActive = true; IsPaused = false; ActiveGeneration++; LastError = null;
       }
       finally { _gate = null; _concurrent--; }
     }

@@ -31,10 +31,15 @@ internal sealed partial class ManagerViewModel
   internal Task PlaylistListingReady { get; private set; } = Task.CompletedTask;
   public IReadOnlyList<PlaylistEntry> PlaylistEntries => _playlistEntries;
   public string PlaylistGroupName => Groups.FirstOrDefault(g => g.Id == PlaylistTargetId)?.Name ?? "";
+  internal TimeSpan? ActivePlaylistRemaining => _playback?.Remaining;
   public bool PlaylistRunning => _requestedPlayback is not null || _playback is not null;
   public bool CanEditPlaylist => PlaylistEditorActive && !_playlistLoading && !IsUpdateReserved;
   public bool CanApplyPlaylist => CanEditPlaylist && !HasIntervalError && !_stoppingGeneration && !IsApplying && !_playlistSwitching && !IsCacheBusy && _playlistEntries.Any(entry => entry.Included);
-  public string PlaylistStatus { get => _playlistFeedback ?? _playlistStatus; private set => Set(ref _playlistStatus, value); }
+  public string PlaylistStatus
+  {
+    get => _playlistFeedback ?? _playlistStatus;
+    private set { if (Set(ref _playlistStatus, value)) Changed(nameof(ActivePlaybackSummary)); }
+  }
   private WallpaperGroupPlaylist SavedPlaylist(string groupId)
   {
     if (!_settings.GroupPlaylists.TryGetValue(groupId, out var saved)) return new();
@@ -93,8 +98,9 @@ internal sealed partial class ManagerViewModel
   }
   private void PlaylistGroupChanged()
   {
-    DismissPlaylistChoice();
-    if (!UsePreviewGroup) RefreshPlaybackTarget();
+    if (UsePreviewGroup)
+      RememberPreviewGroup(Groups.Any(g => g.Id == _previewGroupId) ? SelectedGroup?.Id ?? "" : "");
+    RefreshPlaybackTarget();
   }
   private void RefreshPlaybackTarget()
   {
@@ -104,6 +110,11 @@ internal sealed partial class ManagerViewModel
     _playlistListingVersion = -1;
     SetPlaylistFeedback(null);
     _playlistEntries = Array.Empty<PlaylistEntry>(); PlaylistDetail = null;
+    // Clearing a selection that belongs to the previous group must preserve
+    // its editor history. A search within this group never clears a draft.
+    if (UsePreviewGroup && SelectedWallpaper is { } selected && PlaylistTargetId is { } group &&
+        WallpaperLibraryState.Filter(CloneSettings(), [selected.Item], group).Count == 0)
+      ClearDraft(resetPresentation: true);
     Changed(nameof(PlaylistGroupName)); Changed(nameof(PlaylistEntries));
     NotifyPlaylistInputs();
     RefreshPlaylistPanelIfNeeded();
@@ -165,6 +176,7 @@ internal sealed partial class ManagerViewModel
   private void NotifyPlaylistAvailability()
   {
     Changed(nameof(CanApplyPreview)); Changed(nameof(PreviewGroupSummary));
+    Changed(nameof(PreviewExcluded)); Changed(nameof(PreviewApplyHint)); Changed(nameof(GroupCommandLabel));
     Changed(nameof(CanEditPlaylist)); Changed(nameof(CanApplyPlaylist)); Changed(nameof(CanApply));
     NotifyLookActions();
   }
@@ -272,14 +284,18 @@ internal sealed partial class ManagerViewModel
   }
 
   private sealed class PlaybackSession(string groupId, WallpaperGroupPlaylist options, string[] members, string? preferred,
-    CancellationToken lifetime, TimeProvider clock)
+    CancellationToken lifetime, TimeProvider clock, string? previous = null)
   {
     internal readonly string Group = groupId;
     internal readonly WallpaperGroupPlaylist Options = options;
     internal TimeSpan DurationFor(string key) => TimeSpan.FromSeconds(Options.Durations?.GetValueOrDefault(key, Options.EffectiveIntervalSeconds) ?? Options.EffectiveIntervalSeconds);
     internal readonly string[] Members = members;
+    internal readonly string? StartKey = preferred;
+    internal long SubmittedRevision { get; init; }
+    internal string? CurrentKey;
+    internal bool ReplacePaused { get; set; }
     internal LibrarySortOrder Sort { get; init; }
-    internal readonly PlaylistOrder Order = new(options.Mode, preferred, Random.Shared);
+    internal readonly PlaylistOrder Order = new(options.Mode, preferred, Random.Shared, previous);
     internal readonly CancellationTokenSource Lifetime = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
     internal TimeSpan Remaining;
     internal long Stamp = clock.GetTimestamp();
@@ -309,13 +325,36 @@ internal sealed partial class ManagerViewModel
     _pendingPlaylistPreview = null;
     Changed(nameof(IsPlaylistChoicePending)); Changed(nameof(HasAnyPlaylistChanges)); Changed(nameof(UpdateStatusText));
   }
+  // Clicking the already highlighted card raises no selection change in WPF.
+  // It is an explicit start request, unlike pressing Apply again by itself.
+  internal void ReaffirmPlaylistStart(WallpaperCard card)
+  {
+    if (!ReferenceEquals(card, SelectedWallpaper) || !CanContinueShuffle) return;
+    _draftRevision++;
+    NotifyPlaybackSummary();
+  }
+
+  private bool CanContinueShuffle => PlaylistMode == PlaylistMode.Shuffle &&
+    _playback is { Options.Mode: PlaylistMode.Shuffle } active &&
+    active.Group == PlaylistTargetId && active.SubmittedRevision == _draftRevision && !HasPlaylistChanges &&
+    active.CurrentKey is not null && StringComparer.OrdinalIgnoreCase.Equals(active.CurrentKey, _currentWallpaperKey) &&
+    active.Members.SequenceEqual(_playlistEntries.Where(row => row.Included).Select(row => row.Key), StringComparer.OrdinalIgnoreCase);
+
   internal Task ApplyPlaylistAsync(PlaylistParameterChoice choice = PlaylistParameterChoice.Ask)
   {
     if (_disposed || _stoppingGeneration || !CanApplyPlaylist || PlaylistTargetId is not { } group) return Task.CompletedTask;
-    NotifyManualWallpaperAction();
-    _playbackIntent++;
-    var selected = SelectedWallpaper is { } card ? WallpaperLibraryState.KeyFor(card.Item) : null;
     var members = _playlistEntries.Where(row => row.Included).Select(row => row.Key).ToArray();
+    var selected = SelectedWallpaper?.Key;
+    if (selected is not null && !members.Contains(selected, StringComparer.OrdinalIgnoreCase))
+    {
+      if (choice == PlaylistParameterChoice.Direct)
+      {
+        SetMessage("所选壁纸未参与当前分组播放。请先在「高级 → 播放」勾选它，或选择「仅当前壁纸」。", true);
+        return Task.CompletedTask;
+      }
+      // The dedicated group command explicitly plays checked members only.
+      selected = null;
+    }
     // Only the selected member may opt in to a draft. Editing a different wallpaper
     // or group while the host prepares playback must never change the submitted plan.
     var pending = choice == PlaylistParameterChoice.Direct ? null : _pendingPlaylistPreview;
@@ -341,11 +380,25 @@ internal sealed partial class ManagerViewModel
         }
       }
     }
+    NotifyManualWallpaperAction();
+    _playbackIntent++;
     DismissPlaylistChoice();
     CancelSession(_requestedPlayback);
-    _requestedPlayback = new PlaybackSession(group, SelectedPlaylist.Copy(), members, selected, _lifetime.Token, PlaylistClock)
+    var options = SelectedPlaylist.Copy();
+    var current = _service.CurrentSelection is { } item ? WallpaperLibraryState.KeyFor(item) : null;
+    var start = selected;
+    if (options.Mode == PlaylistMode.RepeatOne && start is null && current is not null &&
+        members.Contains(current, StringComparer.OrdinalIgnoreCase)) start = current;
+    var sameShuffle = CanContinueShuffle && current is not null;
+    if (sameShuffle) start = null;
+    var request = new PlaybackSession(group, options, members, start, _lifetime.Token, PlaylistClock, current)
       { Preview = choice is PlaylistParameterChoice.Preview or PlaylistParameterChoice.Direct ? pending : null,
-        DefaultParameters = DefaultPresentation, Sort = SortOrder };
+        DefaultParameters = DefaultPresentation, Sort = SortOrder, SubmittedRevision = _draftRevision,
+        ReplacePaused = IsPaused };
+    // A repeated click in Shuffle advances the same bag. Copy it so a failed
+    // replacement cannot consume a member of the running session.
+    if (sameShuffle) request.Order.Resume(current!, _playback!.Order.RemainingKeys);
+    _requestedPlayback = request;
     SetPlaylistFeedback(null);
     PlaylistStatus = "正在准备播放…";
     NotifyPlaylistRunning();
@@ -394,11 +447,12 @@ internal sealed partial class ManagerViewModel
     _playlistWork = AdvancePlaylistAsync(session, session.Lifetime.Token);
     return _playlistWork;
   }
-  private string? PlaylistHoldReason()
+  private string? PlaylistHoldReason(PlaybackSession? request = null)
   {
     if (IsApplying || IsBatchEditing || IsCacheBusy || IsUpdateReserved || _recyclingProjects.Count != 0) return "等待当前操作完成";
     if (!ClientRunning) return "等待 Codex 打开";
-    return _service.PlaybackHoldReason;
+    return request is { ReplacePaused: true } && ReferenceEquals(request, _requestedPlayback)
+      ? _service.PlaybackHoldForReplacement : _service.PlaybackHoldReason;
   }
   private async Task AdvancePlaylistAsync(PlaybackSession session, CancellationToken token)
   {
@@ -408,7 +462,7 @@ internal sealed partial class ManagerViewModel
       var now = PlaylistClock.GetTimestamp();
       var elapsed = PlaylistClock.GetElapsedTime(session.Stamp, now);
       session.Stamp = now;
-      if (PlaylistHoldReason() is { } hold)
+      if (PlaylistHoldReason(session) is { } hold)
       {
         session.WasSuspended = true; PlaylistStatus = hold; return;
       }
@@ -422,16 +476,32 @@ internal sealed partial class ManagerViewModel
       token.ThrowIfCancellationRequested();
       // A deletion, reimport or group edit may have occurred during enumeration.
       // Read the current snapshot on the next tick instead of applying a stale member.
-      if (version != _playlistSettingsVersion || PlaylistHoldReason() is not null) return;
+      if (version != _playlistSettingsVersion || PlaylistHoldReason(session) is not null) return;
       // Scan only for availability. Keep the exact checked row order submitted
       // on Apply, even after resorting, editing metadata or starting a new lap.
       var eligible = items.ToDictionary(WallpaperLibraryState.KeyFor, StringComparer.OrdinalIgnoreCase);
+      if (ReferenceEquals(session, _requestedPlayback) && session.StartKey is { } start && !eligible.ContainsKey(start))
+      {
+        const string missing = "所选壁纸已不可用，请重新选择。";
+        EndPlaylistSession(session, missing);
+        SetMessage(missing, true);
+        return;
+      }
       var keys = session.Members.Where(eligible.ContainsKey).ToArray();
       var next = session.Retry is { } retry && keys.Contains(retry, StringComparer.OrdinalIgnoreCase) ? retry : session.Order.Next(keys);
       session.Retry = null;
       if (next is null)
       {
         EndPlaylistSession(session, keys.Length == 0 ? "分组没有可播放的壁纸" : "播放已结束"); return;
+      }
+      // Let the video host loop its existing stream. Reapplying the same
+      // member at every deadline restarts decoding and can flash the window.
+      if (ReferenceEquals(session, _playback) && StringComparer.OrdinalIgnoreCase.Equals(session.CurrentKey, next) &&
+          _service.ActiveSelection is { } playing && StringComparer.OrdinalIgnoreCase.Equals(WallpaperLibraryState.KeyFor(playing), next))
+      {
+        session.Remaining = session.DurationFor(next);
+        session.Stamp = PlaylistClock.GetTimestamp();
+        return;
       }
       var item = eligible[next];
       var preview = session.Preview is { } candidate && StringComparer.OrdinalIgnoreCase.Equals(candidate.Key, next) ? candidate : null;
@@ -453,16 +523,17 @@ internal sealed partial class ManagerViewModel
         EndPlaylistSession(session, string.IsNullOrWhiteSpace(Message) ? item.Name : Message);
         return;
       }
-      // Accept the selected member's submitted preview exactly once, even if
-      // the order starts on a different member. Never read a newer editor draft.
+      // Save the submitted snapshot once. Never read a newer editor draft.
       if (session.Preview is { Save: true } submitted)
       {
         session.Preview = submitted with { Save = false };
         if (eligible.TryGetValue(submitted.Key, out var target)) SaveAppliedPresentation(target, submitted.Parameters);
       }
+      session.CurrentKey = next;
       session.Name = item.Name; session.Remaining = session.DurationFor(next); session.Stamp = PlaylistClock.GetTimestamp();
       PlaylistStatus = "正在播放 · " + item.Name;
       if (ReferenceEquals(_requestedPlayback, session)) CommitPlayingGroup(session);
+      else NotifyPlaybackSummary();
     }
     catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     catch (Exception error)
@@ -503,6 +574,7 @@ internal sealed partial class ManagerViewModel
     else if (ReferenceEquals(_playback, session))
     {
       CancelSession(_playback); _playback = null;
+      SetPlaylistFeedback(null);
       PlaylistStatus = message;
     }
     NotifyPlaylistRunning();
