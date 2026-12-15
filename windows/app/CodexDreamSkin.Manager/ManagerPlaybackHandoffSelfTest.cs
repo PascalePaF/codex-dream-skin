@@ -112,6 +112,21 @@ internal static class ManagerPlaybackHandoffSelfTest
       }
       // A15 did not save the sort key. Only its unplayed entries may be
       // reordered, without replaying the current item or resetting its time.
+      var missing = paths[1] + ".missing";
+      File.Move(paths[1], missing);
+      try
+      {
+        host = new FixtureHost();
+        using var model = Open(host);
+        Pump(model.InitializeAsync()); Pump(model.RestoreUpdatePlaybackAsync(snapshot, default));
+        clock.Advance(22); Pump(model.TickPlaylistAsync());
+        Require(model.PlaylistRunning && host.Played.SequenceEqual(new[] { paths[0], paths[2] }),
+          "A missing future member discarded the entire update queue or restarted at the beginning.");
+        clock.Advance(30); Pump(model.TickPlaylistAsync());
+        Require(!model.PlaylistRunning && host.Played.Count == 2, "Restored sequential queue wrapped.");
+        Pump(model.ThumbnailsReady);
+      }
+      finally { File.Move(missing, paths[1]); }
       var originalQueue = snapshot.Queue ?? throw new InvalidDataException("Missing playback queue.");
       Require(originalQueue.Sort == LibrarySortOrder.Newest && originalQueue.Remaining.Length == 2, "Incomplete order snapshot.");
       var legacy = snapshot with { Queue = originalQueue with { Sort = null, Remaining = originalQueue.Remaining.Reverse().ToArray() } };
@@ -131,13 +146,78 @@ internal static class ManagerPlaybackHandoffSelfTest
         Pump(model.InitializeAsync()); Pump(model.RestoreUpdatePlaybackAsync(snapshot, default));
         Require(host.Played.Count == 0 && !model.PlaylistRunning, "A modified source was activated after the update.");
       }
+
+      // Roll back before either timer observes the failure. Both cards are in
+      // the group: membership alone cannot tell which generation is visible.
+      ManagerPlaybackHandoff recovered;
+      host = new FixtureHost();
+      using (var model = Open(host))
+      {
+        Pump(model.InitializeAsync());
+        model.PreviewPlaybackGroupId = group.Id;
+        Pump(model.ReloadLibraryAsync()); Pump(model.PlaylistListingReady);
+        model.SelectedWallpaper = model.Wallpapers.Single(card => card.Key == paths[0]);
+        model.Brightness = 14;
+        Pump(model.ApplyAsync());
+        var original = host.Presentation;
+        model.SelectedWallpaper = model.Wallpapers.Single(card => card.Key == paths[1]);
+        model.Brightness = 37;
+        Pump(model.ApplyPreviewAsync());
+        Require(model.PlaylistRunning && host.Played.SequenceEqual(paths.Take(2)) && host.Presentation.Brightness == 37,
+          "The rollback fixture never committed its replacement.");
+        host.RollBack();
+        Require(host.Presentation == original && model.ReserveUpdate(), "Rollback did not retain the previous presentation.");
+        recovered = ManagerPlaybackHandoff.Claim(Stage(model.SaveUpdatePlayback(Ticket())), install);
+        Require(recovered.Queue is null && recovered.RecoveredPresentation == original,
+          "Handoff kept a failed queue or lost the visible parameters.");
+        model.ReleaseUpdateReservation();
+      }
+      host = new FixtureHost();
+      using (var model = Open(host))
+      {
+        Pump(model.InitializeAsync()); Pump(model.RestoreUpdatePlaybackAsync(recovered, default));
+        clock.Advance(31); Pump(model.TickPlaylistAsync());
+        Require(!model.PlaylistRunning && host.Played.Single() == paths[0] && host.Presentation.Brightness == 14,
+          "An update after rollback lost the visible wallpaper or revived the failed timer.");
+        model.SelectedWallpaper = model.Wallpapers.Single(card => card.Key == paths[1]);
+        Require(model.Brightness == 37, "Restoring the visible wallpaper overwrote the failed card's own settings.");
+      }
+
+      ManagerPlaybackHandoff shuffled;
+      host = new FixtureHost();
+      using (var model = Open(host))
+      {
+        Pump(model.InitializeAsync()); Pump(model.PlaylistListingReady);
+        // The successful restore changed preferences back to A. The old
+        // handoff, which expected B, must now be rejected.
+        Pump(model.RestoreUpdatePlaybackAsync(recovered, default));
+        Require(host.Attempted.Count == 0, "Recovered parameters bypassed a changed preference digest.");
+        model.SelectedWallpaper = model.Wallpapers.Single(card => card.Key == paths[0]);
+        model.PlaylistMode = PlaylistMode.Shuffle;
+        Pump(model.ApplyPreviewAsync());
+        Require(model.PlaylistRunning && model.ReserveUpdate(), "Unable to stage a shuffled playlist.");
+        shuffled = ManagerPlaybackHandoff.Claim(Stage(model.SaveUpdatePlayback(Ticket())), install);
+        model.ReleaseUpdateReservation();
+      }
+      host = new FixtureHost();
+      using (var model = Open(host))
+      {
+        Pump(model.InitializeAsync()); Pump(model.PlaylistListingReady);
+        var requested = paths.Single(path => ManagerPlaybackHandoff.Key(path) == shuffled.Queue!.Remaining[1]);
+        model.SelectedWallpaper = model.Wallpapers.Single(card => card.Key == requested);
+        Pump(model.RestoreUpdatePlaybackAsync(shuffled, default));
+        Require(model.PlaylistRunning && host.Played.Single() == paths[0], "Shuffle restore changed the current wallpaper.");
+        Pump(model.ApplyPreviewAsync());
+        Require(host.Played.SequenceEqual(new[] { paths[0], requested }), "A startup selection was mistaken for shuffle continuation.");
+        Pump(model.ThumbnailsReady);
+      }
       var sequence = new PlaylistOrder(PlaylistMode.Shuffle, null, new Random(55));
       var first = sequence.Next(paths)!;
       var restored = new PlaylistOrder(PlaylistMode.Shuffle, null, Random.Shared);
       restored.Resume(first, sequence.RemainingKeys);
       Require(restored.Next(paths) == sequence.Next(paths) && restored.Next(paths) == sequence.Next(paths), "Lost shuffle order.");
       File.WriteAllText(Path.Combine(Path.GetTempPath(), "codex-playback-handoff.log"),
-        "PASS hidden draft, unchanged selection, single-use digest, tamper, identity, remaining 22 s, shuffle, unsaved adjustment, paused state and changed source");
+        "PASS hidden draft, unchanged selection, single-use digest, tamper, identity, remaining 22 s, missing future member, shuffle, unsaved adjustment, paused state, changed source, decoder rollback and startup selection");
     }
     finally
     {

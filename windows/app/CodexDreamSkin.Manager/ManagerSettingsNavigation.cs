@@ -35,6 +35,20 @@ public partial class ManagerWindow
     };
     SettingsOutline.ItemsSource = _settingsSections;
     SelectSettingsOutline(0);
+    // A ListBox can select a row on right-button down or keyboard focus before
+    // the context-menu handler runs and before the view model can leave Settings.
+    GroupsList.PreviewMouseRightButtonDown += (_, args) => { if (!CanLeaveSettings()) args.Handled = true; };
+    GroupsList.PreviewGotKeyboardFocus += (_, args) => { if (!CanLeaveSettings()) args.Handled = true; };
+  }
+
+  private bool CanLeaveSettings() => !_viewModel.IsSettingsPage || CommitSettingsEditors();
+
+  private bool TryShowLibrary()
+  {
+    if (!CanLeaveSettings()) return false;
+    SetExpandedPreview(false);
+    _viewModel.IsSettingsPage = false;
+    return true;
   }
 
   private void OnSettings(object sender, Wpf.RoutedEventArgs args) => OpenSettingsTab(SidebarTab.Settings);
@@ -131,7 +145,7 @@ public partial class ManagerWindow
     foreach (var editor in EnumerateVisuals(SettingsContents).OfType<DraftNumberSlider>())
     {
       editor.CompleteEditingGesture();
-      if (!editor.CommitEdit()) return false;
+      if (!editor.CommitEdit()) { editor.BringIntoView(); return false; }
     }
     return true;
   }

@@ -9,12 +9,24 @@ internal sealed partial class ManagerViewModel
   private CancellationTokenSource? _pendingEditorWrite;
   private long _editorRevision, _savedEditorRevision;
   private WallpaperPresentation DefaultPresentation => _editorMemory.CustomDefault ?? WallpaperPresentation.Default;
+  // Workshop application projects expose only their static cover. A motion
+  // default/preset from a video must not leave a disabled control on Motion.
+  private static WallpaperPresentation ForSource(WorkshopProjectType? type, WallpaperPresentation value) =>
+    type == WorkshopProjectType.Application && value.MediaMode == WallpaperMediaMode.Motion
+      ? value with { MediaMode = WallpaperMediaMode.Still } : value;
+  private WallpaperPresentation ForSourceKey(string key, WallpaperPresentation value)
+  {
+    if (value.MediaMode != WallpaperMediaMode.Motion) return value;
+    var type = SelectedWallpaper is { } card && StringComparer.OrdinalIgnoreCase.Equals(card.Key, key)
+      ? card.Item.ProjectType : WorkshopReference(key)?.ProjectType;
+    return ForSource(type, value);
+  }
   private WallpaperPresentation SavedParametersFor(string key)
   {
-    lock (_presentationGate) return _presentations.GetValueOrDefault(key, DefaultPresentation);
+    lock (_presentationGate) return ForSourceKey(key, _presentations.GetValueOrDefault(key, DefaultPresentation));
   }
   private WallpaperPresentation InitialParametersFor(string key) =>
-    _editorMemory.Drafts.TryGetValue(key, out var draft) ? draft : SavedParametersFor(key);
+    _editorMemory.Drafts.TryGetValue(key, out var draft) ? ForSourceKey(key, draft) : SavedParametersFor(key);
 
   // Selection/locate/thumbnail refresh never imply an edit. Remember the value
   // at edit time, even if a slower Apply of a different value is still running.
@@ -200,13 +212,13 @@ internal sealed partial class ManagerViewModel
     // Never discard an edit, a committed profile, or a live undo chain.
     foreach (var (key, history) in _presentationHistories.ToArray())
     {
-      if (history.Current != oldDefault || history.IsEditing || history.CanUndo || history.CanRedo ||
+      if (history.Current != ForSourceKey(key, oldDefault) || history.IsEditing || history.CanUndo || history.CanRedo ||
           _editorMemory.Drafts.ContainsKey(key)) continue;
       lock (_presentationGate) if (_presentations.ContainsKey(key)) continue;
       if (string.Equals(_presentationKey, key, StringComparison.OrdinalIgnoreCase))
       {
-        _presentationHistories[key] = new WallpaperEditHistory(DefaultPresentation, UndoHistoryLimit);
-        _draft = DefaultPresentation;
+        _draft = ForSourceKey(key, DefaultPresentation);
+        _presentationHistories[key] = new WallpaperEditHistory(_draft, UndoHistoryLimit);
         NotifyPresentationProperties(); DraftChanged(); NotifySettingsHistory();
       }
       else _presentationHistories.Remove(key);

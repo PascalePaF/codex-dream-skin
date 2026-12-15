@@ -2,13 +2,16 @@ namespace CodexDreamSkin.Manager;
 
 internal sealed partial class ManagerViewModel
 {
-  // Only restore the editor. The initial library load will populate the pinned
+  // Only restore the editor. The initial library load will populate the selected
   // group's rows, and only an explicit Apply may create a playback session.
   private void RestorePlaylistMemory()
   {
     var changed = false;
-    if (Groups.Any(group => group.Id == _editorMemory.PreviewGroupId))
-      _previewGroupId = _editorMemory.PreviewGroupId;
+    if (Groups.FirstOrDefault(group => group.Id == _editorMemory.PreviewGroupId) is { } restored)
+    {
+      _selectedGroup = restored;
+      _previewGroupId = restored.Id;
+    }
     else if (_editorMemory.PreviewGroupId != "")
     {
       _editorMemory.PreviewGroupId = "";

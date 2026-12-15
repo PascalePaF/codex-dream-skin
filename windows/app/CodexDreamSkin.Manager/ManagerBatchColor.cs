@@ -9,6 +9,7 @@ internal sealed partial class ManagerViewModel
   private CancellationTokenSource? _colorJob;
   private readonly List<ColorEdit> _lastColors = [];
   private ColorSave[]? _colorSave;
+  private CancellationTokenSource? _colorSaveCheck;
   public bool IsBatchColoring => _colorJob is not null;
   public bool HasBatchColors => _lastColors.Count > 0;
   public bool HasBatchColorUndo => _lastColors.Any(edit => edit.Before != edit.After);
@@ -135,7 +136,7 @@ internal sealed partial class ManagerViewModel
       {
         if (!available.TryGetValue(edit.Key, out var card) || !card.ThumbnailSource.SameAs(edit.Source) || !StillMatches(edit)) continue;
         var saved = _presentations.GetValueOrDefault(edit.Key);
-        var next = WallpaperColorPresets.WithColors(saved ?? DefaultPresentation, edit.After);
+        var next = ForSource(card.Item.ProjectType, WallpaperColorPresets.WithColors(saved ?? DefaultPresentation, edit.After));
         if (saved != next) changes.Add(new(edit, saved, next));
       }
     }
@@ -158,18 +159,42 @@ internal sealed partial class ManagerViewModel
   internal void CancelColorSave()
   {
     if (_colorSave is null) return;
+    _colorSaveCheck?.Cancel();
+    _colorSaveCheck = null;
     _colorSave = null;
     Changed(nameof(IsColorSavePending));
   }
 
-  internal void ConfirmColorSave()
+  private bool CanCommitColors => CanEditLibrary && HasBatchSelection && !IsApplying &&
+    _requestedPlayback is null && !_playlistSwitching && !IsBatchColoring;
+
+  internal async Task ConfirmColorSaveAsync()
   {
-    if (_disposed || _colorSave is not { } changes) return;
-    CancelColorSave();
-    if (!CanEditLibrary || !HasBatchSelection || IsApplying || _requestedPlayback is not null || _playlistSwitching || IsBatchColoring)
-    { SetMessage("请等当前操作结束后再保存调色结果。", true); return; }
+    if (_disposed || _colorSave is not { } changes || _colorSaveCheck is not null) return;
+    if (!CanCommitColors)
+    { CancelColorSave(); SetMessage("请等当前操作结束后再保存调色结果。", true); return; }
+    using var check = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+    _colorSaveCheck = check;
+    BeginLibraryOperation();
     try
     {
+      // A file can change after analysis without a library refresh. Check the
+      // reviewed files off the UI thread, then recheck the edit on the dispatcher.
+      ColorSavePrompt = $"正在核对 {changes.Length} 张壁纸的文件，核对通过后保存。";
+      Changed(nameof(ColorSavePrompt));
+      var sourcesMatch = await Task.Run(() =>
+      {
+        foreach (var change in changes)
+        {
+          check.Token.ThrowIfCancellationRequested();
+          if (!change.Edit.Source.MatchesFile()) return false;
+        }
+        return true;
+      }, check.Token);
+      if (_disposed || check.IsCancellationRequested || !ReferenceEquals(_colorSave, changes)) return;
+      if (!CanCommitColors) throw new InvalidOperationException("请等当前操作结束后再保存调色结果。");
+      if (!sourcesMatch) throw new IOException("壁纸文件已更改或无法读取。本批调色未保存，请刷新壁纸库后重新调色。");
+
       // Publish exactly the reviewed color deltas in one guarded file replace.
       // An occupied or stale profile file leaves memory and the undo action intact.
       lock (_presentationStorageGate)
@@ -202,7 +227,17 @@ internal sealed partial class ManagerViewModel
       NotifyParameterState();
       SetMessage($"已保存 {changes.Length} 张壁纸的调色，当前画面保持不变。");
     }
+    catch (OperationCanceledException) when (check.IsCancellationRequested) { }
     catch (Exception error) { ReportError(error); }
+    finally
+    {
+      if (ReferenceEquals(_colorSaveCheck, check))
+      {
+        _colorSaveCheck = null;
+        CancelColorSave();
+      }
+      EndLibraryOperation();
+    }
   }
 }
 
@@ -220,6 +255,6 @@ public partial class ManagerWindow
   private void OnRequestColorSave(object sender, RoutedEventArgs args)
   { if (CommitWallpaperEdits()) _viewModel.RequestColorSave(); }
   private void OnCancelColorSave(object sender, RoutedEventArgs args) => _viewModel.CancelColorSave();
-  private void OnConfirmColorSave(object sender, RoutedEventArgs args)
-  { if (CommitWallpaperEdits()) _viewModel.ConfirmColorSave(); }
+  private async void OnConfirmColorSave(object sender, RoutedEventArgs args)
+  { if (CommitWallpaperEdits()) await _viewModel.ConfirmColorSaveAsync(); }
 }

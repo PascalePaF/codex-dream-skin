@@ -199,13 +199,14 @@ internal static class ManagerWallpaperRestoreSelfTest
     var clock = new ManagerA14PlaylistSelfTest.FixtureClock();
     model.PlaylistClock = clock;
     await model.InitializeAsync();
-    model.SetPlaylistPanelOpen(true);
+    model.PreviewPlaybackGroupId = WallpaperLibraryState.AllGroupId;
     await model.PlaylistListingReady;
     model.PlaylistMode = PlaylistMode.Loop;
     Require(model.CommitPlaylistInterval("30 秒"), "Invalid test duration.");
     ShowWindow(handle, MinimizeWithoutActivation);
     await Until(() => NativeWallpaperWindows.IsIconic(handle), token, "Pre-playlist minimize failed.");
-    await model.ApplyAsync();
+    model.SelectedWallpaper = model.Wallpapers.Last();
+    await model.ApplyPreviewAsync();
     clock.Advance(65); await model.TickPlaylistAsync();
     Require(model.PlaylistRunning && !model.WallpaperHasError && attempts == 0 && !host.IsActive,
       "An unbound playlist tried to prepare media before the target became visible.");
@@ -214,7 +215,9 @@ internal static class ManagerWallpaperRestoreSelfTest
     await model.TickPlaylistAsync();
     var generation = host.ActiveGeneration;
     var first = model.ActiveWallpaperName;
-    Require(model.PlaylistRunning && host.IsActive && attempts == 1, "Private playlist did not start. " + model.Message);
+    Require(model.PlaylistRunning && host.IsActive && attempts == 1 &&
+      model.Wallpapers.Single(card => card.IsCurrent).Key == model.SelectedWallpaper!.Key,
+      "Private playlist did not start on the selected last card. " + model.Message);
     clock.Advance(17); await model.TickPlaylistAsync();
     ShowWindow(handle, MinimizeWithoutActivation);
     await Until(() => NativeWallpaperWindows.IsIconic(handle) && !Visible(host.UnderlayHandle), token, "Minimize did not park the playlist.");

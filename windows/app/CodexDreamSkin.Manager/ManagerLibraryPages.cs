@@ -51,6 +51,7 @@ internal sealed partial class ManagerViewModel
     _libraryScopePending = true;
     ClearBatchSelection();
     Changed(nameof(CanSelectLibraryItems));
+    NotifyPlaylistAvailability();
     Changed(nameof(HasBatchMoveTargets));
   }
 
@@ -81,6 +82,7 @@ internal sealed partial class ManagerViewModel
       LibraryScopeVersion++;
       Changed(nameof(LibraryScopeVersion));
       Changed(nameof(CanSelectLibraryItems));
+      NotifyPlaylistAvailability();
     }
     Changed(nameof(CurrentLibraryPage)); Changed(nameof(LibraryPageCount));
     Changed(nameof(HasLibraryPages)); Changed(nameof(CanGoBackPage)); Changed(nameof(CanGoForwardPage));
