@@ -559,7 +559,6 @@ internal sealed partial class ManagerViewModel
     session.CoverKey = null;
     session.Remaining = TimeSpan.Zero;
     session.FailedKeys.Add(key);
-    session.Order.Resume(visible, session.Order.RemainingKeys);
     if (session.Options.Mode == PlaylistMode.RepeatOne ||
         !session.Members.Any(k => !session.FailedKeys.Contains(k) && !StringComparer.OrdinalIgnoreCase.Equals(visible, k)))
     {
@@ -569,13 +568,14 @@ internal sealed partial class ManagerViewModel
           session.RecoveryGeneration is null && visible is not null &&
           StringComparer.OrdinalIgnoreCase.Equals(visible, session.CurrentKey) && !session.FailedKeys.Contains(visible))
       {
+        // The failed slot is already consumed and must not be drawn twice.
+        if (session.Members.Length == 2) session.Retry = key;
         session.FailedKeys.Clear();
         session.Remaining = session.DurationFor(visible);
         session.Stamp = PlaylistClock.GetTimestamp();
         ApplyState = WallpaperApplyState.Succeeded;
         ApplyProgress = 100;
         ApplyStatusText = "已保留当前壁纸 · 下个间隔重试";
-        ClearMessage();
         SetMessage($"「{name}」视频暂不可用，继续显示「{session.Name}」。", false);
         PlaylistStatus = "正在播放 · " + session.Name;
         NotifyPlaybackSummary();
@@ -630,12 +630,12 @@ internal sealed partial class ManagerViewModel
       }
       var visible = session.FailedKeys.Count != 0 && _service.ActiveSelection is { } active
         ? WallpaperLibraryState.KeyFor(active) : null;
-      var keys = session.Members.Where(key => eligible.ContainsKey(key) && !session.FailedKeys.Contains(key)).ToArray();
-      if (keys.Length == 1 && StringComparer.OrdinalIgnoreCase.Equals(keys[0], visible)) keys = [];
+      var keys = session.Members.Where(eligible.ContainsKey).ToArray();
       var cover = session.CoverKey is { } failed && eligible.ContainsKey(failed);
       reconnect = reconnect && eligible.ContainsKey(session.CurrentKey!);
       var next = cover ? session.CoverKey : reconnect ? session.CurrentKey :
-        session.Retry is { } retry && keys.Contains(retry, StringComparer.OrdinalIgnoreCase) ? retry : session.Order.Next(keys);
+        session.Retry is { } retry && eligible.ContainsKey(retry) ? retry :
+        session.FailedKeys.Count > 0 ? session.Order.NextAfterFailure(keys, session.FailedKeys, visible) : session.Order.Next(keys);
       session.Retry = null;
       if (next is null)
       {
