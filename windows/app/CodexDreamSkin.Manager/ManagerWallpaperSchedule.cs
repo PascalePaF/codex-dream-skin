@@ -184,7 +184,7 @@ internal sealed partial class ManagerViewModel
       // native host has accepted the replacement. Never alter the preview draft.
       var previous = SuspendForManualApply();
       var priorDisplay = (ApplyState, ApplyProgress, ApplyStatusText);
-      var result = await ApplySnapshotAsync(item, parameters, cancel.Token, ApplySource.Playlist);
+      var result = await ApplySnapshotAsync(item, parameters, cancel.Token, ApplySource.Schedule);
       if (result != ApplyResult.Succeeded)
       {
         ResumeAfterManualFailure(previous);

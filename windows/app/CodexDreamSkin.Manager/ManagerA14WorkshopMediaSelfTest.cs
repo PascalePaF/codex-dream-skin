@@ -139,6 +139,43 @@ internal static class ManagerA14WorkshopMediaSelfTest
     Require(store.Load().WallpaperEngineImports.Count == 1 && File.Exists(videoSource), "A removed download was revived or deleted.");
     report.Add("PASS opt-out, stable group ID after rename, explicit removal, 4K native video still preview and Apply");
 
+    var clock = new ManagerA14PlaylistSelfTest.FixtureClock();
+    model.PlaylistClock = clock;
+    model.PreviewPlaybackGroupId = WallpaperLibraryState.AllGroupId;
+    await model.ReloadLibraryAsync(); await model.PlaylistListingReady;
+    model.SelectedWallpaper = model.Wallpapers.Single(c => c.Item.Path == scenePath);
+    model.PlaylistMode = PlaylistMode.Shuffle;
+    model.MediaMode = WallpaperMediaMode.Auto;
+    model.Brightness = 13;
+    Require(model.CommitPlaylistInterval("30") && model.CanApplyPreview, "Missing scene in video recovery group.");
+    host.RejectVideo = true;
+    await model.ApplyPreviewAsync();
+    Require(host.Path == png && service.ActiveSelection?.Path == scenePath && model.PlaylistRunning &&
+      host.Presentation.MediaMode == WallpaperMediaMode.Auto && host.Presentation.Brightness == 13 &&
+      profiles.Load()[scenePath] == host.Presentation && model.ApplyStatusText.Contains("静态图"),
+      "Auto did not keep the selected scene, original parameters and validated PNG on decoder failure.");
+    model.StopPlaylist();
+    model.MediaMode = WallpaperMediaMode.Motion;
+    await model.ApplyPreviewAsync();
+    Require(!model.PlaylistRunning && host.Path == png && model.ApplyState == WallpaperApplyState.Failed &&
+      profiles.Load()[scenePath].MediaMode == WallpaperMediaMode.Auto, "Explicit video silently switched to a still or changed the profile.");
+    model.MediaMode = WallpaperMediaMode.Auto;
+    host.RejectVideo = false;
+    await model.ApplyPreviewAsync();
+    Require(host.Path == movie && model.PlaylistRunning, "A successful retry did not return to video.");
+    clock.Advance(8); await model.TickPlaylistAsync();
+    model.Brightness = -19;
+    host.InterruptVideo();
+    model.RefreshStatus(); model.RefreshStatus();
+    await model.TickPlaylistAsync();
+    Require(host.Path == png && !host.IsPaused && model.PlaylistRunning && model.ActivePlaylistRemaining == TimeSpan.FromSeconds(22) &&
+      host.Presentation.Brightness == 13 && model.Brightness == -19 && service.ActiveSelection?.Path == scenePath,
+      "Late decoder failure lost the active scene, remaining time or unsaved preview.");
+    clock.Advance(22); await model.TickPlaylistAsync();
+    Require(model.PlaylistRunning && service.ActiveSelection?.Path == copied, "The next shuffle member did not follow the still fallback.");
+    model.StopPlaylist();
+    report.Add("PASS 4K scene startup and delayed failures keep same PNG, Auto parameters and time; Motion is strict; shuffle advances");
+
     File.Move(scenePath, Path.Combine(root, "offline.pkg"));
     foreach (var mode in new[] { WallpaperMediaMode.Motion, WallpaperMediaMode.Auto, WallpaperMediaMode.Still })
     {
@@ -227,11 +264,21 @@ internal static class ManagerA14WorkshopMediaSelfTest
     public int Calls { get; private set; }
     public string? Path { get; private set; }
     public WallpaperKind Kind { get; private set; }
-    public bool IsActive => Calls > 0;
-    public bool IsPaused => false;
+    public bool RejectVideo { get; set; }
+    public WallpaperVideoFailure? VideoFailure { get; private set; }
+    public long ActiveGeneration => Calls;
+    public bool IsActive => Calls > 0 && !IsPaused;
+    public bool IsPaused => VideoFailure is not null;
+    public WallpaperPresentation Presentation { get; private set; } = WallpaperPresentation.Default;
+    internal void InterruptVideo() => VideoFailure = new(ActiveGeneration, true);
     public int RevealPercent => 35;
     public Task ApplyAsync(string mediaPath, WallpaperKind kind, IReadOnlyCollection<string> clients, CancellationToken token, WallpaperPresentation? presentation = null)
-    { token.ThrowIfCancellationRequested(); Path = mediaPath; Kind = kind; Calls++; return Task.CompletedTask; }
+    {
+      token.ThrowIfCancellationRequested();
+      if (RejectVideo && kind == WallpaperKind.Video) throw new WallpaperVideoException("fixture decoder timeout");
+      VideoFailure = null; Presentation = presentation ?? WallpaperPresentation.Default;
+      Path = mediaPath; Kind = kind; Calls++; return Task.CompletedTask;
+    }
     public void SetReveal(int percent) { }
     public void Pause() { }
     public void Resume() { }

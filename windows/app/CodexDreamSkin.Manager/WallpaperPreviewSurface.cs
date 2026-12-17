@@ -161,7 +161,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
   // The native host uses this lower-level operation so preparation failure
   // cannot be mistaken for a successful thumbnail fallback.
   public async Task LoadAsync(string path, WallpaperKind kind, CancellationToken token = default, WorkshopOriginalStream? original = null,
-    TimeSpan? resumePosition = null)
+    TimeSpan? resumePosition = null, bool confirmPlayback = false)
   {
     VerifyAccess();
     if (kind is not (WallpaperKind.Image or WallpaperKind.Video))
@@ -203,7 +203,31 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
         // The user can change mute or performance mode during the background lookup.
         if (cached is { SourceHasAudio: true } && !CanUseMutedAudio) { cached.Lease.Dispose(); cached = null; }
         candidate.PlaybackLease = cached?.Lease;
-        try { await OpenVideoAsync(candidate, cached?.Lease.Name ?? playbackPath, cached, cancellation); }
+        // Keep first-frame confirmation inside the same transaction as Open.
+        // MediaOpened does not guarantee that the first frames can be decoded.
+        async Task OpenCandidateAsync(WallpaperPlaybackProxy.Cached? copy)
+        {
+          var stage = "open";
+          try
+          {
+            await OpenVideoAsync(candidate, copy?.Lease.Name ?? playbackPath, copy, cancellation);
+            if (candidate.Player is { } player && resumePosition is { } position && player.NaturalDuration.HasTimeSpan &&
+                position > TimeSpan.Zero && position < player.NaturalDuration.TimeSpan) player.Position = position;
+            if (confirmPlayback || _content?.RestoreStill == true)
+            {
+              stage = "first-frame";
+              await ConfirmPlaybackAsync(candidate, cancellation);
+            }
+          }
+          catch (Exception error) when (error is WallpaperVideoException or System.Runtime.InteropServices.COMException)
+          {
+            cancellation.ThrowIfCancellationRequested();
+            if (confirmPlayback) WallpaperVideoException.Record(stage, copy != null, error);
+            if (error is WallpaperVideoException) throw;
+            throw new WallpaperVideoException("Windows 无法播放此视频。", error);
+          }
+        }
+        try { await OpenCandidateAsync(cached); }
         catch (Exception error) when (cached != null && error is InvalidOperationException or InvalidDataException or IOException or
           NotSupportedException or ArgumentException or System.Runtime.InteropServices.COMException)
         {
@@ -215,18 +239,18 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
         // must not be committed after the user requests the original soundtrack.
         if (candidate.ProxyFailed || (cached is { SourceHasAudio: true } && !CanUseMutedAudio))
         {
-          if (candidate.Player is { } failed) ClosePlayer(failed);
+          cancellation.ThrowIfCancellationRequested();
+          var failed = candidate.Player;
+          candidate.Player = null;
+          if (failed != null) ClosePlayer(failed);
+          if (candidate.Drawing is WpfMedia.VideoDrawing drawing) drawing.Player = null;
           candidate.PlaybackLease?.Dispose();
           candidate.PlaybackLease = null;
           candidate.Failure = null;
-          await OpenVideoAsync(candidate, playbackPath, null, cancellation);
+          candidate.Playing = candidate.AudioAllowed = false;
+          await OpenCandidateAsync(null);
         }
       }
-      if (candidate.Player is { } player && resumePosition is { } position && player.NaturalDuration.HasTimeSpan &&
-          position > TimeSpan.Zero && position < player.NaturalDuration.TimeSpan) player.Position = position;
-      // Keep the visible restore frame through file I/O and decoder startup.
-      if (_content?.RestoreStill == true && candidate.Player != null)
-        await ConfirmPlaybackAsync(candidate, cancellation);
       cancellation.ThrowIfCancellationRequested();
       ObjectDisposedException.ThrowIf(_disposed, this);
       if (revision != _sourceRevision) throw new OperationCanceledException(cancellation);
@@ -277,7 +301,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
     player.MediaFailed += (_, args) =>
     {
       if (video.Disposed || !ReferenceEquals(video.Player, player)) return;
-      var failure = new InvalidOperationException("此视频无法由 Windows 播放，请换一份 MP4 或 WebM 壁纸。", args.ErrorException);
+      var failure = new WallpaperVideoException("此视频无法由 Windows 播放，请换一份 MP4 或 WebM 壁纸。", args.ErrorException);
       if (cached != null && ReferenceEquals(video, _content))
       {
         video.ProxyFailed = true;
@@ -296,7 +320,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
     };
     player.Open(new Uri(path, UriKind.Absolute));
     try { await opened.Task.WaitAsync(TimeSpan.FromSeconds(12), token); }
-    catch (TimeoutException error) { throw new InvalidOperationException("视频加载超时。", error); }
+    catch (TimeoutException error) { throw new WallpaperVideoException("视频加载超时。", error); }
   }
 
   // Media Foundation has already compared the two pinned files to within one
@@ -393,7 +417,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
       if (samples >= 2 && progressed >= TimeSpan.FromMilliseconds(120 * Presentation.PlaybackSpeed) &&
           clock.Elapsed >= TimeSpan.FromMilliseconds(300)) return;
     }
-    throw new InvalidOperationException("视频未能开始正常播放，原壁纸保持不变。");
+    throw new WallpaperVideoException("视频未能开始正常播放，原壁纸保持不变。", new TimeoutException());
   }
 
   public void Play()
@@ -503,7 +527,8 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
   public void ThrowIfFailed()
   {
     if (LastFailure is not null || _content?.Failure is not null)
-      throw new InvalidOperationException("壁纸媒体播放失败。", LastFailure ?? _content!.Failure);
+      throw LastFailure as WallpaperVideoException ?? _content?.Failure as WallpaperVideoException ??
+        new InvalidOperationException("壁纸媒体播放失败。", LastFailure ?? _content!.Failure);
   }
 
   private new void VerifyAccess()

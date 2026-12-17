@@ -1196,8 +1196,8 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     else ResumeAfterManualFailure(previous);
   }
 
-  private enum ApplySource { Manual, Upgrade, Playlist, Return }
-  private enum ApplyResult { Succeeded, WindowPending, Cancelled, Failed }
+  private enum ApplySource { Manual, Upgrade, Schedule, Playlist, PlaybackCover, Return }
+  private enum ApplyResult { Succeeded, WindowPending, Cancelled, Failed, VideoFailed }
 
   private async Task<ApplyResult> ApplySnapshotAsync(WallpaperItem item, WallpaperPresentation presentation, CancellationToken token, ApplySource source)
   {
@@ -1213,18 +1213,27 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     ClearMessage();
     try
     {
-      await _service.ApplySelectionAsync(item, presentation, token,
-        new InlineProgress<WallpaperApplyProgress>(progress =>
-        {
-          if (_disposed || ApplyState != WallpaperApplyState.Applying) return;
-          ApplyProgress = Math.Max(ApplyProgress, Math.Clamp(progress.Value, 0, 99));
-          ApplyStatusText = progress.Message;
-        }));
+      var progress = new InlineProgress<WallpaperApplyProgress>(step =>
+      {
+        if (_disposed || ApplyState != WallpaperApplyState.Applying) return;
+        ApplyProgress = Math.Max(ApplyProgress, Math.Clamp(step.Value, 0, 99));
+        ApplyStatusText = step.Message;
+      });
+      var cover = source == ApplySource.PlaybackCover;
+      try { await _service.ApplySelectionAsync(item, presentation, token, progress, cover); }
+      catch (WallpaperVideoException) when (source == ApplySource.Playlist &&
+        presentation.MediaMode == WallpaperMediaMode.Auto && RenderedSceneFiles.HasReference(item.WallpaperEngineReference) &&
+        _service.DisplaySession.PauseReason is null)
+      {
+        token.ThrowIfCancellationRequested();
+        cover = true;
+        await _service.ApplySelectionAsync(item, presentation, token, progress, usePlaybackCover: true);
+      }
       if (remember) SaveAppliedPresentation(item, presentation);
       RememberLook(before, item, presentation);
       ApplyProgress = 100;
       ApplyState = WallpaperApplyState.Succeeded;
-      ApplyStatusText = "应用成功";
+      ApplyStatusText = cover ? "视频暂不可用 · 已显示同一壁纸的静态图" : "应用成功";
       if (item.Kind == WallpaperKind.Scene && item.WallpaperEngineReference is { RenderedImagePath: null or "" })
       {
         try { await RememberRenderedSceneAsync(item); }
@@ -1233,7 +1242,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       }
       return ApplyResult.Succeeded;
     }
-    catch (WallpaperConnectionPendingException) when (source == ApplySource.Playlist)
+    catch (WallpaperConnectionPendingException) when (source is ApplySource.Playlist or ApplySource.PlaybackCover or ApplySource.Schedule)
     {
       // The client can disappear while the next wallpaper is being prepared.
       // Keep the previous wallpaper and let the playlist retry this member.
@@ -1254,7 +1263,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       ApplyStatusText = "应用失败";
       if (!_disposed) SetMessage(_draftRevision == revision
         ? $"应用失败：{error.Message}" : $"上次应用失败：{error.Message} 当前设置已保留。", true);
-      return ApplyResult.Failed;
+      return error is WallpaperVideoException ? ApplyResult.VideoFailed : ApplyResult.Failed;
     }
     finally
     {

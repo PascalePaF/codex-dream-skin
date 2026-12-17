@@ -149,7 +149,9 @@ public partial class ManagerWindow
     if (IsVisible && _requestedPreview is { } request && !ReferenceEquals(request.SharedPlayer, CompatiblePreviewVideo(request.Card)?.Player))
       UpdatePreview();
     ShowPlaybackDetails(_previewSurface.IsReady ? _previewSurface.PlaybackDiagnostics : null);
-    if (!_previewSurface.IsReady) return;
+    // A failed preview can still display its cover. Don't try to play that
+    // cover on every timer tick and overwrite a more useful Apply error.
+    if (!_previewSurface.IsReady || _previewSurface.LastFailure is not null) return;
     try
     {
       if (!IsVisible || WindowState == WindowState.Minimized || _viewModel.IsSettingsPage || covered) _previewSurface.Pause();

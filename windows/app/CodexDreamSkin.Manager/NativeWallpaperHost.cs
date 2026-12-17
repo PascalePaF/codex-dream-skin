@@ -16,6 +16,7 @@ internal interface IWallpaperHost : IDisposable
   WallpaperPresentation Presentation => new(RevealPercent, FitMode);
   string? AutomaticPauseReason => null;
   string? LastError => null;
+  WallpaperVideoFailure? VideoFailure => null;
   long ActiveGeneration => 0;
   long FallbackGeneration => 0;
   Task ApplyAsync(string mediaPath, WallpaperKind kind,
@@ -90,6 +91,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
   public string? AutomaticPauseReason => _suspended || (!_paused && _target is not null && !_target.HasVisibleWindow())
     ? "窗口不可见" : _automaticPauseReason;
   public string? LastError { get; private set; }
+  public WallpaperVideoFailure? VideoFailure { get; private set; }
   public long ActiveGeneration { get; private set; }
   public long FallbackGeneration => _fallback?.Generation ?? 0;
   internal IntPtr TargetHandle => _target?.Handle ?? IntPtr.Zero;
@@ -144,7 +146,6 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       candidate.SetPlaybackPolicy(EffectiveLowGpu, _adaptivePlayback);
       candidate.PlaybackFailed += OnPlaybackFailed;
       await candidate.PrepareAsync(path, kind, _cacheRoot, cancellationToken, original);
-      await candidate.ConfirmPlaybackAsync(cancellationToken);
       if (kind == WallpaperKind.Video && requested.IsMuted != Presentation.IsMuted && _target?.Same(target) == true &&
           SharePlayingVideo() is { } previous)
         await candidate.FollowPreviousPlaybackAsync(previous, cancellationToken);
@@ -212,6 +213,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       _suspended = false;
       _automaticPauseReason = automaticReason;
       LastError = null;
+      VideoFailure = null;
       _fallback = null;
       // A fully decoded still has no asynchronous decoder that could fail after commit.
       if (kind == WallpaperKind.Video && previousWindow is not null && previousTarget is not null && previousWindow.LastFailure is null)
@@ -293,6 +295,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
   public void Pause()
   {
     CheckThread();
+    if (VideoFailure is { PausedByFailure: true } fault) VideoFailure = fault with { PausedByFailure = false };
     StopTracking();
     _lease?.Dispose();
     _lease = null;
@@ -353,6 +356,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     _suspended = false;
     _automaticPauseReason = null;
     LastError = null;
+    VideoFailure = null;
   }
 
   public void Dispose()
@@ -490,6 +494,11 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     // the window and will fail the awaiting transaction, without touching us.
     if (_window != failed || _handlingPlaybackFailure) return;
     _handlingPlaybackFailure = true;
+    var failedGeneration = ActiveGeneration;
+    var wasPaused = _paused;
+    var video = failed.HasVideo;
+    if (video && DiagnosticTarget == null && failed.LastFailure is { } cause)
+      WallpaperVideoException.Record("playback", failed.PlaybackDiagnostics?.IsProxy == true, cause);
     var fallback = _fallback;
     _fallback = null;
     try
@@ -544,13 +553,19 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       _suspended = !_paused && !shouldDisplay;
       failed.Dispose();
       LastError = "视频播放失败，已恢复上一张壁纸。" + message;
+      if (video) VideoFailure = new(failedGeneration, false);
       if (!_paused) StartTracking(fallback.Target);
     }
     catch (Exception exception)
     {
       fallback?.Window.Dispose();
       LastError = "视频播放失败，壁纸已暂停。" + exception.Message;
-      try { Pause(); } catch (Exception restoreError) { LastError += " " + restoreError.Message; }
+      try
+      {
+        Pause();
+        if (video && fallback is null) VideoFailure = new(failedGeneration, !wasPaused);
+      }
+      catch (Exception restoreError) { LastError += " " + restoreError.Message; }
     }
     finally { _handlingPlaybackFailure = false; }
   }
@@ -618,12 +633,12 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       _surface.SetPlaybackPolicy(_lowGpuPlayback, _adaptivePlayback);
       _surface.SetPlaybackViewport(ClientSize);
       _surface.SetPresentation(_presentation);
-      _surface.MediaFailed += (_, message) => RecordFailure(new InvalidOperationException(message));
+      _surface.MediaFailed += (_, message) => RecordFailure(_surface.LastFailure ?? new WallpaperVideoException(message));
       _mediaHost = new ElementHost
         { Dock = DockStyle.Fill, Child = _surface, Enabled = false, BackColor = Color.Black };
       Controls.Add(_mediaHost);
       _ = _mediaHost.Handle;
-      await _surface.LoadAsync(path, kind, token, original);
+      await _surface.LoadAsync(path, kind, token, original, confirmPlayback: true);
     }
 
     public void SetPresentation(WallpaperPresentation presentation)
@@ -632,15 +647,12 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       _presentation = presentation;
     }
 
-    public Task ConfirmPlaybackAsync(CancellationToken token) =>
-      _surface?.ConfirmPlaybackAsync(token) ?? Task.CompletedTask;
-
     public Task FollowPreviousPlaybackAsync(SharedWallpaperVideo previous, CancellationToken token) =>
       _surface?.FollowPreviousPlaybackAsync(previous, token) ?? Task.CompletedTask;
 
     public void ThrowIfFailed()
     {
-      if (LastFailure is not null) throw new InvalidOperationException("视频播放失败，原壁纸保持不变。", LastFailure);
+      if (LastFailure is not null) throw new WallpaperVideoException("视频播放失败，原壁纸保持不变。", LastFailure);
       _surface?.ThrowIfFailed();
     }
 

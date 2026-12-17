@@ -352,6 +352,11 @@ internal sealed partial class ManagerViewModel
     internal bool WasSuspended;
     internal string? Name;
     internal string? Retry;
+    // A failed candidate consumes its own slot, not the rest of the bag.
+    // The exclusion set lives only until the next real successful switch.
+    internal readonly HashSet<string> FailedKeys = new(StringComparer.OrdinalIgnoreCase);
+    internal long? RecoveryGeneration;
+    internal string? CoverKey;
     internal PlaylistPreview? Preview;
     internal WallpaperPresentation? DefaultParameters { get; init; }
   }
@@ -387,8 +392,8 @@ internal sealed partial class ManagerViewModel
 
   private bool CanContinueShuffle => CanResumeShuffle(SelectedWallpaper is null ? null : _draft);
   private bool CanResumeShuffle(WallpaperPresentation? parameters) => PlaylistMode == PlaylistMode.Shuffle &&
-    _service.PlaybackRollbackError is null &&
-    _playback is { Options.Mode: PlaylistMode.Shuffle } active &&
+    _service.PlaybackRollbackError is null && _service.CurrentVideoFailure is null &&
+    _playback is { Options.Mode: PlaylistMode.Shuffle, FailedKeys.Count: 0 } active &&
     active.Group == PlaylistTargetId && active.SubmittedRevision == _draftRevision && active.SubmittedParameters == parameters &&
     !HasPlaylistChanges && active.Options.HasSameOptions(SelectedPlaylist) &&
     active.CurrentKey is not null && StringComparer.OrdinalIgnoreCase.Equals(active.CurrentKey, _currentWallpaperKey) &&
@@ -449,7 +454,7 @@ internal sealed partial class ManagerViewModel
     var request = new PlaybackSession(group, options, members, start, _lifetime.Token, PlaylistClock, current)
       { Preview = preview, SubmittedParameters = submitted,
         DefaultParameters = DefaultPresentation, Sort = SortOrder, SubmittedRevision = _draftRevision,
-        ReplacePaused = IsPaused };
+        ReplacePaused = IsPaused || _service.CurrentVideoFailure is { PausedByFailure: true } };
     // A repeated click in Shuffle advances the same bag. Copy it so a failed
     // replacement cannot consume a member of the running session.
     if (sameShuffle)
@@ -517,22 +522,79 @@ internal sealed partial class ManagerViewModel
   {
     if (IsApplying || IsBatchEditing || IsCacheBusy || IsUpdateReserved || _recyclingProjects.Count != 0) return "等待当前操作完成";
     if (!ClientRunning) return "等待 Codex 打开";
-    return request is { ReplacePaused: true } && ReferenceEquals(request, _requestedPlayback)
+    if (_service.DisplaySession.PauseReason is { } reason) return reason;
+    return (request is { ReplacePaused: true } && ReferenceEquals(request, _requestedPlayback)) ||
+      (request?.RecoveryGeneration is { } generation && _service.CurrentVideoFailure is { PausedByFailure: true } fault &&
+        fault.Generation == generation)
       ? _service.PlaybackHoldForReplacement : _service.PlaybackHoldReason;
   }
-  private bool StopOnPlaybackRollback(PlaybackSession session)
+  private bool HandlePlaybackFailure(PlaybackSession session)
   {
-    if (!ReferenceEquals(session, _playback) || _service.PlaybackRollbackError is not { } rollback) return false;
+    if (!ReferenceEquals(session, _playback)) return false;
+    if (_service.CurrentVideoFailure is { } fault && session.CurrentKey is { } key)
+    {
+      // Status refresh, the timer and the post-scan check can observe the
+      // same decoder event. Schedule one recovery, never advance three times.
+      if (session.RecoveryGeneration == fault.Generation) return false;
+      session.RecoveryGeneration = fault.Generation;
+      if (session.CurrentParameters?.MediaMode == WallpaperMediaMode.Auto && _service.HasSubmittedCover &&
+          session.Remaining > TimeSpan.Zero)
+      {
+        session.CoverKey = key;
+        PlaylistStatus = "视频中断 · 正在恢复同一壁纸";
+        NotifyPlaybackSummary();
+      }
+      else SkipFailedVideo(session, key, session.Name);
+      return true;
+    }
+    if (_service.PlaybackRollbackError is not { } rollback) return false;
     EndPlaylistSession(session, "轮播已停止 · " + rollback);
     SyncPlayingWallpaper(rollback);
     return true;
+  }
+
+  private void SkipFailedVideo(PlaybackSession session, string key, string? name)
+  {
+    var visible = _service.ActiveSelection is { } item ? WallpaperLibraryState.KeyFor(item) : null;
+    session.CoverKey = null;
+    session.Remaining = TimeSpan.Zero;
+    session.FailedKeys.Add(key);
+    session.Order.Resume(visible, session.Order.RemainingKeys);
+    if (session.Options.Mode == PlaylistMode.RepeatOne ||
+        !session.Members.Any(k => !session.FailedKeys.Contains(k) && !StringComparer.OrdinalIgnoreCase.Equals(visible, k)))
+    {
+      // A two-member loop can still have one good, visible item. Keep its
+      // decoder alive and wait a full interval before testing the next lap.
+      if (session.Options.Mode is PlaylistMode.Loop or PlaylistMode.Shuffle &&
+          session.RecoveryGeneration is null && visible is not null &&
+          StringComparer.OrdinalIgnoreCase.Equals(visible, session.CurrentKey) && !session.FailedKeys.Contains(visible))
+      {
+        session.FailedKeys.Clear();
+        session.Remaining = session.DurationFor(visible);
+        session.Stamp = PlaylistClock.GetTimestamp();
+        ApplyState = WallpaperApplyState.Succeeded;
+        ApplyProgress = 100;
+        ApplyStatusText = "已保留当前壁纸 · 下个间隔重试";
+        ClearMessage();
+        SetMessage($"「{name}」视频暂不可用，继续显示「{session.Name}」。", false);
+        PlaylistStatus = "正在播放 · " + session.Name;
+        NotifyPlaybackSummary();
+        return;
+      }
+      const string stopped = "轮播已停止 · 没有其他可播放的壁纸";
+      EndPlaylistSession(session, stopped);
+      SetMessage(stopped, true);
+      return;
+    }
+    PlaylistStatus = $"已跳过无法播放的视频 · {name}";
+    NotifyPlaybackSummary();
   }
   private async Task AdvancePlaylistAsync(PlaybackSession session, CancellationToken token)
   {
     var switching = false;
     try
     {
-      if (StopOnPlaybackRollback(session)) return;
+      if (HandlePlaybackFailure(session)) return;
       var now = PlaylistClock.GetTimestamp();
       var elapsed = PlaylistClock.GetElapsedTime(session.Stamp, now);
       session.Stamp = now;
@@ -542,17 +604,17 @@ internal sealed partial class ManagerViewModel
       }
       // Losing the native target window destroys its underlay. Recover the
       // submitted frame before advancing, without charging disconnected time.
-      var reconnect = ReferenceEquals(session, _playback) && session.CurrentKey is not null &&
+      var reconnect = session.CoverKey is null && ReferenceEquals(session, _playback) && session.CurrentKey is not null &&
         session.Remaining > TimeSpan.Zero && _service.CurrentSelection is null;
       if (!session.WasSuspended && !reconnect) session.Remaining -= elapsed;
       session.WasSuspended = false;
-      if (!reconnect && session.Remaining > TimeSpan.Zero) { PlaylistStatus = "正在播放 · " + session.Name; return; }
+      if (!reconnect && session.CoverKey is null && session.Remaining > TimeSpan.Zero) { PlaylistStatus = "正在播放 · " + session.Name; return; }
 
       switching = _playlistSwitching = true; NotifyPlaylistAvailability();
       var version = _playlistSettingsVersion;
       var items = await LoadGroupForPlaybackAsync(session.Group, token);
       token.ThrowIfCancellationRequested();
-      if (StopOnPlaybackRollback(session)) return;
+      if (HandlePlaybackFailure(session)) return;
       // A deletion, reimport or group edit may have occurred during enumeration.
       // Read the current snapshot on the next tick instead of applying a stale member.
       if (version != _playlistSettingsVersion || PlaylistHoldReason(session) is not null) return;
@@ -566,10 +628,14 @@ internal sealed partial class ManagerViewModel
         SetMessage(missing, true);
         return;
       }
-      var keys = session.Members.Where(eligible.ContainsKey).ToArray();
+      var visible = session.FailedKeys.Count != 0 && _service.ActiveSelection is { } active
+        ? WallpaperLibraryState.KeyFor(active) : null;
+      var keys = session.Members.Where(key => eligible.ContainsKey(key) && !session.FailedKeys.Contains(key)).ToArray();
+      if (keys.Length == 1 && StringComparer.OrdinalIgnoreCase.Equals(keys[0], visible)) keys = [];
+      var cover = session.CoverKey is { } failed && eligible.ContainsKey(failed);
       reconnect = reconnect && eligible.ContainsKey(session.CurrentKey!);
-      var next = reconnect ? session.CurrentKey :
-        session.Retry is { } retry && eligible.ContainsKey(retry) ? retry : session.Order.Next(keys);
+      var next = cover ? session.CoverKey : reconnect ? session.CurrentKey :
+        session.Retry is { } retry && keys.Contains(retry, StringComparer.OrdinalIgnoreCase) ? retry : session.Order.Next(keys);
       session.Retry = null;
       if (next is null)
       {
@@ -577,7 +643,7 @@ internal sealed partial class ManagerViewModel
       }
       // Let the video host loop its existing stream. Reapplying the same
       // member at every deadline restarts decoding and can flash the window.
-      if (ReferenceEquals(session, _playback) && StringComparer.OrdinalIgnoreCase.Equals(session.CurrentKey, next) &&
+      if (!cover && session.RecoveryGeneration is null && ReferenceEquals(session, _playback) && StringComparer.OrdinalIgnoreCase.Equals(session.CurrentKey, next) &&
           _service.ActiveSelection is { } playing && StringComparer.OrdinalIgnoreCase.Equals(WallpaperLibraryState.KeyFor(playing), next))
       {
         session.Remaining = session.DurationFor(next);
@@ -587,22 +653,26 @@ internal sealed partial class ManagerViewModel
       var item = eligible[next];
       var preview = session.Preview is { } candidate && StringComparer.OrdinalIgnoreCase.Equals(candidate.Key, next) ? candidate : null;
       WallpaperPresentation presentation;
-      lock (_presentationGate) presentation = (reconnect ? session.CurrentParameters : null) ?? preview?.Parameters ??
+      lock (_presentationGate) presentation = (reconnect || cover ? session.CurrentParameters : null) ?? preview?.Parameters ??
         _presentations.GetValueOrDefault(next, session.DefaultParameters ?? DefaultPresentation);
       presentation = ForSource(item.ProjectType, presentation);
-      var result = await ApplySnapshotAsync(item, presentation, token, ApplySource.Playlist);
+      var result = await ApplySnapshotAsync(item, presentation, token, cover ? ApplySource.PlaybackCover : ApplySource.Playlist);
       token.ThrowIfCancellationRequested();
       if (result != ApplyResult.Succeeded)
       {
-        var reason = PlaylistHoldReason();
-        if (result == ApplyResult.WindowPending || (result == ApplyResult.Cancelled && reason is not null))
+        var reason = PlaylistHoldReason(session);
+        if (result == ApplyResult.WindowPending || ((result is ApplyResult.Cancelled or ApplyResult.VideoFailed) && reason is not null))
         {
           session.WasSuspended = true;
           session.Retry = next;
           PlaylistStatus = reason ?? "等待 Codex 窗口恢复";
           return;
         }
-        EndPlaylistSession(session, string.IsNullOrWhiteSpace(Message) ? item.Name : Message);
+        // Never replace an explicitly selected start or an existing queue
+        // on a failed manual submission. Only an active rotation can skip.
+        if (result == ApplyResult.VideoFailed && ReferenceEquals(session, _playback))
+          SkipFailedVideo(session, next, item.Name);
+        else EndPlaylistSession(session, string.IsNullOrWhiteSpace(Message) ? item.Name : Message);
         return;
       }
       // Save the submitted snapshot once. Never read a newer editor draft.
@@ -614,7 +684,10 @@ internal sealed partial class ManagerViewModel
       session.CurrentKey = next;
       session.CurrentParameters = presentation;
       session.Name = item.Name;
-      if (!reconnect) session.Remaining = session.DurationFor(next);
+      session.CoverKey = null;
+      session.RecoveryGeneration = null;
+      session.FailedKeys.Clear();
+      if (!reconnect && !cover) session.Remaining = session.DurationFor(next);
       session.Stamp = PlaylistClock.GetTimestamp();
       PlaylistStatus = "正在播放 · " + item.Name;
       if (ReferenceEquals(_requestedPlayback, session)) CommitPlayingGroup(session);

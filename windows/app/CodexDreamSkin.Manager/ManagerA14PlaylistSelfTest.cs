@@ -308,6 +308,14 @@ internal static class ManagerA14PlaylistSelfTest
     private int _concurrent;
     public int MaxConcurrent { get; private set; }
     public bool Fail { get; set; }
+    internal Func<string, bool>? RejectVideo { get; set; }
+    public WallpaperVideoFailure? VideoFailure { get; private set; }
+    internal void InterruptVideo(bool rollback)
+    {
+      VideoFailure = new(ActiveGeneration, !rollback && !IsPaused);
+      if (rollback) RollBack();
+      else { Pause(); LastError = "fixture paused after decoder failure"; }
+    }
     public bool WindowPending { get; set; }
     public int Deferred { get; private set; }
     public bool IsActive { get; private set; }
@@ -338,7 +346,10 @@ internal static class ManagerA14PlaylistSelfTest
         if (WindowPending) { Deferred++; throw new WallpaperConnectionPendingException("fixture: temporary window loss"); }
         _entered.TrySetResult(); if (_gate is not null) await _gate.Task.WaitAsync(token);
         if (Fail) throw new IOException("fixture failure");
+        if (kind == WallpaperKind.Video && RejectVideo?.Invoke(path) == true)
+          throw new WallpaperVideoException("fixture video decoder failed");
         token.ThrowIfCancellationRequested();
+        VideoFailure = null;
         _fallback = ActiveGeneration == 0 ? null : (ActiveGeneration, Presentation);
         Played.Add(path); Presentation = presentation!;
         IsActive = true; IsPaused = false; ActiveGeneration = ++_nextGeneration; LastError = null;
@@ -348,7 +359,7 @@ internal static class ManagerA14PlaylistSelfTest
     public void Pause() { IsPaused = IsActive; IsActive = false; }
     public void Resume() { IsActive = IsPaused; IsPaused = false; LastError = null; }
     public void SetReveal(int value) => Presentation = Presentation with { RevealPercent = value };
-    public void Remove() { IsActive = false; IsPaused = false; ActiveGeneration = 0; _fallback = null; LastError = null; }
+    public void Remove() { IsActive = false; IsPaused = false; ActiveGeneration = 0; _fallback = null; LastError = null; VideoFailure = null; }
     public void Dispose() { }
   }
   internal static void Click(Controls.Button button) => button.RaiseEvent(new Wpf.RoutedEventArgs(Controls.Primitives.ButtonBase.ClickEvent));

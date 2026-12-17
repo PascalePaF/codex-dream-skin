@@ -149,8 +149,10 @@ internal sealed partial class ManagerViewModel
       if ((_requestedPlayback ?? _playback) is not { } active) return "";
       var group = Groups.FirstOrDefault(g => g.Id == active.Group)?.Name ?? "分组";
       var sort = active.Options.Mode is PlaylistMode.Sequential or PlaylistMode.Loop ? $" · {SortLabel(active.Sort)}" : "";
-      var state = _requestedPlayback is not null ? "等待开始" : IsPaused || WallpaperAutomaticallyPaused ? "已暂停" : "当前播放";
-      var detail = _requestedPlayback is not null ? _playlistStatus : active.Name;
+      var recovering = active.RecoveryGeneration is not null || active.FailedKeys.Count > 0;
+      var state = _requestedPlayback is not null ? "等待开始" : recovering ? "等待恢复" :
+        IsPaused || WallpaperAutomaticallyPaused ? "已暂停" : "当前播放";
+      var detail = _requestedPlayback is not null || recovering ? _playlistStatus : active.Name;
       return $"{state} · {group} · {ModeLabel(active.Options.Mode)}{sort}" +
         (string.IsNullOrWhiteSpace(detail) ? "" : $"\n{detail}");
     }
@@ -176,10 +178,9 @@ internal sealed partial class ManagerViewModel
     // A late decoder failure can restore the previous frame after Apply
     // succeeded. Never continue counting down against the failed wallpaper.
     if (_playlistSwitching || IsApplying || _playback is not { CurrentKey: not null } active) return;
-    var rollback = _service.PlaybackRollbackError;
-    if (rollback is not null || (!string.IsNullOrWhiteSpace(runtimeError) &&
-        !StringComparer.OrdinalIgnoreCase.Equals(active.CurrentKey, key)))
-      EndPlaylistSession(active, "轮播已停止 · " + (rollback ?? runtimeError));
+    if (HandlePlaybackFailure(active) || active.RecoveryGeneration is not null) return;
+    if (!string.IsNullOrWhiteSpace(runtimeError) && !StringComparer.OrdinalIgnoreCase.Equals(active.CurrentKey, key))
+      EndPlaylistSession(active, "轮播已停止 · " + runtimeError);
   }
   private bool PendingPlaybackEdit => HasPlaylistChanges || _playback is { } active &&
     (active.Group != PlaylistTargetId || active.Options.Mode != PlaylistMode ||

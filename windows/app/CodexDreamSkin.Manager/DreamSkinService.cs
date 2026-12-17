@@ -36,6 +36,12 @@ internal sealed partial class DreamSkinService : IDisposable
   internal string? PlaybackRollbackError => _wallpaperHost.ActiveGeneration != _lastAppliedGeneration &&
     _appliedHistory.ContainsKey(_wallpaperHost.ActiveGeneration)
       ? _wallpaperHost.LastError ?? "视频播放失败，已恢复上一张壁纸。" : null;
+  internal WallpaperVideoFailure? CurrentVideoFailure =>
+    _wallpaperHost.VideoFailure is { } fault && fault.Generation == _lastAppliedGeneration &&
+    _appliedHistory.TryGetValue(fault.Generation, out var entry) && entry.Theme.Kind == WallpaperKind.Video &&
+    entry.Item is not null ? fault : null;
+  internal bool HasSubmittedCover => _appliedHistory.TryGetValue(_lastAppliedGeneration, out var entry) &&
+    RenderedSceneFiles.HasReference(entry.Item?.WallpaperEngineReference);
   internal WallpaperPresentation LastSubmittedPresentation => _savedPresentation;
   internal WallpaperItem? ActiveSelection => _wallpaperHost.IsActive && !_wallpaperHost.IsPaused ? CurrentSelection : null;
   internal WallpaperItem? CurrentSelection => _wallpaperHost.IsActive || _wallpaperHost.IsPaused
@@ -248,7 +254,8 @@ internal sealed partial class DreamSkinService : IDisposable
     await ReadOfficialClientsAsync(cancellationToken, reportProgress: false);
 
   public async Task ApplySelectionAsync(WallpaperItem item, WallpaperPresentation presentation,
-    CancellationToken cancellationToken = default, IProgress<WallpaperApplyProgress>? progress = null)
+    CancellationToken cancellationToken = default, IProgress<WallpaperApplyProgress>? progress = null,
+    bool usePlaybackCover = false)
   {
     presentation.Validate();
     if (_applyCancellation is not null) throw new InvalidOperationException("壁纸正在应用，请稍后再点击应用。");
@@ -258,7 +265,23 @@ internal sealed partial class DreamSkinService : IDisposable
     try
     {
       ReportApplyProgress(5, "正在准备壁纸…");
-      if (item.Source == WallpaperSource.WallpaperEngine || (item.Kind == WallpaperKind.Video && presentation.MediaMode == WallpaperMediaMode.Still))
+      if (usePlaybackCover)
+      {
+        // Recovery must not render, launch Wallpaper Engine, or open another
+        // decoder. Accept only the same card's validated, nonblank local PNG.
+        // Keep the requested Auto mode in both the host and the saved profile.
+        if (presentation.MediaMode != WallpaperMediaMode.Auto || item.WallpaperEngineReference is not { } reference)
+          throw new WallpaperVideoException("视频不可用，没有可替代的静态图。");
+        var still = await TrackPreparation(cancellation => Task.Run(() =>
+        {
+          var saved = WorkshopProjectedCover.ReadSavedCover(reference, _nativeDataRoot, cancellation);
+          try { return saved is not null && !WallpaperStill.Blank(saved, cancellation) ? saved : null; }
+          catch (Exception error) when (WallpaperStill.Unavailable(error)) { return null; }
+        }, cancellation), applying.Token);
+        if (still is null) throw new WallpaperVideoException("视频不可用，同一壁纸的静态图未通过校验。");
+        await ApplyRenderedSceneAsync(still, item.Name, applying.Token, presentation);
+      }
+      else if (item.Source == WallpaperSource.WallpaperEngine || (item.Kind == WallpaperKind.Video && presentation.MediaMode == WallpaperMediaMode.Still))
       {
         var media = await ResolveWorkshopMediaAsync(item, presentation.MediaMode, forApply: true, applying.Token);
         if (media.OriginalStream is { } original)

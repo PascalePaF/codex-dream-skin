@@ -96,7 +96,7 @@ internal sealed class PlaylistOrder(PlaylistMode mode, string? startKey, Random 
   private bool _started;
 
   internal string[] RemainingKeys => _remaining.ToArray();
-  internal void Resume(string current, IEnumerable<string> remaining)
+  internal void Resume(string? current, IEnumerable<string> remaining)
   {
     _remaining.Clear();
     _started = true;
