@@ -104,10 +104,18 @@ internal sealed class PlaylistOrder(PlaylistMode mode, string? startKey, Random 
     foreach (var key in remaining) _remaining.Enqueue(key);
   }
 
-  public string? Next(IReadOnlyList<string> keys)
+  public string? Next(IReadOnlyList<string> keys) => TakeNext(keys, null, _last);
+
+  internal string? NextAfterFailure(IReadOnlyList<string> keys, IReadOnlySet<string> failed, string? visible) =>
+    TakeNext(keys, failed, visible);
+
+  private string? TakeNext(IReadOnlyList<string> keys, IReadOnlySet<string>? failed, string? visible)
   {
     if (keys.Count == 0) return null;
     var eligible = keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+    bool Available(string key) => failed is null ||
+      (!failed.Contains(key) && !StringComparer.OrdinalIgnoreCase.Equals(key, visible));
+    if (failed != null && (mode == PlaylistMode.RepeatOne || !keys.Any(Available))) return null;
     // A restored queue already has its own cursor. Never seek again after
     // a lap, a deferred switch or an update handoff.
     var first = !_started;
@@ -117,8 +125,14 @@ internal sealed class PlaylistOrder(PlaylistMode mode, string? startKey, Random 
       if (first) { _last = startKey ?? keys[0]; _started = true; }
       return _last is not null && eligible.Contains(_last) ? _last : null;
     }
+    // The first candidate in a new shuffle can fail before the previous
+    // wallpaper leaves the screen. Move that visible item behind the next
+    // working choice instead of counting it as another successful switch.
+    if (failed != null && mode == PlaylistMode.Shuffle && _remaining.TryPeek(out var head) &&
+        StringComparer.OrdinalIgnoreCase.Equals(head, visible) && _remaining.Count > 1)
+      _remaining.Enqueue(_remaining.Dequeue());
     while (_remaining.TryDequeue(out var next))
-      if (eligible.Contains(next)) return _last = next;
+      if (eligible.Contains(next) && Available(next)) return _last = next;
     if (_started && mode == PlaylistMode.Sequential) return null;
     _started = true;
     var start = first ? startKey : null;
@@ -129,6 +143,13 @@ internal sealed class PlaylistOrder(PlaylistMode mode, string? startKey, Random 
       if (start is not null)
       {
         var index = Array.FindIndex(ordered, key => StringComparer.OrdinalIgnoreCase.Equals(key, start));
+        (ordered[0], ordered[index]) = (ordered[index], ordered[0]);
+      }
+      else if (failed != null)
+      {
+        // Restrict only the first switch. The rest of this new lap must
+        // include a previously failed video so it can recover normally.
+        var index = Array.FindIndex(ordered, Available);
         (ordered[0], ordered[index]) = (ordered[index], ordered[0]);
       }
       else if (ordered.Length > 1 && StringComparer.OrdinalIgnoreCase.Equals(ordered[0], _last))
@@ -145,6 +166,8 @@ internal sealed class PlaylistOrder(PlaylistMode mode, string? startKey, Random 
       var index = 0;
       if (start is not null)
         while (!StringComparer.OrdinalIgnoreCase.Equals(keys[index], start)) index++;
+      if (failed != null)
+        while (index < keys.Count && !Available(keys[index])) index++;
       for (; index < keys.Count; index++) _remaining.Enqueue(keys[index]);
     }
     return _last = _remaining.Dequeue();

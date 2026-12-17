@@ -233,7 +233,8 @@ internal sealed partial class ManagerViewModel
           pending.CurrentParameters = snapshot.RecoveredPresentation ?? stored;
         }
       }
-      if (await ApplySnapshotAsync(item, snapshot.RecoveredPresentation ?? stored, token, ApplySource.Upgrade) != ApplyResult.Succeeded) return;
+      if (await ApplySnapshotAsync(item, snapshot.RecoveredPresentation ?? stored, token,
+          pending is null ? ApplySource.Upgrade : ApplySource.Playlist) != ApplyResult.Succeeded) return;
       if (pending is not null && !_disposed && !PlaylistRunning && version == _playlistSettingsVersion && intent == _playbackIntent)
       {
         pending.Stamp = PlaylistClock.GetTimestamp();

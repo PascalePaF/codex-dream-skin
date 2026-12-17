@@ -261,6 +261,7 @@ internal static class ManagerPlaylistOrderSelfTest
         "Restoring the host consumed or reordered the next playlist member.");
       report.Add("PASS lost host reopens the same submitted wallpaper and preserves 22 seconds and the next member");
       Pump(model.ThumbnailsReady);
+      CheckVideoFailures(runtime, root, report);
     }
     catch (Exception error) { report.Add("FAIL " + error); throw; }
     finally
@@ -274,6 +275,139 @@ internal static class ManagerPlaylistOrderSelfTest
       foreach (var file in Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories)) SettingsStore.EnsureNoReparsePoints(file);
       Directory.Delete(root, recursive: true);
     }
+  }
+  private static void CheckVideoFailures(RuntimeProvisioner runtime, string root, List<string> report)
+  {
+    string[] ids = ["A", "B", "C", "D"];
+    var failed = new HashSet<string>(["D"], StringComparer.OrdinalIgnoreCase);
+    var shuffle = new PlaylistOrder(PlaylistMode.Shuffle, null, new Random(19));
+    shuffle.Resume("D", ["C", "A", "B"]);
+    Require(shuffle.NextAfterFailure(ids, failed, "C") == "A" && shuffle.Next(ids) == "B" && shuffle.Next(ids) == "C",
+      "A failed shuffle start replayed the still-visible item or permanently dropped it.");
+    foreach (var mode in new[] { PlaylistMode.Loop, PlaylistMode.Shuffle })
+    {
+      var order = new PlaylistOrder(mode, null, new Random(19));
+      order.Resume("D", []);
+      var first = order.NextAfterFailure(ids, failed, "C");
+      Require(first is "A" or "B" && order.RemainingKeys.Contains("D") && order.RemainingKeys.Length == 3,
+        "A failed last candidate was excluded for an entire extra lap.");
+    }
+    report.Add("PASS new lap retains a rejected final video and never replays the still-visible shuffle item first");
+    var library = Directory.CreateDirectory(Path.Combine(root, "videos")).FullName;
+    var paths = "ABCD".Select(letter => Path.Combine(library, letter + ".mp4")).ToArray();
+    WallpaperVideoEncoder.EncodeFixture(paths[0], 320, 180,
+      Enumerable.Repeat(Enumerable.Repeat((byte)190, 320 * 180 * 4).ToArray(), 12).ToArray());
+    foreach (var copy in paths.Skip(1)) File.Copy(paths[0], copy);
+    var store = new SettingsStore(Path.Combine(root, "video-settings.json"));
+    store.Save(new AppSettings { LibraryPath = library });
+    var host = new FixtureHost();
+    var clock = new FixtureClock();
+    Task<ProcessResult> Execute(string _, IReadOnlyList<string> args, CancellationToken token)
+    {
+      token.ThrowIfCancellationRequested();
+      var list = args.ToList();
+      object response = list[list.IndexOf("-Action") + 1] switch
+      {
+        "NativeClientInfo" => new { codexRunning = true, executables = new[] { Path.Combine(root, "fixture-client.exe") } },
+        "SetWallpaper" => new { themeId = "fixture", name = "Video", mediaType = "video", mediaPath = list[list.IndexOf("-Path") + 1] },
+        "Pause" => new { paused = true },
+        var action => throw new InvalidOperationException("Unexpected video test action: " + action)
+      };
+      return Task.FromResult(new ProcessResult(0, JsonSerializer.Serialize(response), ""));
+    }
+    using var service = new DreamSkinService(runtime, Execute, host, Path.Combine(root, "video-native"), () => true);
+    using var model = new ManagerViewModel(service, store, false);
+    model.PlaylistClock = clock;
+    Pump(model.InitializeAsync());
+    model.SortOrder = LibrarySortOrder.Name;
+    model.PreviewPlaybackGroupId = WallpaperLibraryState.AllGroupId;
+    Pump(model.ReloadLibraryAsync()); Pump(model.PlaylistListingReady); Pump(model.ThumbnailsReady);
+    void Tick(int seconds = 1) { clock.Advance(seconds); Pump(model.TickPlaylistAsync()); }
+    void Begin(PlaylistMode mode)
+    {
+      model.StopPlaylist();
+      host.RejectVideo = null;
+      host.Attempted.Clear(); host.Played.Clear();
+      model.SelectedWallpaper = model.Wallpapers.Single(c => c.Key == paths[0]);
+      model.MediaMode = WallpaperMediaMode.Motion;
+      model.PlaylistMode = mode;
+      Require(model.CommitPlaylistInterval("30") && model.CanApplyPreview, "Unplayable video fixture.");
+      Pump(model.ApplyPreviewAsync());
+      Require(host.Played.SequenceEqual(paths.Take(1)), $"Wrong video start for {mode}: {model.PlaylistStatus}, {model.Message}.");
+    }
+    Begin(PlaylistMode.Shuffle);
+    host.RejectVideo = _ => host.Attempted.Count == 2;
+    Tick(30);
+    Require(model.PlaylistRunning && host.Played.Count == 1 && host.Attempted.Count == 2,
+      "One failed video stopped shuffle or started an unbounded retry.");
+    Tick(); Tick(30);
+    Require(model.PlaylistRunning && host.Attempted.Distinct().Count() == 4 && host.Played.Count == 3 &&
+      host.Played.SequenceEqual(host.Attempted.Where((_, index) => index != 1)), "Skipped video rewound the shuffle bag.");
+    Tick(30);
+    Require(host.Played[^1] != host.Played[^2], "Recovery repeated the visible wallpaper at the next shuffle boundary.");
+    report.Add("PASS failed shuffle candidate consumed once, remaining members unique, no boundary repeat");
+
+    Begin(PlaylistMode.Loop);
+    host.RejectVideo = p => p == paths[1];
+    Tick(30); Tick();
+    Require(host.Played.SequenceEqual(new[] { paths[0], paths[2] }), "Loop did not skip only B.");
+    host.RejectVideo = null;
+    Tick(30); Tick(30); Tick(30);
+    Require(host.Played[^1] == paths[1], "A transient decoder failure became a permanent exclusion.");
+    host.InterruptVideo(rollback: true);
+    model.RefreshStatus(); model.RefreshStatus();
+    Pump(model.TogglePauseAsync()); Tick(90);
+    Require(model.PlaylistRunning && host.Played[^1] == paths[1] && host.IsPaused, "Recovery ignored manual pause.");
+    Pump(model.TogglePauseAsync());
+    service.DisplaySession.Update(locked: true); Tick(90);
+    Require(host.Played[^1] == paths[1], "Recovery decoded while the session was locked.");
+    service.DisplaySession.Update(locked: false); Tick();
+    Require(model.PlaylistRunning && host.Played[^1] == paths[2] && host.MaxConcurrent == 1,
+      $"Late rollback did not resume once: {model.PlaylistStatus}, {host.Played.Count} commits, {host.Attempted.Count} attempts.");
+    report.Add("PASS loop retries next lap, late rollback deduplicated across status, pause and screen lock");
+
+    Begin(PlaylistMode.Sequential);
+    host.InterruptVideo(rollback: false);
+    Tick(); Tick();
+    Require(model.PlaylistRunning && host.Played.SequenceEqual(paths.Take(2)) && !host.IsPaused,
+      "Failure without fallback remained stuck in the paused state.");
+    host.RejectVideo = _ => true;
+    Tick(30); Tick(); Tick();
+    Require(!model.PlaylistRunning && host.Attempted.SequenceEqual(paths), "Sequential wrapped or retried its failed tail.");
+    Begin(PlaylistMode.Shuffle);
+    host.RejectVideo = _ => true;
+    host.InterruptVideo(rollback: false);
+    for (var i = 0; i < 8; i++) Tick();
+    Require(!model.PlaylistRunning && host.Attempted.Count == 4 && host.Attempted.Distinct().Count() == 4,
+      "All-broken shuffle retried a failed member or stayed alive.");
+    Begin(PlaylistMode.RepeatOne);
+    host.InterruptVideo(rollback: false); Tick(); Tick();
+    Require(!model.PlaylistRunning && host.Attempted.Count == 1, "Repeat-one substituted an unrelated video.");
+    report.Add("PASS no-fallback failure resumes, sequential ends, all-broken shuffle bounded, repeat-one never substitutes");
+
+    Begin(PlaylistMode.Loop);
+    host.RejectVideo = p => p == paths[3];
+    model.SelectedWallpaper = model.Wallpapers.Single(c => c.Key == paths[3]);
+    Pump(model.ApplyPreviewAsync()); Tick(30);
+    Require(host.Attempted.SequenceEqual(new[] { paths[0], paths[3], paths[1] }) &&
+      host.Played.SequenceEqual(paths.Take(2)), "Failed explicit start consumed or replaced an old queue.");
+    host.RejectVideo = _ => true; Tick(30); model.StopPlaylistManually(); Tick(30);
+    Require(!model.PlaylistRunning && host.Attempted.Count == 4, "Stop resurrected a failed queue.");
+    report.Add("PASS failed explicit start keeps old cursor, manual Stop cancels recovery");
+    foreach (var entry in model.PlaylistEntries.Skip(2)) entry.Included = false;
+    foreach (var mode in new[] { PlaylistMode.Loop, PlaylistMode.Shuffle })
+    {
+      Begin(mode);
+      host.RejectVideo = _ => true;
+      Tick(30); Tick(29);
+      Require(model.PlaylistRunning && host.Played.Count == 1 && host.Attempted.Count == 2 &&
+        model.ActivePlaylistRemaining == TimeSpan.FromSeconds(1) && !model.WallpaperHasError,
+        "A two-card playlist stopped or retried without waiting for the current interval.");
+      host.RejectVideo = null;
+      Tick(); Tick(30);
+      Require(host.Played.SequenceEqual(new[] { paths[0], paths[1], paths[0] }), "Two-card playlist lost its retry or cursor.");
+    }
+    report.Add("PASS two-card loop and shuffle keep the good video, wait a full interval, retry and continue");
   }
   private static void Require(bool value, string why)
   {
