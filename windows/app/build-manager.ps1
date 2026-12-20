@@ -96,6 +96,8 @@ try {
   if ($LASTEXITCODE -ne 0) { throw '.NET restore failed.' }
 
   & $dotnet publish $project `
+    --disable-build-servers `
+    '-p:UseSharedCompilation=false' `
     --configuration Release `
     --runtime win-x64 `
     --self-contained true `

@@ -63,6 +63,7 @@ try {
   $dotnet = (Get-Command dotnet.exe -ErrorAction Stop).Source
   $project = Join-Path $repository 'windows\app\CodexDreamSkin.Setup\CodexDreamSkin.Setup.csproj'
   $arguments = @('publish',$project,'-c','Release','-r','win-x64','-o',$publish,'--nologo',
+    '--disable-build-servers','-p:UseSharedCompilation=false',
     "-p:ManagerExe=$ManagerExe", "-p:PackageMetadata=$metadataPath", "-p:BrandLogo=$BrandLogo",
     "-p:BrandIcon=$BrandIcon", "-p:LicenseFile=$LicenseFile",
     "-p:BaseIntermediateOutputPath=$(Join-Path $build 'obj')\",

@@ -65,7 +65,9 @@ try {
     $sdk = (& $DotNet --version)
     if ($LASTEXITCODE -ne 0 -or $sdk -ne $inputs.sdkVersion) { throw "Install SDK $($inputs.sdkVersion) to reproduce this commit." }
     $project = 'windows/app/CodexDreamSkin.Manager/CodexDreamSkin.Manager.csproj'
-    & $DotNet publish $project -c Release -r win-x64 -o $output --nologo --source https://api.nuget.org/v3/index.json `
+    # Do not leave compiler servers mapping analyzer DLLs from the temporary stage.
+    & $DotNet publish $project -c Release -r win-x64 -o $output --nologo --disable-build-servers `
+      '-p:UseSharedCompilation=false' --source https://api.nuget.org/v3/index.json `
       "-p:NodeExe=$node" "-p:NodeLicense=$license" "-p:RuntimeFrameworkVersion=$($inputs.runtimeVersion)" `
       '-p:ContinuousIntegrationBuild=true' '-p:Deterministic=true' '-p:EnableSourceControlManagerQueries=false' `
       '-p:EnableSourceLink=false' "-p:PathMap=$source=/_/src"
