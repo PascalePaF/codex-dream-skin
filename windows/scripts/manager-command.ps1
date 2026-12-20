@@ -152,7 +152,7 @@ switch ($Action) {
       }
     }
     $result = Set-DreamSkinActiveTheme -ImagePath $fullPath -Theme $theme `
-      -Name ([System.IO.Path]::GetFileNameWithoutExtension($fullPath)) -StateRoot $StateRoot
+      -Name ([System.IO.Path]::GetFileNameWithoutExtension($fullPath)) -StateRoot $StateRoot -SkipImageArchive
     ConvertTo-DreamSkinManagerThemeResult -Action $Action -LoadedTheme $result |
       ConvertTo-Json -Depth 5
   }
@@ -198,7 +198,7 @@ switch ($Action) {
     )
     if ($matches.Count -ne 1) { throw "Saved theme was not found: $ThemeId" }
     ConvertTo-DreamSkinManagerThemeResult -Action $Action `
-      -LoadedTheme (Use-DreamSkinSavedTheme -ThemeDirectory $matches[0].Path -StateRoot $StateRoot) |
+      -LoadedTheme (Use-DreamSkinSavedTheme -ThemeDirectory $matches[0].Path -StateRoot $StateRoot -SkipImageArchive) |
       ConvertTo-Json -Depth 5
   }
   'ReadTheme' {

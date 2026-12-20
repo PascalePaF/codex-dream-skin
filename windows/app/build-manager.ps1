@@ -58,28 +58,31 @@ function Get-ManagerNode {
   return [pscustomobject]@{ Path = $node.Source; Version = $versionText }
 }
 
-$dotnet = Get-ManagerDotNet
-$node = Get-ManagerNode
-$cache = Join-Path $env:LOCALAPPDATA 'CodexDreamSkin\build-cache'
-New-Item -ItemType Directory -Path $cache -Force | Out-Null
-$nodeLicense = Join-Path $cache "node-v$($node.Version)-LICENSE.txt"
-if (-not (Test-Path -LiteralPath $nodeLicense -PathType Leaf)) {
-  $licenseUrl = "https://raw.githubusercontent.com/nodejs/node/v$($node.Version)/LICENSE"
-  Invoke-WebRequest -Uri $licenseUrl -OutFile $nodeLicense -UseBasicParsing -TimeoutSec 30
-}
-if ((Get-Item -LiteralPath $nodeLicense).Length -lt 1000) {
-  throw 'The downloaded Node.js license file is incomplete.'
-}
-
-if (-not $SkipWindowsTests) {
-  & powershell.exe -NoProfile -ExecutionPolicy RemoteSigned `
-    -File (Join-Path $windowsRoot 'tests\run-tests.ps1')
-  if ($LASTEXITCODE -ne 0) { throw 'Windows regression tests failed.' }
-}
-
-$staging = Join-Path $env:TEMP ('codex-dream-skin-manager-publish-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $staging -Force | Out-Null
+. (Join-Path $windowsRoot '..\tools\build-storage.ps1')
+$previousToolsPath = Enter-SkinDotNetBuild
+$stage = $null
 try {
+  $dotnet = Get-ManagerDotNet
+  $node = Get-ManagerNode
+  $cache = Join-Path $env:LOCALAPPDATA 'CodexDreamSkin\build-cache'
+  New-Item -ItemType Directory -Path $cache -Force | Out-Null
+  $nodeLicense = Join-Path $cache "node-v$($node.Version)-LICENSE.txt"
+  if (-not (Test-Path -LiteralPath $nodeLicense -PathType Leaf)) {
+    $licenseUrl = "https://raw.githubusercontent.com/nodejs/node/v$($node.Version)/LICENSE"
+    Invoke-WebRequest -Uri $licenseUrl -OutFile $nodeLicense -UseBasicParsing -TimeoutSec 30
+  }
+  if ((Get-Item -LiteralPath $nodeLicense).Length -lt 1000) {
+    throw 'The downloaded Node.js license file is incomplete.'
+  }
+
+  if (-not $SkipWindowsTests) {
+    & powershell.exe -NoProfile -ExecutionPolicy RemoteSigned `
+      -File (Join-Path $windowsRoot 'tests\run-tests.ps1')
+    if ($LASTEXITCODE -ne 0) { throw 'Windows regression tests failed.' }
+  }
+
+  $stage = New-SkinBuildStage $env:TEMP
+  $staging = $stage.Path
   & $dotnet clean $project `
     --configuration Release `
     --runtime win-x64 `
@@ -139,7 +142,6 @@ try {
     dotnet = $dotnet
   } | ConvertTo-Json -Depth 4
 } finally {
-  if (Test-Path -LiteralPath $staging) {
-    Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
-  }
+  Exit-SkinDotNetBuild $previousToolsPath
+  if ($null -ne $stage) { Clear-SkinBuildStage $stage }
 }

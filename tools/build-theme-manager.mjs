@@ -9,6 +9,9 @@ const result = spawnSync(process.env.DOTNET || "dotnet", [
   "-p:PublishSingleFile=true", "-p:IncludeNativeLibrariesForSelfExtract=true",
   "-p:DebugType=None", "-p:DebugSymbols=false",
   "-o", path.join(root, "windows/assets/theme-manager"),
-], { cwd: root, stdio: "inherit", shell: false });
+], {
+  cwd: root, stdio: "inherit", shell: false,
+  env: { ...process.env, DOTNET_ADD_GLOBAL_TOOLS_TO_PATH: "0" },
+});
 if (result.error) console.error(`Unable to run .NET SDK: ${result.error.message}`);
 process.exit(result.status ?? 1);

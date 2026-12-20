@@ -44,58 +44,64 @@ $managerName = "codex-dream-skin-$version-win-x64.exe"
 foreach ($name in @($setupName,$managerName,'SHA256SUMS.txt','build-inputs.json')) {
   if (Test-Path -LiteralPath (Join-Path $OutputDirectory $name)) { throw "Refusing to overwrite a release artifact: $name" }
 }
-$build = Join-Path $WorkingDirectory ([Guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $build -Force | Out-Null
-$publish = Join-Path $build 'publish'
-$metadataPath = Join-Path $build 'package-metadata.json'
-$metadata = [ordered]@{
-  Version=$version
-  ManagerSha256=(Get-FileHash -LiteralPath $ManagerExe -Algorithm SHA256).Hash.ToLowerInvariant()
-  IconSha256=(Get-FileHash -LiteralPath $BrandIcon -Algorithm SHA256).Hash.ToLowerInvariant()
-  LicenseSha256=(Get-FileHash -LiteralPath $LicenseFile -Algorithm SHA256).Hash.ToLowerInvariant()
-  LegacyManagerSha256=@($LegacyManagerSha256 | ForEach-Object { $_.ToLowerInvariant() } | Sort-Object -Unique)
+. (Join-Path $repository 'tools\build-storage.ps1')
+$stage = New-SkinBuildStage $WorkingDirectory
+$previousToolsPath = Enter-SkinDotNetBuild
+try {
+  $build = $stage.Path
+  $publish = Join-Path $build 'publish'
+  $metadataPath = Join-Path $build 'package-metadata.json'
+  $metadata = [ordered]@{
+    Version=$version
+    ManagerSha256=(Get-FileHash -LiteralPath $ManagerExe -Algorithm SHA256).Hash.ToLowerInvariant()
+    IconSha256=(Get-FileHash -LiteralPath $BrandIcon -Algorithm SHA256).Hash.ToLowerInvariant()
+    LicenseSha256=(Get-FileHash -LiteralPath $LicenseFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    LegacyManagerSha256=@($LegacyManagerSha256 | ForEach-Object { $_.ToLowerInvariant() } | Sort-Object -Unique)
+  }
+  $logoHash = (Get-FileHash -LiteralPath $BrandLogo -Algorithm SHA256).Hash.ToLowerInvariant()
+  [IO.File]::WriteAllText($metadataPath, ($metadata | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
+  $dotnet = (Get-Command dotnet.exe -ErrorAction Stop).Source
+  $project = Join-Path $repository 'windows\app\CodexDreamSkin.Setup\CodexDreamSkin.Setup.csproj'
+  $arguments = @('publish',$project,'-c','Release','-r','win-x64','-o',$publish,'--nologo',
+    "-p:ManagerExe=$ManagerExe", "-p:PackageMetadata=$metadataPath", "-p:BrandLogo=$BrandLogo",
+    "-p:BrandIcon=$BrandIcon", "-p:LicenseFile=$LicenseFile",
+    "-p:BaseIntermediateOutputPath=$(Join-Path $build 'obj')\",
+    "-p:BaseOutputPath=$(Join-Path $build 'bin')\",
+    '-p:ContinuousIntegrationBuild=true',
+    "-p:PathMap=$repository=/_/src%2C$build=/_/build")
+  & $dotnet @arguments
+  if ($LASTEXITCODE -ne 0) { throw 'Modern Setup build failed.' }
+  $setup = Join-Path $publish 'CodexDreamSkinSetup.exe'
+  if (-not (Test-Path -LiteralPath $setup -PathType Leaf) -or (Get-Item -LiteralPath $setup).Length -lt 1000000) { throw 'Missing self-contained Setup executable.' }
+  if (-not $SkipSelfTests) {
+    $fixtures = Join-Path $build 'self-test'
+    & (Join-Path $repository 'windows\tests\modern-installer.tests.ps1') -SetupExe $setup -FixtureDirectory $fixtures
+  }
+  # Input hashes are checked again after compilation and tests. No final asset is
+  # copied when a reviewed build input changed while the build was running.
+  foreach ($pair in @(@($ManagerExe,$metadata.ManagerSha256),@($BrandIcon,$metadata.IconSha256),@($LicenseFile,$metadata.LicenseSha256),@($BrandLogo,$logoHash))) {
+    if ((Get-FileHash -LiteralPath $pair[0] -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pair[1]) { throw 'A build input changed during compilation.' }
+  }
+  $releaseStage = Join-Path $build 'release-stage'
+  New-Item -ItemType Directory -Path $releaseStage | Out-Null
+  [IO.File]::Copy($ManagerExe, (Join-Path $releaseStage $managerName), $false)
+  [IO.File]::Copy($setup, (Join-Path $releaseStage $setupName), $false)
+  $checksums = @($managerName,$setupName | ForEach-Object {
+    "$( (Get-FileHash -LiteralPath (Join-Path $releaseStage $_) -Algorithm SHA256).Hash.ToLowerInvariant())  $_"
+  })
+  [IO.File]::WriteAllText((Join-Path $releaseStage 'SHA256SUMS.txt'), (($checksums -join [Environment]::NewLine) + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
+  $inputs = [ordered]@{ Version=$version; Inputs=$metadata; LogoSha256=$logoHash; SelfTestsPassed=(-not $SkipSelfTests); Target='win-x64'; Sdk=(& $dotnet --version).Trim() }
+  [IO.File]::WriteAllText((Join-Path $releaseStage 'build-inputs.json'), ($inputs | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
+  $artifactNames = @($managerName,$setupName,'SHA256SUMS.txt','build-inputs.json')
+  . (Join-Path $PSScriptRoot 'release-artifacts.ps1')
+  # Move has no overwrite semantics. A failed four-file publication rolls back
+  # only unchanged files created by this invocation.
+  Publish-LocalReleaseArtifacts -StageDirectory $releaseStage -OutputDirectory $OutputDirectory -Names $artifactNames
+  $managerOutput = Join-Path $OutputDirectory $managerName
+  $setupOutput = Join-Path $OutputDirectory $setupName
+  Write-Output "Setup: $setupOutput"
+  Write-Output "Manager: $managerOutput"
+} finally {
+  Exit-SkinDotNetBuild $previousToolsPath
+  Clear-SkinBuildStage $stage
 }
-$logoHash = (Get-FileHash -LiteralPath $BrandLogo -Algorithm SHA256).Hash.ToLowerInvariant()
-[IO.File]::WriteAllText($metadataPath, ($metadata | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
-$dotnet = (Get-Command dotnet.exe -ErrorAction Stop).Source
-$project = Join-Path $repository 'windows\app\CodexDreamSkin.Setup\CodexDreamSkin.Setup.csproj'
-$arguments = @('publish',$project,'-c','Release','-r','win-x64','-o',$publish,'--nologo',
-  "-p:ManagerExe=$ManagerExe", "-p:PackageMetadata=$metadataPath", "-p:BrandLogo=$BrandLogo",
-  "-p:BrandIcon=$BrandIcon", "-p:LicenseFile=$LicenseFile",
-  "-p:BaseIntermediateOutputPath=$(Join-Path $build 'obj')\",
-  "-p:BaseOutputPath=$(Join-Path $build 'bin')\",
-  '-p:ContinuousIntegrationBuild=true',
-  "-p:PathMap=$repository=/_/src%2C$build=/_/build")
-& $dotnet @arguments
-if ($LASTEXITCODE -ne 0) { throw 'Modern Setup build failed.' }
-$setup = Join-Path $publish 'CodexDreamSkinSetup.exe'
-if (-not (Test-Path -LiteralPath $setup -PathType Leaf) -or (Get-Item -LiteralPath $setup).Length -lt 1000000) { throw 'Missing self-contained Setup executable.' }
-if (-not $SkipSelfTests) {
-  $fixtures = Join-Path $build 'self-test'
-  & (Join-Path $repository 'windows\tests\modern-installer.tests.ps1') -SetupExe $setup -FixtureDirectory $fixtures
-}
-# Input hashes are checked again after compilation and tests. No final asset is
-# copied when a reviewed build input changed while the build was running.
-foreach ($pair in @(@($ManagerExe,$metadata.ManagerSha256),@($BrandIcon,$metadata.IconSha256),@($LicenseFile,$metadata.LicenseSha256),@($BrandLogo,$logoHash))) {
-  if ((Get-FileHash -LiteralPath $pair[0] -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pair[1]) { throw 'A build input changed during compilation.' }
-}
-$releaseStage = Join-Path $build 'release-stage'
-New-Item -ItemType Directory -Path $releaseStage | Out-Null
-[IO.File]::Copy($ManagerExe, (Join-Path $releaseStage $managerName), $false)
-[IO.File]::Copy($setup, (Join-Path $releaseStage $setupName), $false)
-$checksums = @($managerName,$setupName | ForEach-Object {
-  "$( (Get-FileHash -LiteralPath (Join-Path $releaseStage $_) -Algorithm SHA256).Hash.ToLowerInvariant())  $_"
-})
-[IO.File]::WriteAllText((Join-Path $releaseStage 'SHA256SUMS.txt'), (($checksums -join [Environment]::NewLine) + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
-$inputs = [ordered]@{ Version=$version; Inputs=$metadata; LogoSha256=$logoHash; SelfTestsPassed=(-not $SkipSelfTests); Target='win-x64'; Sdk=(& $dotnet --version).Trim() }
-[IO.File]::WriteAllText((Join-Path $releaseStage 'build-inputs.json'), ($inputs | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
-$artifactNames = @($managerName,$setupName,'SHA256SUMS.txt','build-inputs.json')
-. (Join-Path $PSScriptRoot 'release-artifacts.ps1')
-# Move has no overwrite semantics. A failed four-file publication rolls back
-# only unchanged files created by this invocation.
-Publish-LocalReleaseArtifacts -StageDirectory $releaseStage -OutputDirectory $OutputDirectory -Names $artifactNames
-$managerOutput = Join-Path $OutputDirectory $managerName
-$setupOutput = Join-Path $OutputDirectory $setupName
-Write-Output "Setup: $setupOutput"
-Write-Output "Manager: $managerOutput"
-Write-Output "Private build evidence: $build"

@@ -1,26 +1,20 @@
-# Windows custom edition: build and release
+# Windows custom edition build and release
 
-The custom manager is .NET 8 / WPF, self-contained Windows x64. Use the .NET 8 SDK, trusted Node.js 22+ executable and the matching Node LICENSE. Git, PowerShell and the SDK must already be installed. Product version comes from root VERSION; 1.8.8 remains the embedded compatibility-engine version.
+The Windows x64 manager is a self-contained .NET 8 WPF application. The root VERSION is the product version. The compatibility engine stays at 1.8.8.
 
-## Build
+## Local packages
 
-From the repository root, choose your own absolute paths. Keep build caches and outputs outside user media and settings directories.
+From a clean Git checkout, use PowerShell 7.2 or later, Git, and the exact SDK in `tools/windows-release-inputs.json`. The script checks the pinned Node archive, its executable and its license.
 
 ```powershell
-$nodeExe = (Get-Command node.exe).Source
-$nodeVersion = (& $nodeExe --version).Trim()
-$buildRoot = 'D:\EnglishDownloadInstallPath\codex-dream-skin-build'
-New-Item -ItemType Directory -Path $buildRoot -Force | Out-Null
-$nodeLicense = Join-Path $buildRoot 'NODE-LICENSE.txt'
-Invoke-WebRequest "https://raw.githubusercontent.com/nodejs/node/$nodeVersion/LICENSE" -OutFile $nodeLicense
-$managerOutput = Join-Path $buildRoot 'manager'
-dotnet publish windows/app/CodexDreamSkin.Manager/CodexDreamSkin.Manager.csproj -c Release -r win-x64 -o $managerOutput "-p:NodeExe=$nodeExe" "-p:NodeLicense=$nodeLicense"
-if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
-$managerExe = Join-Path $managerOutput 'CodexDreamSkinManager.exe'
-$test = Start-Process $managerExe -ArgumentList '--self-test' -WindowStyle Hidden -Wait -PassThru
-if ($test.ExitCode -ne 0) { throw 'Self-test failed' }
-./windows/installer/build-local-release.ps1 -ManagerExe $managerExe -OutputDirectory (Join-Path $buildRoot 'setup') -WorkingDirectory (Join-Path $buildRoot 'setup-work')
+pwsh -NoProfile -File tools/build-windows-local.ps1
 ```
+
+The default storage root is `D:\EnglishDownloadInstallPath\Codex-Dynamic-Skin`. Use `-StorageRoot` for a different dedicated local directory. Shared packages and tools live under `BuildCache`. The build disables automatic .NET global tools PATH updates for its subprocesses. A single lock serializes builds under that root. The manager and Setup use the same Git export. Normal completion and handled failures remove only the scratch directory leased by this invocation. A terminated process can leave unclaimed work for manual inspection. Never recursively delete the storage root.
+
+Each verified set in `Versions\LocalBuilds\<commit>` contains the manager, Setup, checksums, build inputs and a local receipt. The command verifies and reuses a matching set. Use `-Recheck` for a fresh build and byte comparison. Keep the current package and the most recent other set by default. `-Keep` allows 2 through 10. Installed versions, modified sets, unknown files and commits without a local branch or tag are protected from expiration. Manual packages and signing materials stay outside this store. Use Git commits and tags for source history. The command never installs, launches, signs, uploads or publishes a build.
+
+Run `pwsh -NoProfile -File tools/test-build-storage.ps1` to check stage ownership, failure cleanup and retention. The lower-level manager builder discards its export by default. CI uses `-KeepBuildInputs` while the matching Setup still needs it.
 
 The custom Setup embeds the already-built manager, brand assets and license, then runs tests in private fixture directories. It does not use the legacy Inno/bootstrap installation flow. Do not pass -SkipSelfTests when preparing a release.
 

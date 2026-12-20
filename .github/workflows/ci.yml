@@ -46,10 +46,11 @@ jobs:
       - name: Reproduce the release manager in two independent source directories
         shell: pwsh
         run: |
+          ./tools/test-build-storage.ps1
           $first = Join-Path $env:RUNNER_TEMP 'release-manager'
           $second = Join-Path $env:RUNNER_TEMP 'independent-manager'
           $output = Join-Path $env:GITHUB_WORKSPACE 'artifacts/manager'
-          ./tools/build-release-manager.ps1 -WorkDirectory $first -OutputDirectory $output
+          ./tools/build-release-manager.ps1 -WorkDirectory $first -OutputDirectory $output -KeepBuildInputs
           ./tools/build-release-manager.ps1 -WorkDirectory $second -OutputDirectory (Join-Path $second 'publish') -NodeArchive (Join-Path $first 'node-win-x64.zip')
           $a = Get-Content (Join-Path $first 'manager-receipt.json') -Raw | ConvertFrom-Json
           $b = Get-Content (Join-Path $second 'manager-receipt.json') -Raw | ConvertFrom-Json

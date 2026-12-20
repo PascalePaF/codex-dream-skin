@@ -1347,7 +1347,7 @@ try {
     if ([Console]::OutputEncoding.CodePage -ne 65001) {
       [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
     }
-    $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $managerCommandPath @Arguments
+    $output = & powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File $managerCommandPath @Arguments
     if ($LASTEXITCODE -ne 0) {
       throw "Manager command failed: $($output -join [Environment]::NewLine)"
     }
@@ -1377,6 +1377,14 @@ try {
     $managerSavedTheme.mediaType -cne 'video' -or -not $managerSavedTheme.themeId) {
     throw 'Manager command did not save the active dynamic theme.'
   }
+  $historyBefore = @(Get-ChildItem -LiteralPath $themePaths.Images -Filter 'art-*.mp4' -File)
+  if ($historyBefore.Count -lt 1) { throw 'Legacy theme history was lost.' }
+  foreach ($repeat in 1..3) {
+    $result = Invoke-DreamSkinManagerCommandForTest -Arguments @(
+      '-Action', 'SetWallpaper', '-Path', $videoFixture, '-StateRoot', $themeStateRoot
+    )
+    if ($result.mediaType -cne 'video') { throw 'Manager video selection failed.' }
+  }
   $managerAppliedTheme = Invoke-DreamSkinManagerCommandForTest -Arguments @(
     '-Action', 'UseTheme', '-ThemeId', "$($managerSavedTheme.themeId)", '-StateRoot', $themeStateRoot
   )
@@ -1385,6 +1393,13 @@ try {
     $managerAppliedTheme.mediaType -cne 'video' -or
     (Read-DreamSkinTheme -ThemeDirectory $themePaths.Active).Theme.id -cne $managerSavedTheme.themeId) {
     throw 'Manager command did not apply the selected saved dynamic theme.'
+  }
+  $historyAfter = @(Get-ChildItem -LiteralPath $themePaths.Images -Filter 'art-*.mp4' -File)
+  $activeVideos = @(Get-ChildItem -LiteralPath $themePaths.Active -Filter '*.mp4' -File)
+  if ((Compare-Object $historyBefore $historyAfter -Property Name,Length,LastWriteTimeUtc) -or
+      $activeVideos.Count -ne 1 -or
+      (Get-FileHash -LiteralPath $activeVideos[0].FullName).Hash -ne (Get-FileHash -LiteralPath $videoFixture).Hash) {
+    throw 'Manager rotation must retain one verified active video without duplicating history.'
   }
 
   $steamLibrary = Join-Path $temporaryRoot 'Steam Library'

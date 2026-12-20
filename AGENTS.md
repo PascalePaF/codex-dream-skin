@@ -8,6 +8,8 @@
 
 ## Windows 定制版发布范围
 
+本地打包优先在干净的 Git 提交上运行 `pwsh -NoProfile -File tools/build-windows-local.ps1`，按提交复用验证后的产物。历史由 Git 提交和标签保留。临时导出、编译和测试应使用本次独占的构建目录并在结束时回收。手工构建也应使用稳定的依赖缓存，在当前进程设置 `DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=0`，避免把临时 .NET 工具目录写入用户 PATH。详见 [本地构建和保留规则](docs/build-windows.md#local-packages)。
+
 用户指定本定制版只面向 Windows，使用普通启动的官方客户端。自 A8 起，安装包由 `windows/installer/build-local-release.ps1` 构建独立 WPF Setup，不调用旧 Inno/bootstrap、CDP 启动和恢复链路，不关闭官方客户端。升级/卸载只正常退出经过核验的壁纸管理器。
 
 本定制版的发布清单是对应产品标签的 Windows Setup、独立管理器和 SHA256SUMS.txt；下面沿袭上游的 DMG、六处兼容版本升级和自动发布规则仅适用于上游引擎发行。只改 Windows 管理器时保持兼容版本一致而不提升它，并验证根目录 VERSION 对应产品版本。新的 GitHub CI 只验证和保留构建产物，公开发布须核对实际产物与标签；旧工作流作为不可执行参考保存在 docs/upstream/workflows。
