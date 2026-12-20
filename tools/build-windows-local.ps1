@@ -5,6 +5,7 @@
 param(
   [string]$StorageRoot = 'D:\EnglishDownloadInstallPath\Codex-Dynamic-Skin',
   [ValidateRange(2,10)][int]$Keep = 2,
+  [switch]$RunTests,
   [switch]$Recheck
 )
 Set-StrictMode -Version Latest
@@ -40,11 +41,12 @@ try {
     $existing = Get-SkinLocalPackage $packages $commit
     if ($existing.Version -cne $version) { throw 'Package version differs from the source commit.' }
   }
-  if (!$exists -or $Recheck) {
+  if (!$exists -or $Recheck -or $RunTests) {
     $stage = New-SkinBuildStage (Join-Path $cache 'scratch')
     $work = $stage.Path
     $environment = @{
       'DOTNET_CLI_HOME' = "$cache\dotnet"; 'NUGET_PACKAGES' = "$cache\nuget"
+      'NUGET_HTTP_CACHE_PATH' = "$work\http"
       'DOTNET_BUNDLE_EXTRACT_BASE_DIR' = "$work\bundle"; 'TEMP' = "$work\t"; 'TMP' = "$work\t"
     }
     foreach ($key in $environment.Keys) {
@@ -68,6 +70,18 @@ try {
     $output = "$work\package"
     Push-Location -LiteralPath "$work\m\source"
     try {
+      if ($RunTests) {
+        node tools/build-theme-manager.mjs
+        if ($LASTEXITCODE) { throw 'Engine fixture build failed.' }
+        $tests = @(Get-ChildItem -Path 'windows/tests/*.test.mjs','tools/*.test.mjs' -File | ForEach-Object { $_.FullName })
+        if (!$tests.Count) { throw 'Missing Node tests.' }
+        node --test @tests
+        if ($LASTEXITCODE) { throw 'Node tests failed.' }
+        node windows/scripts/injector.mjs --check-payload
+        if ($LASTEXITCODE) { throw 'Payload validation failed.' }
+        powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File windows/tests/run-tests.ps1
+        if ($LASTEXITCODE) { throw 'Windows tests failed.' }
+      }
       & .\windows\installer\build-local-release.ps1 -ManagerExe $manager -OutputDirectory $output -WorkingDirectory "$work\setup" -LegacyManagerSha256 $inputs.legacyManagerSha256
     } finally { Pop-Location }
     $proof = Get-Content -LiteralPath "$output\build-inputs.json" -Raw | ConvertFrom-Json

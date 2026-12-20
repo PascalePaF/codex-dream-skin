@@ -96,5 +96,12 @@ try {
     Assert-BuildTest (Test-Path -LiteralPath "$store\$keepId\local-build.json") "Retained package $($keepId[0])"
   }
   Assert-BuildTest ((Get-Content -LiteralPath $unrelated) -ceq 'keep me') 'Other files are unchanged'
+  $mirror = Join-Path $root 'duplicates'
+  New-PackageFixture $mirror $oldest 3
+  New-PackageFixture $mirror $current 3
+  New-PackageFixture $mirror $prior 2
+  Limit-SkinLocalPackages $mirror $current 2 ''
+  Assert-BuildTest (((Test-Path -LiteralPath "$mirror\$oldest") -eq (!$refs)) -and
+    (Test-Path -LiteralPath "$mirror\$prior") -and (Test-Path -LiteralPath "$mirror\$current")) 'Identical builds do not consume a rollback slot'
 } finally { Clear-SkinBuildStage $test }
 Assert-BuildTest (!(Test-Path -LiteralPath $test.Path)) 'No residual test stage'

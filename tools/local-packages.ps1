@@ -32,25 +32,31 @@ function Get-SkinLocalPackage([string]$Root, [string]$Commit) {
     if ($sums -cnotcontains "$($record.files[$name])  $name") { throw 'Invalid package checksums.' }
   }
   return [pscustomobject]@{ Path = $path; Commit = $Commit; Version = $version; Created = $info.CreationTimeUtc
-    ReceiptHash = $receiptHash; Names = $names }
+    ReceiptHash = $receiptHash; Names = $names; Content = ($names | ForEach-Object { $record.files[$_] }) -join '/' }
 }
 
 function Limit-SkinLocalPackages([string]$Root, [string]$Current, [int]$Keep, [string]$InstalledVersion) {
   if ($Keep -lt 2) { throw 'Keep the current package and at least one fallback.' }
-  $null = Get-SkinLocalPackage $Root $Current
+  $latest = Get-SkinLocalPackage $Root $Current
+  $retained = @{ $latest.Content = $latest }
   $others = foreach ($item in Get-ChildItem -Directory -LiteralPath $Root -Force) {
     if ($item.Name -ceq $Current -or $item.Name -cnotmatch '^[a-f0-9]{40}$') { continue }
     try { Get-SkinLocalPackage $Root $item.Name }
     catch { Write-Warning "Preserving unfamiliar or modified package $($item.Name)." }
   }
-  foreach ($old in $others | Sort-Object Created -Descending | Select-Object -Skip ($Keep - 1)) {
-    if ($InstalledVersion -eq $old.Version) { continue }
+  foreach ($old in $others | Sort-Object Created -Descending) {
+    $equivalent = $retained[$old.Content]
+    if (!$equivalent -and ($retained.Count -lt $Keep -or $InstalledVersion -eq $old.Version)) {
+      $retained[$old.Content] = $old
+      continue
+    }
     # A package is eligible only when its sources are still on a local branch or tag.
     $refs = git -C $PSScriptRoot for-each-ref "--contains=$($old.Commit)" '--format=%(refname)' refs/heads refs/tags
     if ($LASTEXITCODE -or !$refs) { continue }
     try {
       $again = Get-SkinLocalPackage $Root $old.Commit
       if ($again.ReceiptHash -ne $old.ReceiptHash) { continue }
+      if ($equivalent -and (Get-SkinLocalPackage $Root $equivalent.Commit).Content -cne $old.Content) { continue }
       # No recursive deletion. Only the four exact names and their receipt.
       foreach ($name in $again.Names + 'local-build.json') {
         [IO.File]::Delete((Assert-SkinLocalPath (Join-Path $again.Path $name)))

@@ -14,6 +14,8 @@ The default storage root is `D:\EnglishDownloadInstallPath\Codex-Dynamic-Skin`. 
 
 Each verified set in `Versions\LocalBuilds\<commit>` contains the manager, Setup, checksums, build inputs and a local receipt. The command verifies and reuses a matching set. Use `-Recheck` for a fresh build and byte comparison. Keep the current package and the most recent other set by default. `-Keep` allows 2 through 10. Installed versions, modified sets, unknown files and commits without a local branch or tag are protected from expiration. Manual packages and signing materials stay outside this store. Use Git commits and tags for source history. The command never installs, launches, signs, uploads or publishes a build.
 
+Identical packages from different commits share one retention slot. Use `-RunTests` for a fresh build with the Node suite, payload validation and Windows script regressions in the same private scratch area. The command also compares the new files against any existing package for the commit. Use Node.js 22 or later for these additional tests.
+
 Run `pwsh -NoProfile -File tools/test-build-storage.ps1` to check stage ownership, failure cleanup and retention. The lower-level manager builder discards its export by default. CI uses `-KeepBuildInputs` while the matching Setup still needs it.
 
 The custom Setup embeds the already-built manager, brand assets and license, then runs tests in private fixture directories. It does not use the legacy Inno/bootstrap installation flow. Do not pass -SkipSelfTests when preparing a release.
