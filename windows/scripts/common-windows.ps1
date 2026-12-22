@@ -857,7 +857,21 @@ function ConvertTo-DreamSkinCodexInstall {
     $applications = @($Manifest.Package.Applications.Application | Where-Object {
       "$($_.Executable)".Replace('/', '\') -ieq 'app\ChatGPT.exe'
     })
-    if ($applications.Count -ne 1) { return $null }
+    # Store builds can register both ChatGPT and the parameterized Skydive
+    # entry against the same executable. Never resolve ambiguity by order.
+    if ($applications.Count -eq 2) {
+      $primary = @($applications | Where-Object { $_.Id -ceq 'App' })
+      $secondary = @($applications | Where-Object { $_.Id -ceq 'Skydive' })
+      $uap10 = 'http://schemas.microsoft.com/appx/manifest/uap/windows10/10'
+      if ($primary.Count -ne 1 -or $secondary.Count -ne 1 -or
+        $primary[0] -isnot [System.Xml.XmlElement] -or $secondary[0] -isnot [System.Xml.XmlElement] -or
+        $primary[0].EntryPoint -cne 'Windows.FullTrustApplication' -or
+        $secondary[0].EntryPoint -cne 'Windows.FullTrustApplication' -or
+        $primary[0].HasAttribute('Parameters', $uap10) -or
+        $secondary[0].GetAttribute('Parameters', $uap10) -cne '--open-skydive') { return $null }
+      $applications = $primary
+    }
+    if ($applications.Count -ne 1 -or $applications[0].Id -ieq 'Skydive') { return $null }
     $applicationId = "$($applications[0].Id)"
   } catch {
     return $null

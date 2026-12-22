@@ -977,6 +977,7 @@ try {
       }
     }
   }
+  & (Join-Path $PSScriptRoot 'registered-client.tests.ps1') -Package $fakePackage
   $fakeInstall = ConvertTo-DreamSkinCodexInstall -Package $fakePackage -Manifest $fakeManifest
   if ($null -eq $fakeInstall -or $fakeInstall.PackageFullName -cne $fakePackage.PackageFullName -or
     $fakeInstall.AppUserModelId -cne 'OpenAI.Codex_test!App' -or

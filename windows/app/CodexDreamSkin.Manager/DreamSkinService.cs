@@ -331,9 +331,13 @@ internal sealed partial class DreamSkinService : IDisposable
     result.ThrowIfFailed("识别官方 ChatGPT 窗口");
     using var response = JsonDocument.Parse(result.StandardOutput);
     var root = response.RootElement;
-    if (!root.GetProperty("codexRunning").GetBoolean())
-      throw new WallpaperConnectionPendingException("壁纸未应用：请先正常打开官方 ChatGPT，再点击「应用」。");
     var items = root.GetProperty("executables");
+    if (!root.GetProperty("codexRunning").GetBoolean())
+    {
+      if (items.ValueKind == JsonValueKind.Array && items.GetArrayLength() == 0 && _clientRunningProbe())
+        throw new WallpaperConnectionPendingException("检测到客户端进程，但未能验证官方 ChatGPT 安装信息。请检查壁纸管理器是否有兼容更新。");
+      throw new WallpaperConnectionPendingException("壁纸未应用：请先正常打开官方 ChatGPT，再点击「应用」。");
+    }
     if (items.ValueKind != JsonValueKind.Array || items.GetArrayLength() is < 1 or > 32)
       throw new InvalidOperationException("无法确认官方客户端的安装位置。");
     var paths = items.EnumerateArray().Select(item => item.GetString()).ToArray();
