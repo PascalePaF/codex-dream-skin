@@ -14,6 +14,8 @@
 
 本定制版的发布清单是对应产品标签的 Windows Setup、独立管理器和 SHA256SUMS.txt；下面沿袭上游的 DMG、六处兼容版本升级和自动发布规则仅适用于上游引擎发行。只改 Windows 管理器时保持兼容版本一致而不提升它，并验证根目录 VERSION 对应产品版本。新的 GitHub CI 只验证和保留构建产物，公开发布须核对实际产物与标签；旧工作流作为不可执行参考保存在 docs/upstream/workflows。
 
+按用户要求，今后每个完成的 Windows 产品版本默认在同一轮推送源码、标签并发布新安装包。核对待推送提交和公开文件，更新版本记录和中英文说明，提交后在干净工作区执行 `pwsh -NoProfile -File tools/publish-windows-release.ps1 -Version (Get-Content VERSION -Raw).Trim() -Publish`。等待对应提交的 Windows CI 全部通过，核对公开下载后再交付安装包和 Release 链接。若推送后中断，按[发布流程](docs/build-windows.md#release)核对同一提交并用 `-Resume` 续发。用户明确要求只在本地处理、暂缓发布或仅检查时遵照当次要求。只改文档或发布工具不重复发包。
+
 本机 TASK_PROGRESS.md、证据、用户数据及私人 Git 历史不进入首次公开源码快照；保留原 MIT 版权和来源说明。改动共享运行引擎时仍执行下方相应安全和跨平台一致性检查。
 
 ## 开始任务

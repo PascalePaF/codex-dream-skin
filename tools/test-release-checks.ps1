@@ -1,0 +1,93 @@
+#requires -Version 7.2
+# Offline tests only. No Git remotes, GitHub account or real releases are used.
+[CmdletBinding()]
+param([string]$Parent = [IO.Path]::GetTempPath())
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\build-storage.ps1"
+. "$PSScriptRoot\release-checks.ps1"
+. "$PSScriptRoot\windows-build-sdk.ps1"
+
+function Assert-Refused([string]$Label, [scriptblock]$Test, [string]$Pattern) {
+  try { $null = & $Test } catch {
+    if ($_.Exception.Message -notlike $Pattern) { throw }
+    Write-Output "PASS rejected $Label"
+    return
+  }
+  throw "Should have stopped: $Label"
+}
+
+$order = 'V1.0.1','V1.0.1.A1','V1.0.1.A9','V1.0.1.A10','V1.0.1.B1','V1.0.2'
+for ($i = 1; $i -lt $order.Count; $i++) {
+  if ((Get-SkinReleaseKey $order[$i]) -cle (Get-SkinReleaseKey $order[$i-1])) { throw 'Wrong product version order.' }
+}
+Write-Output 'PASS product update order'
+Assert-Refused 'malformed tag' { Get-SkinReleaseKey 'V1.0.1.A01' } 'Invalid product tag*'
+$commit = 'a' * 40
+$run = @{ id = 123; status = 'completed'; event = 'push'; conclusion = 'success'; head_sha = $commit
+  head_branch = 'main'; path = '.github/workflows/ci.yml'; head_repository = @{full_name='PascalePaF/codex-dream-skin'} }
+Assert-SkinReleaseRun $run $commit
+foreach ($bad in @{conclusion='failure'}, @{head_branch='test'}, @{event='pull_request'}, @{head_sha=('b' * 40)}, @{status='in_progress'}) {
+  $wrong = $run.Clone()
+  $field = @($bad.Keys)[0]
+  $wrong[$field] = $bad[$field]
+  Assert-Refused "CI $field" { Assert-SkinReleaseRun $wrong $commit } 'Expected a successful Windows CI*'
+}
+
+$stage = New-SkinBuildStage $Parent
+try {
+  $tag = 'V1.0.1.A22'
+  $names = @("codex-dream-skin-$tag-win-x64.exe", "codex-dream-skin-setup-$tag-win-x64.exe", 'SHA256SUMS.txt', 'build-inputs.json')
+  $root = $stage.Path
+  $null = New-Item -ItemType Directory -Path "$root\manager","$root\setup"
+  $hashes = foreach ($name in $names) {
+    Set-Content -LiteralPath "$root\setup\$name" -Value $name
+    (Get-FileHash -LiteralPath "$root\setup\$name").Hash.ToLowerInvariant()
+  }
+  Copy-Item -LiteralPath "$root\setup\$($names[0])" -Destination "$root\manager\CodexDreamSkinManager.exe"
+  $package = @{Names=$names; Content=($hashes -join '/')}
+  $files = @(Get-SkinReleaseFiles $package $root)
+  if ($files.Count -ne 3 -or $files.Name -ccontains 'build-inputs.json') { throw 'Unexpected published files.' }
+  $assets = @($files | ForEach-Object {
+    @{ name=$_.Name; digest=$_.Digest; state='uploaded'; size=$_.Size
+       browser_download_url="https://github.com/PascalePaF/codex-dream-skin/releases/download/$tag/$($_.Name)" }
+  })
+  $release = @{tag_name=$tag; target_commitish=$commit; prerelease=$false; draft=$true; assets=@($assets[0])}
+  Assert-SkinReleaseAssets $release $files $tag $commit -AllowPartial
+  Assert-Refused 'incomplete draft' { Assert-SkinReleaseAssets $release $files $tag $commit } 'Unexpected release*'
+  $release.assets = $assets
+  Assert-SkinReleaseAssets $release $files $tag $commit
+  Assert-Refused 'wrong tag' { Assert-SkinReleaseAssets $release $files 'V1.0.1.A21' $commit } 'Unexpected release*'
+  $release.draft = $false
+  Assert-SkinReleaseAssets $release $files $tag $commit
+  Write-Output 'PASS draft resume and complete public release'
+  Assert-Refused 'public modification' { Assert-SkinReleaseAssets $release $files $tag $commit -AllowPartial } 'Unexpected release*'
+  $release.assets = @($assets[0],$assets[0],$assets[2])
+  Assert-Refused 'duplicate asset' { Assert-SkinReleaseAssets $release $files $tag $commit } 'Unexpected or inconsistent*'
+  $release.assets = $assets
+  $assets[1].digest = $assets[0].digest
+  Assert-Refused 'incorrect GitHub digest' { Assert-SkinReleaseAssets $release $files $tag $commit } 'Unexpected or inconsistent*'
+  Add-Content -LiteralPath "$root\setup\$($names[1])" -Value 'changed'
+  Assert-Refused 'different CI installer' { Get-SkinReleaseFiles $package $root } 'CI and local builds differ*'
+
+  $fixture = Join-Path $root 'dotnet-sdk-1.2.3-win-x64.zip'
+  $zip = [IO.Compression.ZipFile]::Open($fixture, 'Create')
+  try {
+    $writer = [IO.StreamWriter]::new($zip.CreateEntry('sdk/1.2.3/trustedroots/codesignctl.pem').Open())
+    try { $writer.Write('public fixture') } finally { $writer.Dispose() }
+  } finally { $zip.Dispose() }
+  $sdkInputs = @{sdkVersion='1.2.3'; sdkArchiveSha512=('0' * 128)}
+  Assert-Refused 'invalid SDK archive' { Expand-SkinBuildSdk $stage $root $sdkInputs } 'Pinned Microsoft SDK*'
+  $sdkInputs.sdkArchiveSha512 = (Get-FileHash -LiteralPath $fixture -Algorithm SHA512).Hash
+  $sdk = Expand-SkinBuildSdk $stage $root $sdkInputs
+  $copy = Join-Path $sdk 'sdk/1.2.3/trustedroots/codesignctl.pem'
+  [IO.File]::WriteAllText($copy, 'changed fixture')
+  Remove-SkinSdkRootCopies $stage
+  if (!(Test-Path -LiteralPath $copy)) { throw 'Changed SDK root must be protected.' }
+  [IO.File]::WriteAllText($copy, 'public fixture')
+  Remove-SkinSdkRootCopies $stage
+  if (Test-Path -LiteralPath $copy) { throw 'Verified SDK root was not reclaimed.' }
+  Write-Output 'PASS only unchanged SDK public certificate copies are reclaimed'
+} finally {
+  Clear-SkinBuildStage $stage
+}

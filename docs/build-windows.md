@@ -4,7 +4,7 @@ The Windows x64 manager is a self-contained .NET 8 WPF application. The root VER
 
 ## Local packages
 
-From a clean Git checkout, use PowerShell 7.2 or later, Git, and the exact SDK in `tools/windows-release-inputs.json`. The script checks the pinned Node archive, its executable and its license.
+From a clean Git checkout, use PowerShell 7.2 or later and Git. The build reuses the Microsoft SDK archive pinned in `tools/windows-release-inputs.json` and checks its SHA-512 on every extraction. The SDK runs in a private temporary directory so a system runtime update cannot change the compiler host. The script also checks the pinned Node archive, its executable and its license.
 
 ```powershell
 pwsh -NoProfile -File tools/build-windows-local.ps1
@@ -48,10 +48,19 @@ A9 manager self-tests keep automatic monitoring disabled and exercise the queue 
 
 ## Release
 
-1. Review source, licenses, local-data exclusions and diff. Update VERSION, CUSTOM_CHANGELOG.md and both language release notes.
-2. Commit the final source; build the exact committed files. Run manager, Setup, regression and antivirus checks.
-3. Create an immutable product tag and upload the versioned Setup plus SHA256SUMS.txt. Never overwrite a public tag or release with different binaries.
-4. Verify the release is public and the downloaded asset hashes match.
-5. The GitHub workflow is read-only CI and retains tested artifacts. Publishing is explicit; it does not run upstream macOS/CDP release automation.
+Finish each Windows product version by publishing its source, tag and installer together. Review every outgoing commit, licensing and local-data exclusions. Update VERSION, CUSTOM_CHANGELOG.md and both release notes. Commit the reviewed changes. Use the build prerequisites above, a GitHub CLI login with repository write access and the HTTPS origin for this project. Fetch main before the review.
+
+```powershell
+$version = (Get-Content VERSION -Raw).Trim()
+pwsh -NoProfile -File tools/publish-windows-release.ps1 -Version $version -Publish
+```
+
+1. The command checks version ordering, release notes and engine versions. It builds from a clean Git commit, runs local regression and Setup tests, then pushes main and the product tag atomically without force.
+2. It waits for the successful Windows push run for that exact commit. CI remains read-only. The command compares the tested manager, Setup, SHA-256 list and build receipt with the independent local build. Only the two executables and SHA256SUMS.txt go into the GitHub draft.
+3. Before publishing, it checks the remote refs and the names, sizes and GitHub digests of all three draft assets. It verifies the public latest release and the download endpoints after publishing. Return the installer, release and test links. A documentation or tooling change alone does not need another product release.
+
+If the push succeeded but a later step stopped, inspect the run and any draft first. From the same tagged commit with the same local package, use `-Resume` alone to check the CI artifact without writing to GitHub. Use `-Resume -Publish` to continue. The command only fills missing draft assets and never overwrites a tag or published asset. A conflicting draft, failed tests or an expired artifact requires investigation. Use a new version for source fixes. The existing workflow retains artifacts for seven days.
+
+If a previous download is available, `-ArtifactArchive` accepts the absolute path of the original CI ZIP. Its size and SHA-256 must match the live artifact for that same run. Run `pwsh -NoProfile -File tools/test-release-checks.ps1` to test the release guards offline. The normal local build command never publishes.
 
 The initial public repository is a reviewed source snapshot. Local customization Git history stays local; attribution and the custom version changelog are retained. The original workflows are stored as non-executable references under docs/upstream/workflows.

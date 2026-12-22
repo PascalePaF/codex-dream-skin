@@ -12,6 +12,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\build-storage.ps1"
 . "$PSScriptRoot\local-packages.ps1"
+. "$PSScriptRoot\windows-build-sdk.ps1"
 $repo = Split-Path -Parent $PSScriptRoot
 $root = Assert-SkinLocalPath $StorageRoot
 $cache = Assert-SkinLocalPath (Join-Path $root 'BuildCache')
@@ -44,7 +45,9 @@ try {
   if (!$exists -or $Recheck -or $RunTests) {
     $stage = New-SkinBuildStage (Join-Path $cache 'scratch')
     $work = $stage.Path
+    $sdk = Expand-SkinBuildSdk $stage $toolchain $inputs
     $environment = @{
+      'DOTNET_ROOT' = $sdk
       'DOTNET_CLI_HOME' = "$cache\dotnet"; 'NUGET_PACKAGES' = "$cache\nuget"
       'NUGET_HTTP_CACHE_PATH' = "$work\http"
       'DOTNET_BUNDLE_EXTRACT_BASE_DIR' = "$work\bundle"; 'TEMP' = "$work\t"; 'TMP' = "$work\t"
@@ -53,6 +56,11 @@ try {
       $previous[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
       $null = [IO.Directory]::CreateDirectory((Assert-SkinLocalPath $environment[$key]))
       [Environment]::SetEnvironmentVariable($key,$environment[$key],'Process')
+    }
+    $previous['PATH'] = $env:PATH
+    $env:PATH = "$sdk;$env:PATH"
+    if ((Get-Command dotnet.exe).Source -ne (Join-Path $sdk 'dotnet.exe')) {
+      throw 'Could not select the isolated release SDK.'
     }
     if (!(Test-Path -LiteralPath $nodeZip)) {
       $name = [IO.Path]::GetFileName($nodeZip)
@@ -123,6 +131,11 @@ try {
     if ($null -eq $previous[$key]) { Remove-Item -LiteralPath "Env:$key" -ErrorAction SilentlyContinue }
     else { [Environment]::SetEnvironmentVariable($key,$previous[$key],'Process') }
   }
-  try { if ($null -ne $stage) { Clear-SkinBuildStage $stage } }
+  try {
+    if ($null -ne $stage) {
+      try { Remove-SkinSdkRootCopies $stage }
+      finally { Clear-SkinBuildStage $stage }
+    }
+  }
   finally { $lock.Dispose() }
 }
