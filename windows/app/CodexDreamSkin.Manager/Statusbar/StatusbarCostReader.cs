@@ -45,6 +45,7 @@ internal sealed partial class StatusbarCostReader(string path, string thread)
   private CancellationTokenSource? _stop;
   private Task? _catchUp;
   private bool _resuming;
+  private bool _modelsChanged;
   internal bool Idle => _catchUp is not { IsCompleted: false };
 
   internal bool TryResume(string file, string id)
@@ -168,11 +169,13 @@ internal sealed partial class StatusbarCostReader(string path, string thread)
       finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
       bool caughtUp = _offset == length || _waitingForAppend;
       bool uncovered = _partial || (_latestTotal > 0 && _observedTokens != _latestTotal);
-      // Only a new response changes a model's totals. A tool-only append can
-      // still change coverage, but need not invalidate every detail row.
-      var models = _snapshot.Requests == _responses.Count ? _snapshot.ByModel : _modelCosts.Values.ToArray();
+      // Completing an earlier response also invalidates subtotals even if
+      // the number of distinct requests didn't change.
+      var models = _modelsChanged ? _modelCosts.Values.ToArray() : _snapshot.ByModel;
+      _modelsChanged = false;
+      bool missing = _missingUsage || models.Any(m => m.MissingUsage > 0);
       return _snapshot = new(_responses.Count, models,
-        _assumedStandard, _recordedTier, caughtUp, uncovered, _missingPrice, _missingUsage) { RequestLimitReached = _requestLimit };
+        _assumedStandard, _recordedTier, caughtUp, uncovered || missing, _missingPrice, missing) { RequestLimitReached = _requestLimit };
     }
     catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
     {
@@ -197,6 +200,7 @@ internal sealed partial class StatusbarCostReader(string path, string thread)
   {
     _offset = 0; _length = -1; _latestTotal = 0;
     _turns.Clear(); _turnOrder.Clear(); _responses.Clear(); _modelCosts.Clear();
+    _modelsChanged = false;
     _resuming = _verified = _skipLine = _waitingForAppend = _partial = _requestLimit = _missingUsage = _missingPrice = _assumedStandard = _recordedTier = false;
     _observedTokens = 0;
     _provider = null;
@@ -228,7 +232,7 @@ internal sealed partial class StatusbarCostReader(string path, string thread)
       if (kind == Record.Usage) _partial = _missingUsage = true;
       if (kind == Record.Header) ReadProvider(prefix);
     }
-    catch (JsonException) { }
+    catch (Exception error) when (error is JsonException or InvalidOperationException) { }
   }
 
   private void Observe(ReadOnlyMemory<byte> line)
@@ -258,52 +262,75 @@ internal sealed partial class StatusbarCostReader(string path, string thread)
       }
       if (Text(payload, "thread_id") is { } id && !string.Equals(id, thread, StringComparison.OrdinalIgnoreCase)) return;
       if (Text(payload, "response_id") is not { } response) { _partial = _missingUsage = true; return; }
-      switch (_responses.Remember(Key.Of(response)))
-      {
-        case Admission.Duplicate: return;
-        case Admission.Full: _partial = _requestLimit = true; return;
-      }
-      // Attribute every unique request before examining its usage or looking up a price.
+      // Decode before committing a response ID. Even a parsed string can
+      // still contain a malformed escape that fails on GetString.
       // The response model takes precedence over the model selected at the start of the turn.
       Plan plan = default;
       if (Text(payload, "turn_id") is { } turnId) _turns.TryGetValue(Key.Of(turnId), out plan);
       var model = Text(payload, "model") ?? plan.Model;
-      if (Object(payload, "thread_token_usage", out var cumulative) && Number(cumulative, "total_tokens") is { } total)
-        _latestTotal = total;
-      if (!Object(payload, "usage", out var usage)) { CountRequest(model, null, missingUsage: true); return; }
-      var input = Number(usage, "input_tokens"); var output = Number(usage, "output_tokens");
-      var cached = Number(usage, "cached_input_tokens"); var writes = Number(usage, "cache_write_input_tokens");
-      var reported = Number(usage, "total_tokens");
-      if (input is not >= 0 || output is not >= 0 ||
-          (reported.HasValue && reported != (decimal)input.Value + output.Value))
-      { CountRequest(model, null, missingUsage: true); return; }
-      _observedTokens += (decimal)input.Value + output.Value;
-      if (cached is not >= 0 || cached > input || writes < 0 || writes > input - cached || (writes == null && input != cached))
-      { CountRequest(model, null, missingUsage: true); return; }
       var tier = Text(payload, "service_tier") ?? plan.Tier;
       var retention = Text(payload, "prompt_cache_retention") ?? plan.Retention;
       var provider = Text(payload, "model_provider") ?? plan.Provider ?? _provider;
-      if (provider != null && !provider.Equals("openai", StringComparison.OrdinalIgnoreCase)) { CountRequest(model, null); return; }
       DateTimeOffset? when = root.TryGetProperty("timestamp", out var stamp) && stamp.ValueKind == JsonValueKind.String &&
         stamp.TryGetDateTimeOffset(out var time) ? time : null;
-      var quote = _prices.Quote(model, tier, retention, when, input, cached, writes, output);
-      CountRequest(model, quote);
+      var currentTotal = Object(payload, "thread_token_usage", out var cumulative) ? Number(cumulative, "total_tokens") : null;
+      var usage = ReadUsage(payload);
+      var pendingModel = usage.HasValue ? null : ModelKey(model);
+      switch (_responses.Remember(Key.Of(response), pendingModel, out var completedModel))
+      {
+        case Admission.Duplicate: return;
+        case Admission.Full: _partial = _requestLimit = true; return;
+      }
+      if (completedModel != null)
+      {
+        var previous = _modelCosts[completedModel];
+        if (previous.Requests == 1) _modelCosts.Remove(completedModel);
+        else _modelCosts[completedModel] = previous with {
+          Requests = previous.Requests - 1, MissingUsage = previous.MissingUsage - 1 };
+      }
+      if (currentTotal.HasValue)
+        _latestTotal = completedModel == null ? currentTotal.Value : Math.Max(_latestTotal, currentTotal.Value);
+      if (usage is not { } valid) { CountRequest(pendingModel!, null, missingUsage: true); return; }
+      _observedTokens += (decimal)valid.Input + valid.Output;
+      var quote = provider == null || provider.Equals("openai", StringComparison.OrdinalIgnoreCase)
+        ? _prices.Quote(model, tier, retention, when, valid.Input, valid.Cached, valid.Writes, valid.Output) : null;
+      CountRequest(ModelKey(model), quote);
       if (quote == null) return;
       if (tier is null or "auto") _assumedStandard = true; else _recordedTier = true;
     }
-    catch (JsonException) { if (kind == Record.Usage) _partial = _missingUsage = true; }
+    catch (Exception error) when (error is JsonException or InvalidOperationException)
+    { if (kind == Record.Usage) _partial = _missingUsage = true; }
   }
 
-  private void CountRequest(string? model, StatusbarCostRange? quote, bool missingUsage = false)
+  private readonly record struct Usage(long Input, long Cached, long? Writes, long Output);
+
+  private static Usage? ReadUsage(JsonElement payload)
+  {
+    if (!Object(payload, "usage", out var usage)) return null;
+    var input = Number(usage, "input_tokens"); var output = Number(usage, "output_tokens");
+    var cached = Number(usage, "cached_input_tokens"); var writes = Number(usage, "cache_write_input_tokens");
+    var reported = Number(usage, "total_tokens");
+    if (input is not >= 0 || output is not >= 0 || cached is not >= 0 || cached > input ||
+        writes < 0 || writes > input - cached || (writes == null && input != cached) ||
+        (reported.HasValue && reported != (decimal)input.Value + output.Value)) return null;
+    return new(input.Value, cached.Value, writes, output.Value);
+  }
+
+  private string ModelKey(string? model)
   {
     // Model names come from the local record. Bound both label length and the number of
     // rows, and keep arbitrary text and control characters out of the status popup.
     var key = model is { Length: > 0 and <= 96 } &&
       model.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.' or '_' or '/' or ':' or '+') ? model : "未知模型";
-    if (_modelCosts.Count >= 64 && !_modelCosts.ContainsKey(key)) key = "其他模型";
+    if (_modelCosts.TryGetValue(key, out var row)) return row.Model;
+    return _modelCosts.Count >= 64 ? "其他模型" : key;
+  }
+
+  private void CountRequest(string key, StatusbarCostRange? quote, bool missingUsage = false)
+  {
     _modelCosts.TryGetValue(key, out var previous);
     bool noRate = !missingUsage && quote == null;
-    _missingUsage |= missingUsage;
+    _modelsChanged = true;
     _missingPrice |= noRate;
     _modelCosts[key] = new(key, previous.Requests + 1, previous.Low + (quote?.Low ?? 0),
       previous.High + (quote?.High ?? 0), previous.NoRate + (noRate ? 1 : 0),

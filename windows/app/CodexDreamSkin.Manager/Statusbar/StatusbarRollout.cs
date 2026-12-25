@@ -220,7 +220,7 @@ internal sealed class StatusbarRollout
         !(payload.TryGetProperty("source", out var source) && source.ValueKind == JsonValueKind.Object &&
           (source.TryGetProperty("subagent", out _) || source.TryGetProperty("sub_agent", out _)));
     }
-    catch (JsonException) { return false; }
+    catch (Exception error) when (error is JsonException or InvalidOperationException) { return false; }
     finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
   }
 

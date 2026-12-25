@@ -140,6 +140,24 @@ internal static partial class ManagerA17ConversationRouteSelfTest
       Unknown();
       Execute(global, "UPDATE settings SET value='{}';");
       Expect(First, 11, 90); // Legacy clients without a route.
+      // A second window may already be on a namesake even though its row
+      // has not reached this index. Neither check may reuse the old answer.
+      only = false;
+      Unknown();
+      only = true;
+      onVerification = () => only = false;
+      Unknown();
+      onVerification = null;
+      only = true;
+      using (var resolver = new StatusbarConversationResolver(root.FullName, state, new StatusbarWindowEvidence(_ => true)))
+      {
+        var single = new ActiveThreadRouteStatus(null, 0, true, 1, null);
+        var multiple = single with { ActiveWindowCount = 2 };
+        var previous = resolver.Resolve("同名", single, target);
+        Check(previous.Thread?.Id == First && resolver.Resolve("同名", multiple, target).Thread == null &&
+          !resolver.StillSelected(previous, "同名", multiple, target));
+      }
+      Expect(First, 11, 90);
       onVerification = () => Select(Second);
       Unknown(); // A route arrived while double-checking the title-only read.
       onVerification = null;

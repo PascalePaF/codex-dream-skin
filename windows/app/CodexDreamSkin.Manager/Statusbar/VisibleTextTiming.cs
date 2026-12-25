@@ -17,7 +17,15 @@ internal sealed class VisibleTextTiming
     Milliseconds = null;
   }
 
-  public void Observe(JsonElement record)
+  // A malformed escape may throw on string access even after successful
+  // document parsing. Leave an in-flight first-text clock available.
+  public bool Observe(JsonElement record)
+  {
+    try { ObserveEvent(record); return true; }
+    catch (Exception error) when (error is InvalidOperationException or JsonException) { return false; }
+  }
+
+  private void ObserveEvent(JsonElement record)
   {
     if (!record.TryGetProperty("payload", out var payload) || payload.ValueKind != JsonValueKind.Object ||
         !payload.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String) return;

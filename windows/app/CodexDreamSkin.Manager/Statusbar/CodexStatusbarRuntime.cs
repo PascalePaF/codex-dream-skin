@@ -51,15 +51,53 @@ internal sealed class CodexStatusbarRuntime : IDisposable
   private async Task RunSessionAsync(CancellationTokenSource session)
   {
     var token = session.Token;
-    try { await Task.Run(() => FollowAsync(token), token).ConfigureAwait(false); }
+    // A failed reader cannot make a previously rejected window route trustworthy.
+    var windows = new StatusbarWindowEvidence();
+    try
+    {
+      await WatchAsync(() => Task.Run(() => FollowAsync(token, windows), token), async delay =>
+      {
+        await _dispatcher.InvokeAsync(() =>
+        {
+          if (token.IsCancellationRequested || _disposed) return;
+          _last = Idle("会话记录暂不可用 · 正在重试");
+          Present(_last);
+        }, DispatcherPriority.Background, token).Task.ConfigureAwait(false);
+        await Task.Delay(delay, token).ConfigureAwait(false);
+      }, token).ConfigureAwait(false);
+    }
     catch (OperationCanceledException) when (token.IsCancellationRequested || _dispatcher.HasShutdownStarted) { }
-    finally { session.Dispose(); }
+    finally
+    {
+      Interlocked.CompareExchange(ref _session, null, session);
+      session.Dispose();
+    }
   }
 
-  private async Task FollowAsync(CancellationToken token)
+  // A transient reader/automation failure must release its old handles and
+  // clear stale figures before restarting. No private exception text is logged.
+  internal static async Task WatchAsync(Func<Task> follow, Func<TimeSpan, Task> retry, CancellationToken token)
+  {
+    int seconds = 1;
+    while (!token.IsCancellationRequested)
+    {
+      var started = Stopwatch.GetTimestamp();
+      try { await follow().ConfigureAwait(false); return; }
+      catch (Exception error) when (error is InvalidOperationException or IOException or UnauthorizedAccessException or
+        System.Runtime.InteropServices.COMException or System.Windows.Automation.ElementNotAvailableException or
+        ArgumentException or NotSupportedException or FormatException or System.Text.Json.JsonException)
+      {
+        if (token.IsCancellationRequested) return;
+        if (Stopwatch.GetElapsedTime(started) >= TimeSpan.FromMinutes(1)) seconds = 1;
+        await retry(TimeSpan.FromSeconds(seconds)).ConfigureAwait(false);
+        seconds = Math.Min(30, seconds * 2);
+      }
+    }
+  }
+
+  private async Task FollowAsync(CancellationToken token, StatusbarWindowEvidence windows)
   {
     var foreground = new StatusbarForeground();
-    var windows = new StatusbarWindowEvidence();
     var readers = new StatusbarReaderCache();
     using var locator = new StatusbarComposerLocator();
     CodexStatusbarSource? source = null;

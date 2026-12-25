@@ -68,7 +68,7 @@ internal sealed class CodexStatusbarSource : IDisposable
     if (selection.Thread is { } row)
     {
       var result = ReadCore(row.Id, row);
-      bool stillSelected = _resolver.StillSelected(selection, title!, route, window);
+      bool stillSelected = _resolver.StillSelected(selection, title!, _ipc.GetStatus(), window);
       var after = _ipc.GetStatus();
       if (stillSelected && after.Version == route.Version && after.ActiveWindowCount == route.ActiveWindowCount)
         return result;

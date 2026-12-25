@@ -97,6 +97,7 @@ internal static class ManagerA17MetricsSelfTest
       StateDatabase.SummarizeChildren([new("a", null, long.MaxValue), new("b", null, 12)]) is { Tokens: null },
       "Bounded child lookup and saturating count validation");
     CheckVisibleSession();
+    CheckMalformedRecords();
     CheckReopenedRollout();
     CheckChildContextAndHistory();
     CheckRequestCache();
@@ -104,6 +105,30 @@ internal static class ManagerA17MetricsSelfTest
     CheckApiPricingAndRollout();
     CheckLongSessionAndResume();
     CheckModelCostDisplay();
+  }
+
+  private static void CheckMalformedRecords()
+  {
+    var state = new RolloutStreamState();
+    state.ObserveRecord("""{"type":"event_msg","timestamp":"2026-12-24T10:00:00Z","payload":{"type":"task_started","turn_id":"one"}}"""u8.ToArray());
+    state.ObserveRecord("""{"type":"event_msg","timestamp":"2026-12-24T10:00:01Z","payload":{"type":"agent_message_delta","turn_id":"one","delta":"\uD83D"}}"""u8.ToArray());
+    state.ObserveRecord("""{"type":"event_msg","payload":{"type":"\uDC00"}}"""u8.ToArray());
+    state.ObserveRecord("""{"type":"event_msg","payload":"""u8.ToArray());
+    Require(state.VisibleText.Milliseconds == null, "Malformed text cannot start the first text clock");
+    state.ObserveRecord("""{"type":"event_msg","timestamp":"2026-12-24T10:00:02Z","payload":{"type":"agent_message_delta","turn_id":"one","delta":"ok"}}"""u8.ToArray());
+    Require(state.VisibleText.Milliseconds == 2000 && state.LineCount == 5 && state.MalformedCount == 3,
+      "Malformed events are counted and discarded without interrupting the next measurement");
+
+    int attempts = 0;
+    var delays = new List<double>();
+    CodexStatusbarRuntime.WatchAsync(
+      () => ++attempts == 8 ? Task.CompletedTask : Task.FromException(new InvalidOperationException()),
+      delay => { delays.Add(delay.TotalSeconds); return Task.CompletedTask; }, CancellationToken.None).GetAwaiter().GetResult();
+    Require(attempts == 8 && delays.SequenceEqual([1d, 2, 4, 8, 16, 30, 30]), "A failed reader restarts with bounded backoff");
+    using var stop = new CancellationTokenSource();
+    CodexStatusbarRuntime.WatchAsync(() => { attempts++; return Task.FromException(new IOException()); },
+      _ => { stop.Cancel(); return Task.CompletedTask; }, stop.Token).GetAwaiter().GetResult();
+    Require(attempts == 9, "Disabling the status bar while waiting cancels any further restart");
   }
 
   private static void CheckReopenedRollout()
@@ -317,6 +342,27 @@ internal static class ManagerA17MetricsSelfTest
     {
       var reader = new StatusbarCostReader(file, "main");
       var first = Request("r1", "t1", 1050);
+      var missingRow = Row("token_usage_record", new { response_id = "r1", turn_id = "t1" });
+      File.WriteAllText(file, Header() + Turn("t1", sol) + missingRow + missingRow);
+      var pending = reader.Poll();
+      File.AppendAllText(file, first + first);
+      var recovered = reader.Poll();
+      Require(pending is { Requests:1, Priced:0, MissingUsage:true } &&
+        recovered is { Requests:1, Priced:1, MissingUsage:false, Incomplete:false, Low:.00217m } &&
+        recovered.ByModel is [{ Requests:1, MissingUsage:0 }] && pending.ByModel[0].MissingUsage == 1,
+        "One late measurement completes a provisional response exactly once and leaves old snapshots immutable");
+      File.WriteAllText(file, Header() + Turn("t1", sol) + missingRow +
+        Request("r2", "t1", 2100) + Request("r1", "t1", 1050, responseModel: astra) + first);
+      Require(reader.Poll() is { Requests:2, Priced:2, MissingUsage:false, Incomplete:false, Low:.01085m, ByModel.Count:2 },
+        "Late usage must reattribute its provisional model without rewinding cumulative usage");
+      File.WriteAllText(file, Header() + Turn("t1", sol) + missingRow +
+        Request("r1", "t1", 1050, responseModel: "unpriced") + first);
+      Require(reader.Poll() is { Requests:1, Priced:0, MissingUsage:false, MissingModel:true, ByModel:[{Model:"unpriced",NoRate:1}] },
+        "Unpriced usage is complete and cannot be billed by a subsequent duplicate");
+      File.WriteAllText(file, Header() + Turn("t1", sol) +
+        """{"type":"token_usage_record","payload":{"response_id":"r1","model":"\uD83D"}}""" + "\n" + first);
+      Require(reader.Poll() is { Requests:1, Priced:1, Low:.00217m },
+        "Undecodable strings cannot reserve a response ID or prevent counting its valid row");
       File.WriteAllText(file, Header() + Turn("t1", sol) + first + Row("event_msg", new { type = "token_count", info = new
         { total_token_usage = new { total_tokens = 1050 }, last_token_usage = new { total_tokens = 1050 } } }) + first +
         Turn("t2", sol) + Request("r2", "t2", 2100, responseModel: astra) + Request("foreign", "t1", 8500, "other"));
@@ -481,13 +527,13 @@ internal static class ManagerA17MetricsSelfTest
         foreach (var index in new[] { StatusbarCostReader.MaxRequests, 196608, 32769, 32768, 8193, 1025, 1024, 1 })
           writer.WriteLine(usage.Replace("#", index.ToString()));
       }
-      Require(All() is { Requests: StatusbarCostReader.MaxRequests, RequestLimitReached: false },
-        "An old duplicate does not mark the ledger as truncated.");
+      Require(All() is { Requests: StatusbarCostReader.MaxRequests, Priced:32771, RequestLimitReached: false },
+        "At capacity the two incomplete records can be completed once, while old full duplicates stay ignored.");
       File.AppendAllText(file, usage.Replace("#", "overflow") + "\n");
       var limited = All();
       var rows = new List<StatusbarDetailRow>();
       limited.AddRows(rows);
-      Require(limited is { Requests: StatusbarCostReader.MaxRequests, Priced: 32769, RequestLimitReached: true } &&
+      Require(limited is { Requests: StatusbarCostReader.MaxRequests, Priced: 32771, RequestLimitReached: true } &&
         rows.Any(r => r.Label == "计费统计上限" && r.Value == FormattableString.Invariant($"仅计前 {limited.Requests:N0} 个去重请求")) &&
         rows.Single(r => r.IsModelTotal).Label == "已读合计", "A hard limit visibly states the exact coverage.");
 

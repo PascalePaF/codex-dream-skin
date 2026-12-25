@@ -52,9 +52,13 @@ internal sealed class StatusbarConversationResolver(string home, string database
     bool conflict = active != null && !string.Equals(active, selected, StringComparison.OrdinalIgnoreCase);
     bool allowed = window == null || windows.Accept(window.Value, desktop, ipc.ActiveWindowCount > 1);
 
+    // A single title match can belong to an older, already indexed window.
+    // Never use the legacy lookup to override negative window evidence.
+    if (!allowed || conflict || ipc.ActiveWindowCount > 1) return new(null, Ambiguous: true);
+
     // The indexed lookup works for any number of namesakes. The exact title is
     // a cross-check, never a tiebreaker based on file existence or timestamps.
-    if (selected != null && !conflict && allowed && ipc.ActiveWindowCount <= 1 &&
+    if (selected != null &&
         StateDatabase.ReadByIdAndTitle(database, selected, title, _index) is { } direct)
       return new(direct, Desktop: desktop);
 
@@ -62,7 +66,7 @@ internal sealed class StatusbarConversationResolver(string home, string database
     // matching title. Never let that turn a verified window's B into A. This
     // also applies on the second lookup if a route arrived during the read.
     if (window.HasValue && selected != null)
-      return new(null, WaitingForIndex: allowed && !conflict && ipc.ActiveWindowCount <= 1);
+      return new(null, WaitingForIndex: true);
 
     // Older clients with no window-specific route can still use a unique
     // visible name. Without a window a broadcast alone can lag behind a rename.
@@ -81,7 +85,9 @@ internal sealed class StatusbarConversationResolver(string home, string database
       return next.Thread?.Id == row.Id && next.Thread.RolloutPath == row.RolloutPath &&
         (window == null || StateDatabase.ReadDesktopRoute(_settings, _routes) == next.Desktop);
     }
-    if (window == null || !windows.Accept(window.Value, before, false)) return false;
+    if (window == null || !windows.Accept(window.Value, before, ipc.ActiveWindowCount > 1) ||
+        ipc.ActiveWindowCount == 1 && ipc.ThreadId != null && !string.Equals(ipc.ThreadId, row.Id, StringComparison.OrdinalIgnoreCase))
+      return false;
     return StateDatabase.ReadDesktopRoute(_settings, _routes) == before &&
       StateDatabase.ReadByIdAndTitle(database, row.Id, title, _index) is { } after &&
       after.RolloutPath == row.RolloutPath;

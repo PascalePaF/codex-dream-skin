@@ -41,7 +41,7 @@ internal sealed class StatusbarChildContextReader(string[] sessions)
         return new(entry.Nickname ?? unknown.Label, entry.Used, entry.Capacity);
       }
     }
-    catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or
+    catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or
       ArgumentException or NotSupportedException or System.Security.SecurityException) { }
     return unknown;
   }

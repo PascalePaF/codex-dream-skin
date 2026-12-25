@@ -680,6 +680,7 @@ internal sealed class RolloutStreamState
     public SortedSet<string> Warnings { get; } = new(StringComparer.Ordinal);
 
     public long LineCount { get; set; }
+    internal long MalformedCount { get; private set; }
 
     public VisibleTextTiming VisibleText { get; } = new();
 
@@ -707,28 +708,33 @@ internal sealed class RolloutStreamState
         }
 
         LineCount++;
-        JsonDocument document;
-        try
+        try { ObserveLine(line); }
+        catch (Exception error) when (error is JsonException or InvalidOperationException)
         {
-            // Never materialize complete messages, tool results or attached images as a JSON DOM.
-            var header = new Utf8JsonReader(line.Span);
-            while (header.Read())
-            {
-                if (header.CurrentDepth != 1 || header.TokenType != JsonTokenType.PropertyName || !header.ValueTextEquals("type"))
-                    continue;
-                if (!header.Read() || header.TokenType != JsonTokenType.String ||
-                    (!header.ValueTextEquals("event_msg") && !header.ValueTextEquals("token_usage_record"))) return;
-                break;
-            }
-            document = JsonDocument.Parse(line);
+            MarkMalformed();
         }
-        catch (JsonException)
-        {
-            Warnings.Add("malformed-json");
-            return;
-        }
+    }
 
-        using (document)
+    private void MarkMalformed()
+    {
+        MalformedCount++;
+        Warnings.Add("malformed-json");
+    }
+
+    private void ObserveLine(ReadOnlyMemory<byte> line)
+    {
+        // Reject bad records individually, including errors while decoding
+        // escaped strings. Keep the next line and no contents of the bad one.
+        var header = new Utf8JsonReader(line.Span);
+        while (header.Read())
+        {
+            if (header.CurrentDepth != 1 || header.TokenType != JsonTokenType.PropertyName || !header.ValueTextEquals("type"))
+                continue;
+            if (!header.Read() || header.TokenType != JsonTokenType.String ||
+                (!header.ValueTextEquals("event_msg") && !header.ValueTextEquals("token_usage_record"))) return;
+            break;
+        }
+        using (var document = JsonDocument.Parse(line))
         {
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object
@@ -743,7 +749,11 @@ internal sealed class RolloutStreamState
             if (_expectedThread != null && root.TryGetProperty("payload", out var owner) &&
                 owner.ValueKind == JsonValueKind.Object && GetString(owner, "thread_id") is { Length: > 0 } thread &&
                 !string.Equals(thread, _expectedThread, StringComparison.OrdinalIgnoreCase)) return;
-            if (recordType == "event_msg") VisibleText.Observe(root);
+            if (recordType == "event_msg" && !VisibleText.Observe(root))
+            {
+                MarkMalformed();
+                return;
+            }
             switch (recordType)
             {
                 case "session_meta":
