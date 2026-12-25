@@ -72,7 +72,13 @@ internal static partial class WallpaperVideoEncoder
   private static Com OpenPlaybackReader(string path, bool resize)
   {
     using var attrs = Attributes();
-    if (resize) Set32(attrs, AdvancedVideoProcessing, 1);
+    if (resize)
+    {
+      Set32(attrs, AdvancedVideoProcessing, 1);
+      // A 4K transcode runs beside the live player. Keep the decoder's
+      // read-ahead short without changing frame timestamps or encoder quality.
+      Set32(attrs, LowLatency, 1);
+    }
     Check(Native.MFCreateSourceReaderFromURL(path, attrs.Handle, out var ptr), "打开本地播放视频");
     return new Com(ptr);
   }

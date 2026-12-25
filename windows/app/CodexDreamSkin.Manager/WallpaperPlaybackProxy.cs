@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -201,9 +202,19 @@ internal static class WallpaperPlaybackProxy
   private static string Digest(Stream file, CancellationToken token)
   {
     using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-    var buffer = new byte[128 * 1024];
-    int read;
-    while ((read = file.Read(buffer)) > 0) { token.ThrowIfCancellationRequested(); hash.AppendData(buffer, 0, read); }
-    return Convert.ToHexString(hash.GetHashAndReset());
+    // The source and rendition are each verified on every warm open. Do not
+    // allocate a fresh large object for each pass over a 4K movie.
+    var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+    try
+    {
+      while (true)
+      {
+        token.ThrowIfCancellationRequested();
+        int read = file.Read(buffer, 0, buffer.Length);
+        if (read == 0) return Convert.ToHexString(hash.GetHashAndReset());
+        hash.AppendData(buffer, 0, read);
+      }
+    }
+    finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
   }
 }
