@@ -28,6 +28,7 @@ internal static class ManagerAdaptivePlaybackSelfTest
         "PASS sustained load, hysteresis, cooldown, duplicate/missing/stale counters",
         "PASS power, foreground, cross-monitor display scaling, zoom and pause precedence",
         "PASS opt-in persistence, manual override, resource-card reuse and decode diagnostics",
+        "PASS shared tray GPU feedback, foreground restore, pause, static wallpaper and disabled monitoring",
         result
       ]);
     }
@@ -43,6 +44,16 @@ internal static class ManagerAdaptivePlaybackSelfTest
 
   private static void TestPressure()
   {
+    var tray = new WallpaperAdaptivePlayback();
+    var interval = (int)ManagerResourceMonitor.Interval(ResourceSamplingMode.AdaptiveGpu).TotalMilliseconds;
+    Require(interval == 6000 && ManagerResourceMonitor.Interval(ResourceSamplingMode.Visible).TotalMilliseconds == 3000,
+      "The foreground and tray sampling intervals changed unexpectedly.");
+    for (int now = 0; now <= 120000; now += now < 6000 ? 3000 : interval)
+    {
+      tray.ObserveGpu(30, now);
+      tray.Update(now, Large, WallpaperPresentation.Default, Original, Foreground);
+      if (now >= 6000) Require(tray.Reduced && tray.HasGpuReading(now + interval - 1), "Tray sampling lost pressure between readings.");
+    }
     var policy = new WallpaperAdaptivePlayback();
     void Tick(long milliseconds, double? sample)
     {
@@ -68,7 +79,7 @@ internal static class ManagerAdaptivePlaybackSelfTest
     Require(!policy.Reduced, "A stable recovery did not restore on-demand quality.");
     Tick(109000, 23); Tick(112000, 23);
     Tick(130000, 24);
-    Require(!policy.Reduced && !policy.HasGpuReading(141000), "A stale interval was counted after the card was hidden.");
+    Require(!policy.Reduced && !policy.HasGpuReading(141000), "A stale interval was counted after monitoring stopped.");
   }
 
   private static void TestEnvironment()
@@ -146,6 +157,71 @@ internal static class ManagerAdaptivePlaybackSelfTest
       "Leaving adaptive playback did not restore the prior manual setting.");
     model.LowGpuPlayback = false;
     Require(!host.Low && !model.EffectiveLowGpuPlayback, "The manual on-demand mode was lost.");
+    TestTrayFeedback(model, host);
+  }
+
+  private sealed class ProbeSampler(Action released) : IManagerResourceSampler
+  {
+    public ManagerResourceReading Read(bool gpuOnly) => gpuOnly ? new(null, 31, null, false) : new(1, 25, 4096, true);
+    public void Dispose() => released();
+  }
+
+  private static void TestTrayFeedback(ManagerViewModel model, FixtureHost host)
+  {
+    int created = 0, released = 0;
+    using var card = new ManagerResourceStatus(() =>
+    {
+      Interlocked.Increment(ref created);
+      return new ProbeSampler(() => Interlocked.Increment(ref released));
+    }) { DataContext = model };
+    var window = new System.Windows.Window { Width = 180, Height = 90, Left = -30000, Top = -30000, Content = card,
+      WindowStartupLocation = System.Windows.WindowStartupLocation.Manual, WindowStyle = System.Windows.WindowStyle.None,
+      ShowInTaskbar = false, ShowActivated = false };
+    static void Wait(Func<bool> done) => ManagerA15ResourceSelfTest.WaitUntil(done);
+    void Playing(bool active)
+    {
+      host.Status = new(false, "", true, Original) { IsPlaying = active };
+      model.RefreshPlaybackDecision();
+    }
+    try
+    {
+      model.ShowManagerResourceUsage = true;
+      model.AdaptivePlayback = true;
+      Playing(true);
+      window.Show();
+      Wait(() => card.SamplingMode == ResourceSamplingMode.Visible && host.Gpu == 25);
+      window.Hide();
+      Wait(() => card.SamplingMode == ResourceSamplingMode.AdaptiveGpu && host.Gpu == 31);
+      window.Show();
+      Wait(() => card.SamplingMode == ResourceSamplingMode.Visible && host.Gpu == 25);
+      window.WindowState = System.Windows.WindowState.Minimized;
+      Wait(() => card.SamplingMode == ResourceSamplingMode.AdaptiveGpu);
+      Require(created == 1 && released == 0, "A tray transition opened a second GPU counter.");
+      Playing(false);
+      Wait(() => !card.HasSamplingSession && host.Gpu == null);
+      Playing(true);
+      Wait(() => host.Gpu == 31);
+      model.ShowManagerResourceUsage = false;
+      Wait(() => !card.HasSamplingSession && host.Gpu == null);
+      host.Status = new(false, "", false, null);
+      model.RefreshPlaybackDecision();
+      model.ShowManagerResourceUsage = true;
+      Require(card.SamplingMode == ResourceSamplingMode.Off, "A static wallpaper enabled tray sampling.");
+      Playing(true);
+      Wait(() => host.Gpu == 31);
+      model.AdaptivePlayback = false;
+      Wait(() => !card.HasSamplingSession);
+      Require(created == released, "A background GPU sampler leaked after disabling adaptive playback.");
+      model.AdaptivePlayback = true;
+      Wait(() => host.Gpu == 31);
+      card.Dispose();
+      Wait(() => !card.HasSamplingSession);
+      model.ShowManagerResourceUsage = false;
+      model.ShowManagerResourceUsage = true;
+      Require(created == released && card.SamplingMode == ResourceSamplingMode.Off,
+        "A disposed resource monitor must not resume or retain its sampler.");
+    }
+    finally { window.Close(); }
   }
 
   private static string Exercise(string root, Size original)

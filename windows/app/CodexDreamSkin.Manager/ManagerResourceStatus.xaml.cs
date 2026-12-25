@@ -9,17 +9,22 @@ namespace CodexDreamSkin.Manager;
 public partial class ManagerResourceStatus : Controls.UserControl, IDisposable
 {
   private Window? _window;
-  private CancellationTokenSource? _sampling;
+  private readonly ManagerResourceMonitor _monitor;
+  private ManagerViewModel? _owner;
   private bool _watchingContrast;
   private bool _disposed;
   private ResourceLoadLevel _cpuLevel;
   private ResourceLoadLevel _gpuLevel;
   private ResourceLoadLevel _memoryLevel;
   private (ResourceLoadLevel Cpu, ResourceLoadLevel Gpu, ResourceLoadLevel Memory, bool HighContrast)? _appliedBrushes;
-  internal bool HasSamplingSession => _sampling is not null;
+  internal bool HasSamplingSession => _monitor.Running;
+  internal ResourceSamplingMode SamplingMode => _monitor.Mode;
 
-  public ManagerResourceStatus()
+  public ManagerResourceStatus() : this(null) { }
+
+  internal ManagerResourceStatus(Func<IManagerResourceSampler>? create)
   {
+    _monitor = new ManagerResourceMonitor(Dispatcher, Present, create);
     InitializeComponent();
     Present(default);
     Loaded += (_, _) =>
@@ -27,6 +32,7 @@ public partial class ManagerResourceStatus : Controls.UserControl, IDisposable
       if (_disposed) return;
       _window = Window.GetWindow(this);
       if (_window is not null) _window.StateChanged += OnWindowStateChanged;
+      BindOwner(DataContext as ManagerViewModel);
       WatchContrast(true);
       ApplyLevelBrushes();
       UpdateSampling();
@@ -35,9 +41,30 @@ public partial class ManagerResourceStatus : Controls.UserControl, IDisposable
     {
       WatchContrast(false);
       DetachWindow();
-      _sampling?.Cancel();
+      _monitor.Update(false, false, false);
+      BindOwner(null);
     };
     IsVisibleChanged += (_, _) => UpdateSampling();
+    DataContextChanged += (_, args) =>
+    {
+      if (_disposed || !IsLoaded) return;
+      BindOwner(args.NewValue as ManagerViewModel);
+      UpdateSampling();
+    };
+  }
+
+  private void BindOwner(ManagerViewModel? owner)
+  {
+    if (ReferenceEquals(_owner, owner)) return;
+    if (_owner != null) _owner.PropertyChanged -= OnOwnerChanged;
+    _owner = owner;
+    if (_owner != null) _owner.PropertyChanged += OnOwnerChanged;
+  }
+
+  private void OnOwnerChanged(object? sender, PropertyChangedEventArgs args)
+  {
+    if (args.PropertyName is nameof(ManagerViewModel.ShowManagerResourceUsage) or nameof(ManagerViewModel.AdaptiveVideoPlaying))
+      UpdateSampling();
   }
 
   private void OnWindowStateChanged(object? sender, EventArgs args) => UpdateSampling();
@@ -59,57 +86,24 @@ public partial class ManagerResourceStatus : Controls.UserControl, IDisposable
 
   private void UpdateSampling()
   {
-    if (_disposed || !IsLoaded || !IsVisible || _window is null || _window.WindowState == WindowState.Minimized)
-    {
-      if (_sampling is { IsCancellationRequested: false } sampling)
-      {
-        sampling.Cancel();
-        Present(default);
-      }
-      return;
-    }
-    if (_sampling is null) RunWhileVisible();
-  }
-
-  private async void RunWhileVisible()
-  {
-    using var cancellation = new CancellationTokenSource();
-    _sampling = cancellation;
-    var token = cancellation.Token;
-    try
-    {
-      await Task.Run(async () =>
-      {
-        using var sampler = new ManagerResourceSampler();
-        while (!token.IsCancellationRequested)
-        {
-          var reading = sampler.Read();
-          await Dispatcher.InvokeAsync(() => Present(reading), DispatcherPriority.Background, token).Task.ConfigureAwait(false);
-          await Task.Delay(TimeSpan.FromSeconds(3), token).ConfigureAwait(false);
-        }
-      }, token);
-    }
-    catch (OperationCanceledException) when (token.IsCancellationRequested || Dispatcher.HasShutdownStarted) { }
-    finally
-    {
-      if (!Dispatcher.HasShutdownStarted)
-      {
-        try
-        {
-          await Dispatcher.InvokeAsync(() =>
-          {
-            _sampling = null;
-            if (token.IsCancellationRequested) UpdateSampling();
-          }, DispatcherPriority.Background).Task.ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (Dispatcher.HasShutdownStarted) { }
-      }
-    }
+    if (_disposed) return;
+    var previous = _monitor.Mode;
+    var enabled = IsLoaded && _window != null && _owner?.ShowManagerResourceUsage != false;
+    _monitor.Update(enabled, IsVisible && _window?.WindowState != WindowState.Minimized, _owner?.AdaptiveVideoPlaying == true);
+    if (previous == _monitor.Mode) return;
+    if (_monitor.Mode == ResourceSamplingMode.Off) _owner?.ObservePlaybackGpu(null);
+    if (previous == ResourceSamplingMode.Visible) Render(default);
   }
 
   internal void Present(ManagerResourceReading sample)
   {
-    if (!_disposed && DataContext is ManagerViewModel owner) owner.ObservePlaybackGpu(sample.Gpu);
+    if (_disposed) return;
+    if (DataContext is ManagerViewModel owner) owner.ObservePlaybackGpu(sample.Gpu);
+    if (_monitor.Mode != ResourceSamplingMode.AdaptiveGpu) Render(sample);
+  }
+
+  private void Render(ManagerResourceReading sample)
+  {
     var cpuText = ManagerResourceReading.Percent(sample.Cpu);
     var gpuText = ManagerResourceReading.Percent(sample.Gpu);
     var memoryText = sample.Memory;
@@ -176,6 +170,7 @@ public partial class ManagerResourceStatus : Controls.UserControl, IDisposable
     _disposed = true;
     WatchContrast(false);
     DetachWindow();
-    _sampling?.Cancel();
+    BindOwner(null);
+    _monitor.Dispose();
   }
 }

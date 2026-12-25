@@ -948,7 +948,7 @@
                         IsEnabled="{Binding CanSetManualPlayback}"
                         ToolTip="兼容的 H.264 视频使用长边不超过 1280 像素的副本。有音轨时需在壁纸高级设置中静音。开启声音、原始大小或平铺时保留原片。" Margin="0,0,0,16" />
               <CheckBox x:Name="ResourceUsageCheckBox" Content="显示管理器 CPU、GPU 和内存占用" IsChecked="{Binding ShowManagerResourceUsage, Mode=TwoWay}"
-                        ToolTip="关闭后停止占用率采样并收起左下角读数。" Margin="0,0,0,18" />
+                        ToolTip="窗口可见时每 3 秒刷新。最小化或隐藏后，仅当智能调节正在播放动态壁纸时，每 6 秒采样一次 GPU。关闭此项会停止全部资源采样。" Margin="0,0,0,18" />
               <CheckBox Content="仅接通电源时自动生成" IsChecked="{Binding GenerateOnlyOnAcPower, Mode=TwoWay}" />
               <CheckBox Content="有全屏程序时暂停自动生成" IsChecked="{Binding PauseGenerationWhenFullscreen, Mode=TwoWay}" Margin="0,16,0,0" />
               <CheckBox Content="仅在电脑空闲时自动生成" IsChecked="{Binding GenerateOnlyWhenIdle, Mode=TwoWay}" Margin="0,16,0,0" />

@@ -276,7 +276,10 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
         _automaticPauseReason != null ? "自动暂停 · " + _automaticPauseReason :
         _window is { HasVideo: true, IsPlaying: false } ? "壁纸不可见，已暂停" :
         _adaptivePlayback ? _policy.Reason : "";
-      return new(EffectiveLowGpu, reason, _policy.HasGpuReading(Environment.TickCount64), _window?.PlaybackDiagnostics);
+      return new(EffectiveLowGpu, reason, _policy.HasGpuReading(Environment.TickCount64), _window?.PlaybackDiagnostics)
+      {
+        IsPlaying = IsActive && !_suspended && _automaticPauseReason == null && _window is { HasVideo: true, IsPlaying: true }
+      };
     }
   }
 

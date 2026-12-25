@@ -23,16 +23,21 @@ internal readonly record struct ManagerResourceReading(double? Cpu, double? Gpu,
   };
 }
 
-internal sealed class ManagerResourceSampler : IDisposable
+internal sealed class ManagerResourceSampler : IManagerResourceSampler
 {
   private readonly ManagerGpuMeter _gpu = new();
   private readonly uint _processors = GetActiveProcessorCount(0xffff);
   private long? _previousCpu;
   private long _previousTimestamp;
 
-  internal ManagerResourceReading Read()
+  public ManagerResourceReading Read(bool gpuOnly = false)
   {
-    var totals = ManagerResourceProcesses.Read();
+    var totals = ManagerResourceProcesses.Read(gpuOnly);
+    if (gpuOnly)
+    {
+      _previousCpu = null;
+      return new(null, _gpu.Read(totals.Identities), null, false);
+    }
     var timestamp = Stopwatch.GetTimestamp();
     var elapsed = Stopwatch.GetElapsedTime(_previousTimestamp, timestamp);
     var cpu = CpuPercent(_previousCpu, totals.CpuTicks, elapsed, _processors);
@@ -107,7 +112,7 @@ internal static class ManagerResourceProcesses
     }
   }
 
-  internal static Totals Read()
+  internal static Totals Read(bool gpuOnly = false)
   {
     lock (Gate)
     {
@@ -116,9 +121,12 @@ internal static class ManagerResourceProcesses
       void Include(int id, nint handle, bool running)
       {
         var hasCpu = ReadCpu(handle, out var birth, out var ticks);
-        cpu += hasCpu ? ticks : null;
+        // GetProcessTimes supplies the creation time needed to reject reused
+        // PIDs. Skip the CPU totals and working-set probes in the tray.
+        if (!gpuOnly) cpu += hasCpu ? ticks : null;
         if (!running) return;
         if (hasCpu) identities[id] = birth;
+        if (gpuOnly) return;
         var memory = ReadMemory(handle);
         resident += memory.WorkingSet;
         privateResident += memory.PrivateWorkingSet;
@@ -129,7 +137,7 @@ internal static class ManagerResourceProcesses
         var handle = child.NativeHandle;
         Include(child.Id, handle, WaitForSingleObject(handle, 0) == 0x102); // WAIT_TIMEOUT: still running
       }
-      return new(cpu, privateResident ?? resident, privateResident.HasValue, identities);
+      return gpuOnly ? new(null, null, false, identities) : new(cpu, privateResident ?? resident, privateResident.HasValue, identities);
     }
   }
 

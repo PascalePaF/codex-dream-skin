@@ -1,10 +1,13 @@
 namespace CodexDreamSkin.Manager;
 
-internal sealed record WallpaperAdaptiveStatus(bool Reduced, string Reason, bool HasGpuReading, WallpaperPlaybackDiagnostics? Video);
+internal sealed record WallpaperAdaptiveStatus(bool Reduced, string Reason, bool HasGpuReading, WallpaperPlaybackDiagnostics? Video)
+{
+  internal bool IsPlaying { get; init; }
+}
 
 // Deliberately has no timer, power subscription or PDH query. The host supplies
-// physical window bounds on its normal tracking pass. The existing resource
-// card supplies each measured GPU interval once, never once per window tick.
+// physical window bounds on its normal tracking pass. The shared resource
+// sampler supplies each measured GPU interval once, never once per window tick.
 internal sealed class WallpaperAdaptivePlayback
 {
   private const long ReadingLifetime = 10_000;
@@ -28,7 +31,7 @@ internal sealed class WallpaperAdaptivePlayback
       _lastGpu = -1;
       if (percentage is not (>= 0 and <= 100)) return;
     }
-    // The live card reports at three-second intervals. Ignore duplicate UI
+    // The live card reports every three seconds, background every six. Ignore duplicate UI
     // notifications and never promote a single spike into persistent load.
     if (_lastGpu >= 0 && now - _lastGpu < 2000) return;
     _lastGpu = now;

@@ -63,6 +63,10 @@ internal static class ManagerA15ResourceSelfTest
       {
         var first = sampler.Read();
         Require(first.Cpu is null && first.Gpu is null && first.MemoryBytes > 0, "First real sample needs memory immediately and validated intervals for rates.");
+        var gpuOnly = ManagerResourceProcesses.Read(gpuOnly: true);
+        Require(gpuOnly.CpuTicks == null && gpuOnly.MemoryBytes == null && gpuOnly.Identities.ContainsKey(Environment.ProcessId) &&
+          sampler.Read(gpuOnly: true) is { Cpu: null, MemoryBytes: null } &&
+          sampler.Read() is { Cpu: null, MemoryBytes: > 0 }, "Hidden GPU feedback must skip CPU and memory, then rebase CPU on restore.");
       }
       report.Add("PASS: read actual Windows process memory, tracked a single owned helper, rejected mismatched identity, accounted for exit, released sampler.");
 
@@ -142,7 +146,7 @@ internal static class ManagerA15ResourceSelfTest
     finally { window.Close(); SynchronizationContext.SetSynchronizationContext(savedContext); }
   }
 
-  private static void WaitUntil(Func<bool> condition)
+  internal static void WaitUntil(Func<bool> condition)
   {
     var timeout = Stopwatch.StartNew();
     while (!condition() && timeout.Elapsed < TimeSpan.FromSeconds(12))

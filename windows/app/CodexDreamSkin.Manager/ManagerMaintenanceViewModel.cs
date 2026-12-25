@@ -52,10 +52,14 @@ internal sealed partial class ManagerViewModel
     _service.ObservePlaybackGpu(ShowManagerResourceUsage ? percentage : null);
     RefreshPlaybackDecision();
   }
+  private bool _adaptiveVideoPlaying;
+  internal bool AdaptiveVideoPlaying => _adaptiveVideoPlaying;
   internal void RefreshPlaybackDecision()
   {
     if (_disposed) return;
     var status = _service.PlaybackStatus;
+    Set(ref _adaptiveVideoPlaying, AdaptivePlayback && status is { IsPlaying: true, Video: not null },
+      nameof(AdaptiveVideoPlaying));
     var reduced = AdaptivePlayback ? status?.Reduced == true : LowGpuPlayback;
     Set(ref _effectiveLowGpuPlayback, reduced, nameof(EffectiveLowGpuPlayback));
     Set(ref _playbackDecision, DescribePlaybackDecision(AdaptivePlayback, reduced, status), nameof(PlaybackDecision));
