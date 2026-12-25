@@ -11,8 +11,8 @@ internal sealed class PlaybackLimitException(string message) : IOException(messa
 
 internal static class WallpaperPlaybackProxy
 {
-  internal sealed record Cached(FileStream Lease, Size SourceSize, Size DecodedSize, TimeSpan Duration, bool SourceHasAudio);
-  internal sealed record Preparation(FileStream? Lease, string Reason, bool SourceHasAudio = false, TimeSpan Duration = default);
+  internal sealed record Cached(FileStream Lease, Size SourceSize, Size DecodedSize, PlaybackTimeline Timing, bool SourceHasAudio);
+  internal sealed record Preparation(FileStream? Lease, string Reason, bool SourceHasAudio = false, PlaybackTimeline Timing = default);
   private const long MaximumSourceBytes = 512L * 1024 * 1024;
   private const long MaximumCacheBytes = 512L * 1024 * 1024;
   private static readonly SemaphoreSlim Encoder = new(1);
@@ -37,7 +37,7 @@ internal static class WallpaperPlaybackProxy
   private static string Key(Stream source, Size size, CancellationToken token) =>
     string.Create(CultureInfo.InvariantCulture, $"v1-{FileKey(Digest(source, token))}-{size.Width}x{size.Height}-");
 
-  private static FileStream? OpenVerified(string cache, string key, WallpaperVideoEncoder.PlaybackInfo original,
+  private static Cached? OpenVerified(string cache, string key, WallpaperVideoEncoder.PlaybackInfo original,
     Size wanted, CancellationToken token)
   {
     foreach (var entry in new DirectoryInfo(cache).EnumerateFiles(key + "*.mp4"))
@@ -55,7 +55,7 @@ internal static class WallpaperPlaybackProxy
         file.Position = 0;
         try { File.SetLastWriteTimeUtc(entry.FullName, DateTime.UtcNow); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-        return file;
+        return new(file, original.Size, wanted, new(original.Duration, copy.Duration), original.HasAudio);
       }
       catch { file.Dispose(); throw; }
     }
@@ -78,8 +78,7 @@ internal static class WallpaperPlaybackProxy
           info.HasAudio && !WallpaperPlaybackSizing.AllowMutedAudio(presentation, lowGpu)) return null;
       var wanted = WallpaperPlaybackSizing.Choose(info.Size, viewport, presentation, lowGpu);
       if (wanted == info.Size) return null;
-      var lease = OpenVerified(cache, Key(input, wanted, token), info, wanted, token);
-      return lease == null ? null : new Cached(lease, info.Size, wanted, info.Duration, info.HasAudio);
+      return OpenVerified(cache, Key(input, wanted, token), info, wanted, token);
     }
     catch (Exception error) when (OptionalFailure(error)) { return null; }
   }
@@ -137,12 +136,12 @@ internal static class WallpaperPlaybackProxy
     if (info.HasAudio && !allowMutedAudio) return new(null, "已保留原片音轨", true);
     input.Position = 0;
     var key = Key(input, wanted, token);
-    if (OpenVerified(cache, key, info, wanted, token) is { } cached) return new(cached, "", info.HasAudio, info.Duration);
+    if (OpenVerified(cache, key, info, wanted, token) is { } cached) return new(cached.Lease, "", info.HasAudio, cached.Timing);
     if (!ReserveSpace(cache, token)) return new(null, "播放缓存可用空间不足，保留原片");
     var temporary = Path.Combine(cache, $"pending-{Guid.NewGuid():N}.mp4");
     try
     {
-      if (!WallpaperVideoEncoder.CreatePlaybackProxy(source, original, wanted, temporary, allowMutedAudio, token))
+      if (!WallpaperVideoEncoder.CreatePlaybackProxy(source, original, wanted, temporary, allowMutedAudio, token, out var duration))
         return new(null, "播放副本的画面或时间轴校验未通过");
       string hash;
       using (var output = File.OpenRead(temporary))
@@ -165,7 +164,7 @@ internal static class WallpaperPlaybackProxy
         if (lease.Length > WallpaperVideoEncoder.MaximumBytes || Digest(lease, token) != hash)
         { lease.Dispose(); return new(null, "播放缓存校验未通过，保留原片"); }
         lease.Position = 0;
-        return new(lease, "", info.HasAudio, info.Duration);
+        return new(lease, "", info.HasAudio, new(info.Duration, duration));
       }
       catch { lease.Dispose(); throw; }
     }

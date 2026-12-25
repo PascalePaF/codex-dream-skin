@@ -115,7 +115,8 @@ internal static class ManagerA9VideoSelfTest
     using (var lease = ready!.Lease)
     {
       Require(lease.Name == copies[0] && lease.Position == 0 && ready.SourceSize == original && ready.DecodedSize == smaller &&
-        Math.Abs(ready.Duration.TotalSeconds - source.DurationSeconds) < .04,
+        Math.Abs(ready.Timing.Source.TotalSeconds - source.DurationSeconds) < .04 &&
+        ready.Timing.MatchesCopy(WallpaperVideoEncoder.GetPlaybackInfo(lease.Name)!.Value.Duration),
         "Warm playback lost its source geometry, time base or original content identity.");
       var playing = maintenance.Inspect([], default);
       Require(playing.Snapshot.VideoBytes == new FileInfo(copies[0]!).Length && playing.Snapshot.ReclaimableBytes == 0 &&

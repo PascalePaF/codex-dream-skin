@@ -20,6 +20,9 @@ internal static partial class WallpaperVideoEncoder
   {
     public double Fps => (Rate >> 32) / (double)(uint)Rate;
     public PlaybackInfo Info => new(Size, TimeSpan.FromTicks(DurationTicks), Fps, HasAudio);
+    public PlaybackInfo SourceInfo(string path) => HasAudio
+      ? Info with { VideoFrames = Mp4PlaybackTiming.VideoFrames(path, Info.Duration, Fps) }
+      : Info;
   }
 
   // Accept a single video, optionally accompanied by one audio track in either
@@ -91,9 +94,15 @@ internal static partial class WallpaperVideoEncoder
 
   internal readonly record struct PlaybackInfo(Size Size, TimeSpan Duration, double Fps, bool HasAudio)
   {
+    internal int? VideoFrames { get; init; }
+    internal bool CoversVideo(int frames) => frames > 0 && (VideoFrames is { } expected
+      ? frames == expected
+      : Math.Abs(frames * (TimeSpan.TicksPerSecond / Fps) - Duration.Ticks) <= TimeSpan.TicksPerSecond / Fps + 10);
     internal bool MatchesSilentCopy(PlaybackInfo copy, Size wanted) =>
       !copy.HasAudio && copy.Size == wanted && Math.Abs(copy.Fps - Fps) < .01 &&
-      Math.Abs((copy.Duration - Duration).Ticks) <= TimeSpan.TicksPerSecond / Fps + 10;
+      (VideoFrames is { } expected
+        ? Math.Abs(copy.Duration.TotalSeconds * Fps - expected) < .5
+        : Math.Abs((copy.Duration - Duration).Ticks) <= TimeSpan.TicksPerSecond / Fps + 10);
   }
 
   // Read native track metadata without allocating a decoder or reading any video samples.
@@ -102,12 +111,13 @@ internal static partial class WallpaperVideoEncoder
     using var runtime = new MediaRuntime();
     using var reader = OpenPlaybackReader(source, false);
     using var native = NativeVideoType(reader);
-    return GetPlaybackFormat(reader, native)?.Info;
+    return GetPlaybackFormat(reader, native)?.SourceInfo(source);
   }
 
   internal static bool CreatePlaybackProxy(string source, Size original, Size outputSize, string destination,
-    bool allowMutedAudio, CancellationToken token)
+    bool allowMutedAudio, CancellationToken token, out TimeSpan copyDuration)
   {
+    copyDuration = default;
     token.ThrowIfCancellationRequested();
     using var runtime = new MediaRuntime();
     using var reader = OpenPlaybackReader(source, true);
@@ -128,14 +138,17 @@ internal static partial class WallpaperVideoEncoder
     if (GetGuid(proposed, Subtype) != Nv12 ||
         Get64(proposed, FrameSize) != (((ulong)outputSize.Width << 32) | (uint)outputSize.Height)) return false;
     // The sink is closed before reopening for validation, including on cancellation.
-    EncodePlaybackSamples(reader, format, outputSize, destination, token);
+    var info = format.SourceInfo(source);
+    EncodePlaybackSamples(reader, format, info, outputSize, destination, token);
     token.ThrowIfCancellationRequested();
     using var verify = OpenPlaybackReader(destination, false);
     using var encoded = NativeVideoType(verify);
-    return GetPlaybackFormat(verify, encoded) is { } result && format.Info.MatchesSilentCopy(result.Info, outputSize);
+    if (GetPlaybackFormat(verify, encoded) is not { } result || !info.MatchesSilentCopy(result.Info, outputSize)) return false;
+    copyDuration = result.Info.Duration;
+    return true;
   }
 
-  private static void EncodePlaybackSamples(Com reader, PlaybackFormat format, Size size,
+  private static void EncodePlaybackSamples(Com reader, PlaybackFormat format, PlaybackInfo info, Size size,
     string destination, CancellationToken token)
   {
     // Some decoders finish negotiating the resized NV12 format only on the
@@ -206,7 +219,7 @@ internal static partial class WallpaperVideoEncoder
       if (sample != null) Write(sample, stamp);
       else if ((flags & 2) == 0) throw new InvalidDataException("源视频含有未读取的间隔。");
     }
-    if (frames < 1 || Math.Abs(frames * frameTicks - format.DurationTicks) > frameTicks + 10)
+    if (!info.CoversVideo(frames))
       throw new InvalidDataException("播放副本未覆盖完整视频。");
     token.ThrowIfCancellationRequested();
     Check(Call<Simple>(writer, 11)(writer.Handle), "完成播放副本");

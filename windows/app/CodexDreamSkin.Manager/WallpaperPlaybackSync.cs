@@ -3,12 +3,32 @@ using Media = System.Windows.Media;
 
 namespace CodexDreamSkin.Manager;
 
+// Only a pinned and verified proxy carries both times. WPF can report only
+// whole seconds, so 29.99998 s and 30.038 s can appear a full second apart.
+// Check each decoder against its own file without relaxing the tolerance.
+internal readonly record struct PlaybackTimeline(TimeSpan Source, TimeSpan Copy)
+{
+  private static bool Matches(TimeSpan reported, TimeSpan verified) =>
+    reported > TimeSpan.Zero && ((reported - verified).Duration() <= TimeSpan.FromMilliseconds(100) ||
+    (reported.Ticks % TimeSpan.TicksPerSecond == 0 &&
+     reported.Ticks == verified.Ticks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond));
+
+  internal bool MatchesCopy(TimeSpan reported) => Copy > TimeSpan.Zero && Matches(reported, Copy);
+
+  internal bool CanSwitch(TimeSpan reported, PlaybackTimeline active, TimeSpan playing, out TimeSpan loop)
+  {
+    loop = Source != default ? Source : active.Source;
+    if (loop == default) return (reported - playing).Duration() <= TimeSpan.FromMilliseconds(100);
+    if (active.Source != default && active.Source != loop) return false;
+    var incoming = Copy != default ? Copy : loop;
+    var outgoing = active.Copy != default ? active.Copy : loop;
+    loop = incoming < outgoing ? incoming : outgoing;
+    return Matches(reported, incoming) && Matches(playing, outgoing);
+  }
+}
+
 internal sealed partial class WallpaperPreviewSurface
 {
-  private static bool SameTimeline(TimeSpan left, TimeSpan right, TimeSpan verified) =>
-    verified > TimeSpan.Zero
-      ? MatchesVerifiedDuration(left, verified) && MatchesVerifiedDuration(right, verified)
-      : (left - right).Duration() <= TimeSpan.FromMilliseconds(100);
 
   // Compare elapsed time, not just timestamp deltas. At 3x, for example,
   // a gap of 150 ms is 50 ms on screen. Never skip over 10% of a short loop.

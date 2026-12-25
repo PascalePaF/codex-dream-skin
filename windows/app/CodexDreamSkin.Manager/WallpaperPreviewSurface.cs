@@ -9,7 +9,8 @@ internal sealed record SharedWallpaperVideo(WpfMedia.MediaPlayer Player, Size Si
 {
   internal WpfMedia.VideoDrawing? LiveDrawing { get; init; }
   internal string? CopyPath { get; init; }
-  internal TimeSpan VerifiedDuration { get; init; }
+  internal Func<PlaybackTimeline>? ReadTiming { get; init; }
+  internal PlaybackTimeline Timing => ReadTiming?.Invoke() ?? default;
   internal Func<WallpaperPlaybackDiagnostics?>? ReadDiagnostics { get; init; }
   internal WallpaperPlaybackDiagnostics? PlaybackDiagnostics => ReadDiagnostics?.Invoke();
   internal WpfMedia.MediaPlayer CurrentPlayer => LiveDrawing?.Player ?? Player;
@@ -59,7 +60,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
     ? new SharedWallpaperVideo(player, content.SourceSize, path) {
         LiveDrawing = content.Drawing as WpfMedia.VideoDrawing,
         CopyPath = content.CachePath,
-        VerifiedDuration = content.VerifiedDuration,
+        ReadTiming = () => content.Timing,
         ReadDiagnostics = () => ReferenceEquals(content, _content) ? PlaybackDiagnostics : null,
       } : null;
   internal double ActualPlaybackSpeed => _content?.Player?.SpeedRatio ?? Presentation.PlaybackSpeed;
@@ -287,10 +288,10 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
       {
         video.DecodedSize = new Size(player.NaturalVideoWidth, player.NaturalVideoHeight);
         if (cached != null && (video.DecodedSize != cached.DecodedSize || player.HasAudio || !player.NaturalDuration.HasTimeSpan ||
-            !MatchesVerifiedDuration(player.NaturalDuration.TimeSpan, cached.Duration)))
+            !cached.Timing.MatchesCopy(player.NaturalDuration.TimeSpan)))
           throw new InvalidDataException("播放副本的尺寸、音轨或时长与原片不符。");
         video.SourceSize = cached?.SourceSize ?? video.DecodedSize;
-        video.VerifiedDuration = cached?.Duration ?? TimeSpan.Zero;
+        video.Timing = cached?.Timing ?? default;
         video.SourceHasAudio = cached?.SourceHasAudio ?? player.HasAudio;
         NativeWallpaperHost.ValidateSourceSize(video.SourceSize);
         drawing.Rect = new Wpf.Rect(0, 0, video.SourceSize.Width, video.SourceSize.Height);
@@ -322,13 +323,6 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
     try { await opened.Task.WaitAsync(TimeSpan.FromSeconds(12), token); }
     catch (TimeoutException error) { throw new WallpaperVideoException("视频加载超时。", error); }
   }
-
-  // Media Foundation has already compared the two pinned files to within one
-  // frame. WPF sometimes exposes the length only in whole seconds on open.
-  private static bool MatchesVerifiedDuration(TimeSpan reported, TimeSpan verified) =>
-    (reported - verified).Duration() <= TimeSpan.FromMilliseconds(100) ||
-    (reported > TimeSpan.Zero && reported.Ticks % TimeSpan.TicksPerSecond == 0 &&
-     reported.Ticks == verified.Ticks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond);
 
   internal TimeSpan? BorrowedPosition => _content?.BorrowedDrawing?.Player?.Position;
 
@@ -626,7 +620,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
     public SharedWallpaperVideo? BorrowedVideo;
     public WpfMedia.Drawing? Drawing;
     public Size SourceSize, DecodedSize;
-    public TimeSpan VerifiedDuration;
+    public PlaybackTimeline Timing;
     public string? CachePath, ValidatedVideoPath;
     public bool ProxyFailed, SourceHasAudio;
     public string ProxyReason = "";

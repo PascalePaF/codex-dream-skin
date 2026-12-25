@@ -59,6 +59,7 @@ internal static class ManagerV101A8PlaybackSelfTest
 
   internal static void Run()
   {
+    CheckAudioTailTiming();
     // Keep native decoder URLs within the Windows media player's path budget,
     // even when the self-test executable lives deep inside a build checkout.
     var temp = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
@@ -74,6 +75,61 @@ internal static class ManagerV101A8PlaybackSelfTest
         SettingsStore.EnsureNoReparsePoints(file);
       Directory.Delete(root, recursive: true);
     }
+  }
+
+  // No media payload is needed to test the bounded timing reader. The native
+  // encode, cached playback and audio restoration tests run separately below.
+  private static void CheckAudioTailTiming()
+  {
+    static byte[] Fields(params uint[] values)
+    {
+      var bytes = new byte[values.Length * 4];
+      for (int i = 0; i < values.Length; i++)
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(i * 4), values[i]);
+      return bytes;
+    }
+    static byte[] Box(string type, params byte[][] parts) =>
+      [.. Fields((uint)(8 + parts.Sum(p => p.Length))), .. System.Text.Encoding.ASCII.GetBytes(type), .. parts.SelectMany(p => p)];
+    static byte[] Movie(uint samples = 1800, uint sttsEntries = 1, uint audioMs = 30038,
+      uint editRate = 65536, bool duplicate = false)
+    {
+      var table = Box("stbl", Box("stts", Fields(0, sttsEntries, 1800, 256)), Box("stsz", Fields(0, 10, samples)));
+      var video = Box("trak", Box("tkhd", Fields(1, 0, 0, 1, 0, 30000)),
+        Box("edts", Box("elst", Fields(0, 1, 30000, 256, editRate))),
+        Box("mdia", Box("hdlr", Fields(0, 0, 0x76696465)), Box("mdhd", Fields(0, 0, 0, 15360, 460800)), Box("minf", table)));
+      var audio = Box("trak", Box("tkhd", Fields(1, 0, 0, 2, 0, audioMs)),
+        Box("mdia", Box("hdlr", Fields(0, 0, 0x736f756e)), Box("mdhd", Fields(0, 0, 0, 48000, 1441792))));
+      return [.. Box("ftyp", Fields(0)), .. Box("mdat", Fields(0)), .. Box("moov",
+        Box("mvhd", Fields(0, 0, 0, 1000, 30038)), audio, video, duplicate ? video : [])];
+    }
+    var duration = TimeSpan.FromMilliseconds(30038);
+    int? Frames(byte[] bytes) => Mp4PlaybackTiming.VideoFrames(new MemoryStream(bytes, false), duration, 60);
+    var valid = Movie();
+    Require(Frames(valid) == 1800, "An AAC tail was counted as missing video frames.");
+    foreach (var invalid in new[] { Movie(1799), Movie(sttsEntries: 2), Movie(audioMs: 30000),
+      Movie(editRate: 0), Movie(duplicate: true), valid[..^1], Fields(uint.MaxValue, 0) })
+      Require(Frames(invalid) is null, "Unverified timing overrode the container duration.");
+    var original = new WallpaperVideoEncoder.PlaybackInfo(new Size(1920, 1080), duration, 60, true);
+    var verified = original with { VideoFrames = Frames(valid) };
+    var wanted = new Size(1280, 720);
+    var silent = new WallpaperVideoEncoder.PlaybackInfo(wanted, TimeSpan.FromSeconds(30), 60, false);
+    Require(!original.CoversVideo(1800) && !original.MatchesSilentCopy(silent, wanted) &&
+      verified.CoversVideo(1800) && !verified.CoversVideo(1799) && !verified.CoversVideo(1801) &&
+      verified.MatchesSilentCopy(silent, wanted) &&
+      !verified.MatchesSilentCopy(silent with { Duration = TimeSpan.FromSeconds(1799d / 60) }, wanted) &&
+      !verified.MatchesSilentCopy(silent with { HasAudio = true }, wanted), "Silent proxy frame validation was weakened.");
+    var copyDuration = TimeSpan.FromTicks(299999833);
+    var proxy = new PlaybackTimeline(duration, copyDuration);
+    var seconds29 = TimeSpan.FromSeconds(29);
+    var seconds30 = TimeSpan.FromSeconds(30);
+    Require(proxy.MatchesCopy(seconds29) && proxy.CanSwitch(seconds29, default, seconds30, out var loop) &&
+      loop == copyDuration && default(PlaybackTimeline).CanSwitch(seconds30, proxy, seconds29, out _) &&
+      proxy.CanSwitch(copyDuration, proxy, seconds29, out _) &&
+      !proxy.MatchesCopy(TimeSpan.FromSeconds(28)) && !proxy.MatchesCopy(TimeSpan.FromSeconds(29.5)) &&
+      !proxy.CanSwitch(seconds29, default, seconds29, out _) &&
+      !proxy.CanSwitch(seconds29, new PlaybackTimeline(seconds30, copyDuration), seconds29, out _) &&
+      !default(PlaybackTimeline).CanSwitch(seconds29, default, seconds30, out _),
+      "The player confused an integer display duration with the other file's verified clock.");
   }
 
   private static void Exercise(string root, Size original)

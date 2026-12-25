@@ -122,6 +122,7 @@ internal sealed partial class WallpaperPreviewSurface
     try
     {
       bool original = wanted == video.SourceSize;
+      PlaybackTimeline nextTiming = default;
       bool recovering = original && video.ProxyFailed;
       var path = video.ValidatedVideoPath!;
       // A size-only promotion can wait for a monitor crossing to settle.
@@ -138,7 +139,7 @@ internal sealed partial class WallpaperPreviewSurface
         candidateLease = copy.Lease;
         token.ThrowIfCancellationRequested();
         video.SourceHasAudio |= copy.SourceHasAudio;
-        if (candidateLease != null) video.VerifiedDuration = copy.Duration;
+        nextTiming = copy.Timing;
         if (candidateLease == null)
         {
           video.ProxyReason = copy.Reason;
@@ -194,7 +195,7 @@ internal sealed partial class WallpaperPreviewSurface
       if (new Size(next.NaturalVideoWidth, next.NaturalVideoHeight) != wanted ||
           (!original && next.HasAudio) || (original && video.SourceHasAudio && !next.HasAudio) ||
           !next.NaturalDuration.HasTimeSpan || !active.NaturalDuration.HasTimeSpan ||
-          !SameTimeline(next.NaturalDuration.TimeSpan, active.NaturalDuration.TimeSpan, video.VerifiedDuration))
+          !nextTiming.CanSwitch(next.NaturalDuration.TimeSpan, video.Timing, active.NaturalDuration.TimeSpan, out var loop))
         throw new InvalidDataException("播放副本的尺寸、音轨或时长与原片不符。");
 
       // Keep the existing picture and sound until the new decoder is producing real
@@ -202,7 +203,7 @@ internal sealed partial class WallpaperPreviewSurface
       // Keep this short-lived clock reference out of the closure shared by
       // the new player's events. Otherwise every switch retains all earlier players.
       static Func<Media.MediaPlayer> ClockFor(Media.MediaPlayer player) => () => player;
-      await SynchronizeAsync(next, ClockFor(active), () => failed, video.VerifiedDuration, recovering, token);
+      await SynchronizeAsync(next, ClockFor(active), () => failed, loop, recovering, token);
       token.ThrowIfCancellationRequested();
       if (!ReferenceEquals(_content, video) || !ReferenceEquals(video.Player, active) || !video.Playing ||
           video.Disposed || video.Drawing is not Media.VideoDrawing drawing) return;
@@ -210,6 +211,7 @@ internal sealed partial class WallpaperPreviewSurface
       drawing.Player = next; // The drawing keeps its original coordinate system and all user adjustments.
       var previousLease = video.PlaybackLease;
       video.PlaybackLease = candidateLease;
+      video.Timing = nextTiming;
       candidateLease = null;
       video.Player = next;
       video.DecodedSize = wanted;
@@ -265,8 +267,8 @@ internal sealed partial class WallpaperPreviewSurface
         !string.Equals(previous.SourcePath, SourcePath, StringComparison.OrdinalIgnoreCase) ||
         video.SourceSize != previous.Size || !next.NaturalDuration.HasTimeSpan ||
         !previous.CurrentPlayer.NaturalDuration.HasTimeSpan ||
-        !SameTimeline(next.NaturalDuration.TimeSpan, previous.CurrentPlayer.NaturalDuration.TimeSpan,
-          video.VerifiedDuration > TimeSpan.Zero ? video.VerifiedDuration : previous.VerifiedDuration))
+        !video.Timing.CanSwitch(next.NaturalDuration.TimeSpan, previous.Timing,
+          previous.CurrentPlayer.NaturalDuration.TimeSpan, out var loop))
       return;
     // The managed theme path may be reused for a different video. Compare the
     // private copies only for a mute handover. A direct original is pinned by
@@ -278,8 +280,7 @@ internal sealed partial class WallpaperPreviewSurface
     else if (previous.CopyPath != video.CachePath) return;
     token.ThrowIfCancellationRequested();
     if (video.Failure != null) throw video.Failure;
-    await SynchronizeAsync(next, () => previous.CurrentPlayer, () => video.Failure,
-      video.VerifiedDuration > TimeSpan.Zero ? video.VerifiedDuration : previous.VerifiedDuration, false, token);
+    await SynchronizeAsync(next, () => previous.CurrentPlayer, () => video.Failure, loop, false, token);
     ConfigurePlayer(next, Presentation, allowAudio: false);
   }
 
