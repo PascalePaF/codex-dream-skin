@@ -34,6 +34,7 @@ internal static class ManagerPlaybackStabilitySelfTest
       using var deadline = new CancellationTokenSource(minimum + TimeSpan.FromMinutes(2));
       var token = deadline.Token;
       var source = Path.Combine(root, "source.mp4");
+      var missing = Path.Combine(root, "missing.mp4");
       var target = new Size(480, 270);
       await Task.Run(() => WallpaperVideoEncoder.EncodeAudioFixture(source, 960, 540), token);
       var prepared = await WallpaperPlaybackProxy.PrepareAsync(root, source, new Size(960, 540), target, true, token);
@@ -73,12 +74,33 @@ internal static class ManagerPlaybackStabilitySelfTest
         surface.ThrowIfFailed();
         if (position == clock.CurrentPlayer.Position || !surface.IsPlaying || !surface.ActualIsMuted)
           throw new InvalidOperationException("Playback did not advance after resume.");
-        surface.CloseMedia();
-        if (surface.IsPlaying || surface.SharePlayingVideo() != null) throw new InvalidOperationException("Player retained.");
         cycles++;
+        if (cycles == 1 || cycles % 48 == 0)
+        {
+          // A failed selection must leave the current decoder and position
+          // usable. No broken or unverified file is sent to the OS decoder.
+          try
+          {
+            await surface.LoadAsync(missing, WallpaperKind.Video, token, confirmPlayback: true);
+            throw new InvalidOperationException("A missing video was accepted.");
+          }
+          catch (FileNotFoundException) { }
+          if (!ReferenceEquals(clock.CurrentPlayer, surface.SharePlayingVideo()?.CurrentPlayer) ||
+              !surface.IsPlaying || !surface.IsReady || surface.SourcePath != source)
+            throw new InvalidOperationException("Failed selection discarded the playing video.");
+        }
+        // Exercise an explicit close and cold restart as well as the ordinary
+        // handoff where the previous frame stays visible until the next opens.
+        if (cycles == 2 || cycles % 48 == 0)
+        {
+          surface.CloseMedia();
+          if (surface.IsPlaying || surface.SharePlayingVideo() != null)
+            throw new InvalidOperationException("Player retained.");
+        }
         record?.Invoke(cycles);
         if (timer.Elapsed < minimum) await Task.Delay(900, token);
       } while (cycles < 3 || timer.Elapsed < minimum);
+      surface.CloseMedia();
       // WPF closes its native reader asynchronously. Allow the reader
       // and both the winning and cancelled source copies to drain.
       for (var attempt = 0;; attempt++)
