@@ -148,6 +148,7 @@ internal static class ManagerA12UpdateSelfTest
     using var updates = new ManagerUpdateCoordinator("V1.0.0.A12", install.Executable, new GitHubUpdateClient(http), () => canInstall,
       _ => { reservations++; return Task.FromResult(true); }, () => releases++, ticket => launched = ticket, () => now);
     updates.Start(false, false, runTimer: false); await updates.TickAsync(); Require(http.Seen.Count == 0, "Disabled updater contacted network.");
+    Require(updates.VerifiedManagerHash == ManagerUpdateProtocol.Hash(install.Executable), "Build ID did not match the installed manager with updates off.");
     await updates.CheckAsync(); Require(http.Seen.Count == 1 && !updates.Status.Ready && updates.Status.CanInstall, "Manual check downloaded despite opt-out.");
     await updates.CheckAsync(); Require(http.Seen.Count == 1, "Manual check frequency limit failed.");
     now = now.AddMinutes(2); updates.SetOptions(true, true); await updates.CheckAsync();
@@ -217,6 +218,7 @@ internal static class ManagerA12UpdateSelfTest
     using var updates = new ManagerUpdateCoordinator("V1.0.0.A12", path, new GitHubUpdateClient(http), () => true,
       _ => Task.FromResult(true), () => { }, _ => launched = true);
     updates.Start(true, true, false); await updates.CheckAsync(); await updates.InstallAsync();
+    Require(updates.VerifiedManagerHash is null, "Portable run presented an unverified build as installed.");
     Require(!launched && !updates.Status.CanInstall && !Directory.Exists(Path.Combine(root, "Updates")) && http.Seen.Count == 1, "Portable run guessed or downloaded an install target.");
     await updates.StopAsync();
   }

@@ -82,6 +82,30 @@ try {
   $release.draft = $false
   Assert-SkinReleaseAssets $release $files $tag $commit
   Write-Output 'PASS draft resume and complete public release'
+  $package.Path = "$root\setup"
+  $package.Version = $tag
+  Assert-SkinReleaseAssets $release @(Get-SkinPackageAssets $package) $tag $commit
+  $install = Join-Path $root 'install'
+  $null = New-Item -ItemType Directory -Path "$install\payload"
+  $owned = @('payload\CodexDreamSkinManager.exe','codex-dream-skin.setup.exe','codex-dream-skin.ico','codex-dream-skin.LICENSE.txt')
+  $manifest = @{ Schema=1; Product='PascalePaF.codex-dream-skin.native'; InstallationId=('a' * 32); Root=$install; Version=$tag; Files=@{} }
+  for ($i = 0; $i -lt 4; $i++) {
+    $dest = Join-Path $install $owned[$i]
+    Copy-Item -LiteralPath "$root\setup\$($names[$i])" -Destination $dest
+    $manifest.Files[$owned[$i]] = @{ Length=(Get-Item -LiteralPath $dest).Length; Sha256=$hashes[$i] }
+  }
+  $manifestPath = "$install\codex-dream-skin.install.json"
+  $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifestPath
+  Assert-SkinInstalledBuild $install $package
+  Write-Output 'PASS installed manager, setup and manifest correspond to tagged build'
+  $wrongContent = $package.Clone()
+  $wrongContent.Content = $package.Content.Replace($hashes[0],$hashes[1])
+  Assert-Refused 'same version different manager' { Assert-SkinInstalledBuild $install $wrongContent } 'Installed file differs*'
+  Add-Content -LiteralPath "$install\codex-dream-skin.setup.exe" -Value 'change'
+  Assert-Refused 'changed installed setup' { Assert-SkinInstalledBuild $install $package } 'Installed file differs*'
+  $manifest.Version = 'V1.0.1.A20'
+  $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifestPath
+  Assert-Refused 'wrong installed version' { Assert-SkinInstalledBuild $install $package } 'Unexpected installation identity*'
   Assert-Refused 'public modification' { Assert-SkinReleaseAssets $release $files $tag $commit -AllowPartial } 'Unexpected release*'
   $release.assets = @($assets[0],$assets[0],$assets[2])
   Assert-Refused 'duplicate asset' { Assert-SkinReleaseAssets $release $files $tag $commit } 'Unexpected or inconsistent*'

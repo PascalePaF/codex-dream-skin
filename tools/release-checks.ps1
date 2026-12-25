@@ -100,6 +100,44 @@ function Get-SkinReleaseFiles($Package, [string]$Artifact) {
   }
 }
 
+# Use only a package already verified by Get-SkinLocalPackage. No executable
+# paths are taken from the installation manifest or release metadata.
+function Get-SkinPackageAssets($Package) {
+  $hashes = $Package.Content.Split('/')
+  for ($i = 0; $i -lt 3; $i++) {
+    $name = $Package.Names[$i]
+    $path = Assert-SkinLocalPath (Join-Path $Package.Path $name)
+    [pscustomobject]@{ Name = $name; Path = $path; Size = (Get-Item -LiteralPath $path).Length; Digest = "sha256:$($hashes[$i])" }
+  }
+}
+
+function Assert-SkinInstalledBuild([string]$Root, $Package) {
+  $rootPath = (Assert-SkinLocalPath $Root).TrimEnd('\')
+  $manifest = Assert-SkinLocalPath (Join-Path $rootPath 'codex-dream-skin.install.json')
+  $info = Get-Item -LiteralPath $manifest -ErrorAction Stop
+  if ($info.PSIsContainer -or $info.Length -gt 32768) { throw 'Invalid install record.' }
+  $original = (Get-FileHash -LiteralPath $manifest).Hash
+  $record = Get-Content -LiteralPath $manifest -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+  $owned = @('payload\CodexDreamSkinManager.exe','codex-dream-skin.setup.exe','codex-dream-skin.ico','codex-dream-skin.LICENSE.txt')
+  if ($record.Schema -ne 1 -or $record.Product -cne 'PascalePaF.codex-dream-skin.native' -or
+      $record.InstallationId -cnotmatch '^[a-f0-9]{32}$' -or $record.Root -ne $rootPath -or
+      $record.Version -cne $Package.Version -or $record.Files -isnot [Collections.IDictionary] -or
+      $record.Files.Count -ne $owned.Count) { throw 'Unexpected installation identity.' }
+  $hashes = $Package.Content.Split('/')
+  for ($i = 0; $i -lt $owned.Count; $i++) {
+    $name = $owned[$i]
+    $file = Assert-SkinLocalPath (Join-Path $rootPath $name)
+    $entry = $record.Files[$name]
+    if (!$entry -or $entry.Sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        ($i -lt 2 -and $entry.Sha256 -cne $hashes[$i]) -or $entry.Length -lt 1 -or $entry.Length -gt 512MB -or
+        (Get-Item -LiteralPath $file).Length -ne $entry.Length -or (Get-FileHash -LiteralPath $file).Hash -ne $entry.Sha256) {
+      throw "Installed file differs from the verified build or its manifest: $name"
+    }
+  }
+  if ((Get-FileHash -LiteralPath $manifest).Hash -ne $original) { throw 'Installation changed during verification.' }
+  Write-Host "Verified $($Package.Version) installed files, manager build $($hashes[0].Substring(0,12))"
+}
+
 function Assert-SkinReleaseAssets($Release, $Files, [string]$Tag, [string]$Commit, [switch]$AllowPartial) {
   if ($Release.tag_name -cne $Tag -or $Release.target_commitish -cne $Commit -or $Release.prerelease -ne $false -or
       $Files.Count -ne 3 -or (!$AllowPartial -and $Release.assets.Count -ne 3) -or ($AllowPartial -and !$Release.draft)) {

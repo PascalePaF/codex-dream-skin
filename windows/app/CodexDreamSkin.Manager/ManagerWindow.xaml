@@ -998,7 +998,12 @@
           <TextBlock x:Name="SettingsUpdateHeading" Text="软件更新" Style="{StaticResource SettingsHeading}" />
           <Border x:Name="UpdateSection" Style="{StaticResource SettingsSection}">
             <StackPanel>
-              <TextBlock Text="{Binding Version}" FontWeight="SemiBold" />
+              <WrapPanel VerticalAlignment="Center">
+                <TextBlock Text="{Binding Version}" FontWeight="SemiBold" Margin="0,0,14,0" />
+                <TextBlock Text="{Binding InstalledBuildText}" VerticalAlignment="Center" FontSize="12"
+                           Foreground="{DynamicResource MutedBrush}"
+                           ToolTip="{Binding InstalledBuildHash}" />
+              </WrapPanel>
               <CheckBox Content="自动检查 GitHub 正式版本" IsChecked="{Binding AutoCheckUpdates, Mode=TwoWay}" Margin="0,18,0,0" />
               <CheckBox Content="自动下载，空闲时安装并重启本软件" IsChecked="{Binding AutoDownloadUpdates, Mode=TwoWay}" Margin="0,16,0,0" />
               <TextBlock Text="更新前会保存参数并校验安装包，只重启壁纸软件。导入和操作进行中会等待。" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,14,0,0" />

@@ -33,6 +33,10 @@ internal sealed partial class ManagerViewModel
     }
   }
   public string UpdateVersionText => _updates?.Status.Version ?? "";
+  public string? InstalledBuildHash => _updates?.VerifiedManagerHash;
+  public string InstalledBuildText => InstalledBuildHash is { } hash
+    ? "管理器构建 · " + hash[..12]
+    : _updates?.Status.Error == true ? "管理器构建未核验" : "";
   public double UpdateProgress => _updates?.Status.Progress ?? 0;
   public bool UpdateIsBusy => _updates?.Status.Busy == true;
   public bool UpdateReady => _updates?.Status.Ready == true;
@@ -48,7 +52,8 @@ internal sealed partial class ManagerViewModel
   private void OnUpdateStatusChanged(object? sender, EventArgs args)
   {
     if (_disposed) return;
-    foreach (var name in new[] { nameof(UpdateStatusText), nameof(UpdateVersionText), nameof(UpdateProgress), nameof(UpdateIsBusy),
+    foreach (var name in new[] { nameof(UpdateStatusText), nameof(UpdateVersionText), nameof(InstalledBuildHash),
+      nameof(InstalledBuildText), nameof(UpdateProgress), nameof(UpdateIsBusy),
       nameof(UpdateReady), nameof(UpdateCanInstall), nameof(UpdateHasError) }) Changed(name);
   }
   private void UpdateUpdateOptions() => _updates?.SetOptions(AutoCheckUpdates, AutoDownloadUpdates);

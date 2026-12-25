@@ -32,6 +32,9 @@ internal sealed class ManagerUpdateCoordinator : IDisposable
   private string? _installationError;
   private long _nextInstallAttemptUtcTicks;
   public ManagerUpdateStatus Status { get; private set; } = new("尚未检查更新");
+  // Inspect has already verified the whole installed payload, even with auto-check disabled.
+  // Never derive this ID from the version string or an unverified portable manifest.
+  internal string? VerifiedManagerHash => _installation?.Manifest.Files[ManagerUpdateProtocol.ManagerName].Sha256;
   public event EventHandler? StatusChanged;
   internal ManagerUpdateCoordinator(string version, string executable, GitHubUpdateClient client,
     Func<bool> canInstall, Func<CancellationToken, Task<bool>> reserve, Action release,

@@ -127,6 +127,9 @@ if (!$Resume) {
         (Get-ReleaseApi commits/main).sha -cne $main) {
       throw 'The previous release or its source changed during testing.'
     }
+    $previousPackage = Get-SkinLocalPackage "$root\Versions\LocalBuilds" $main
+    if ($previousPackage.Version -cne $WaitForRelease) { throw 'Unexpected previous build.' }
+    Assert-SkinReleaseAssets $prior @(Get-SkinPackageAssets $previousPackage) $WaitForRelease $main
     $latest = $prior.tag_name
   }
   if ((Invoke-ReleaseGit rev-parse HEAD) -cne $commit -or (Invoke-ReleaseGit status --porcelain)) { throw 'Source changed while testing.' }
