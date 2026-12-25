@@ -305,6 +305,8 @@ internal static class ManagerPlaylistOrderSelfTest
       Pump(model.ThumbnailsReady);
       report.Add("PASS removed group member does not block follow-all, saved group grows, running queue and explicit subsets stay fixed");
       CheckVideoFailures(runtime, root, report);
+      ManagerPlaylistWarmupSelfTest.Run(runtime);
+      report.Add("PASS read-only order, bounded playlist warm-up, verified audio-safe cache hit, preemption and fallback");
     }
     catch (Exception error) { report.Add("FAIL " + error); throw; }
     finally

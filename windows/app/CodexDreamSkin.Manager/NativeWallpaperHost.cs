@@ -278,6 +278,8 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
         _adaptivePlayback ? _policy.Reason : "";
       return new(EffectiveLowGpu, reason, _policy.HasGpuReading(Environment.TickCount64), _window?.PlaybackDiagnostics)
       {
+        Viewport = _window?.Bounds.Size ?? Size.Empty,
+        Adaptive = _adaptivePlayback,
         IsPlaying = IsActive && !_suspended && _automaticPauseReason == null && _window is { HasVideo: true, IsPlaying: true }
       };
     }

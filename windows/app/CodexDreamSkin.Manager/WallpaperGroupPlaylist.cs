@@ -96,6 +96,30 @@ internal sealed class PlaylistOrder(PlaylistMode mode, string? startKey, Random 
   private bool _started;
 
   internal string[] RemainingKeys => _remaining.ToArray();
+
+  // Observe only decisions already made by Next. Drawing a new shuffled
+  // lap here would also change manual Apply and update handoff behaviour.
+  internal string? PeekNext(IReadOnlyList<string> keys)
+  {
+    if (!_started || keys.Count < 2 || mode == PlaylistMode.RepeatOne) return null;
+    if (_remaining.TryPeek(out var head))
+    {
+      if (keys.Contains(head, StringComparer.OrdinalIgnoreCase)) return head;
+      // A disappearance during a lap is the only case that needs a set.
+      var eligible = keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+      foreach (var key in _remaining)
+        if (eligible.Contains(key)) return key;
+    }
+    if (mode == PlaylistMode.Loop) return keys[0];
+    // Only a two-item shuffle has a known first pick before the next draw.
+    if (mode == PlaylistMode.Shuffle && keys.Count == 2)
+    {
+      if (StringComparer.OrdinalIgnoreCase.Equals(keys[0], _last)) return keys[1];
+      if (StringComparer.OrdinalIgnoreCase.Equals(keys[1], _last)) return keys[0];
+    }
+    return null;
+  }
+
   internal void Resume(string current, IEnumerable<string> remaining)
   {
     _remaining.Clear();

@@ -239,6 +239,8 @@ internal sealed partial class ManagerViewModel
       {
         pending.Stamp = PlaylistClock.GetTimestamp();
         _playback = pending;
+        PlanPlaylistWarmup(pending, pending.Members, key => library.FirstOrDefault(entry =>
+          StringComparer.OrdinalIgnoreCase.Equals(key, WallpaperLibraryState.KeyFor(entry))));
         pending = null;
         PlaylistStatus = "正在播放 · " + item.Name;
         NotifyPlaylistRunning();

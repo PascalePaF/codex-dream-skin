@@ -154,7 +154,7 @@ internal sealed class WorkshopOriginalStream
       (stem.Length == 4 && (stem.StartsWith("COM", StringComparison.Ordinal) || stem.StartsWith("LPT", StringComparison.Ordinal)) &&
        "123456789¹²³".Contains(stem[3]));
   }
-  private static void CheckContainer(FileStream file, string extension)
+  internal static void CheckContainer(FileStream file, string extension)
   {
     Span<byte> header = stackalloc byte[12]; file.ReadExactly(header);
     if (extension.Equals(".mp4", StringComparison.OrdinalIgnoreCase))

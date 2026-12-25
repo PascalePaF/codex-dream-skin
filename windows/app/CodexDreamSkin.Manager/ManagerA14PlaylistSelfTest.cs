@@ -298,6 +298,7 @@ internal static class ManagerA14PlaylistSelfTest
   }
   internal sealed class FixtureHost : IWallpaperHost
   {
+    public WallpaperAdaptiveStatus? PlaybackStatus { get; set; }
     public List<string> Played { get; } = new();
     internal List<string> Attempted { get; } = new();
     private TaskCompletionSource? _gate;

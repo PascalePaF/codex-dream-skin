@@ -117,16 +117,21 @@ internal sealed partial class DreamSkinService : IDisposable
     IProgress<string>? progress = null, string? fingerprint = null) =>
     TrackPreparation(cancellation => _sceneRenderer.RenderAsync(path, cancellation, progress, fingerprint), token);
 
-  private Task<T> TrackPreparation<T>(Func<CancellationToken, Task<T>> start, CancellationToken token)
+  private Task<T> TrackPreparation<T>(Func<CancellationToken, Task<T>> start, CancellationToken token, bool warmup = false)
   {
     lock (_preparationLock)
     {
-      if (_preparationStopped) return Task.FromCanceled<T>(new CancellationToken(true));
+      // Never queue speculative work behind a recording, import or cache
+      // inspection. Any of those operations can also preempt it mid-encode.
+      if (_preparationStopped || warmup && (_preparations.Count != 0 || _applyCancellation is not null))
+        return Task.FromCanceled<T>(new CancellationToken(true));
+      if (!warmup) _playlistWarmup?.Cancel();
       var linked = CancellationTokenSource.CreateLinkedTokenSource(token, _preparationLifetime.Token);
       Task<T> operation;
       try { operation = RunWithCacheGateAsync(start, linked.Token); }
       catch { linked.Dispose(); throw; }
       _preparations.Add(operation);
+      if (warmup) _playlistWarmup = linked;
       return ObservePreparationAsync(operation, linked);
     }
   }
@@ -206,7 +211,15 @@ internal sealed partial class DreamSkinService : IDisposable
   private async Task<T> ObservePreparationAsync<T>(Task<T> operation, CancellationTokenSource linked)
   {
     try { return await operation.ConfigureAwait(false); }
-    finally { lock (_preparationLock) _preparations.Remove(operation); linked.Dispose(); }
+    finally
+    {
+      lock (_preparationLock)
+      {
+        _preparations.Remove(operation);
+        if (ReferenceEquals(_playlistWarmup, linked)) _playlistWarmup = null;
+      }
+      linked.Dispose();
+    }
   }
   internal async Task ShutdownMediaPreparationAsync()
   {
@@ -259,6 +272,7 @@ internal sealed partial class DreamSkinService : IDisposable
   {
     presentation.Validate();
     if (_applyCancellation is not null) throw new InvalidOperationException("壁纸正在应用，请稍后再点击应用。");
+    CancelPlaylistWarmup();
     using var applying = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
     _applyCancellation = applying;
     _applyProgress = progress;
@@ -687,6 +701,7 @@ internal sealed partial class DreamSkinService : IDisposable
   public Task SetPausedAsync(bool paused, CancellationToken cancellationToken = default)
   {
     cancellationToken.ThrowIfCancellationRequested();
+    CancelPlaylistWarmup();
     _applyCancellation?.Cancel();
     if (paused) _wallpaperHost.Pause(); else _wallpaperHost.Resume();
     return Task.CompletedTask;

@@ -3,6 +3,8 @@ namespace CodexDreamSkin.Manager;
 internal sealed record WallpaperAdaptiveStatus(bool Reduced, string Reason, bool HasGpuReading, WallpaperPlaybackDiagnostics? Video)
 {
   internal bool IsPlaying { get; init; }
+  internal Size Viewport { get; init; }
+  internal bool Adaptive { get; init; }
 }
 
 // Deliberately has no timer, power subscription or PDH query. The host supplies

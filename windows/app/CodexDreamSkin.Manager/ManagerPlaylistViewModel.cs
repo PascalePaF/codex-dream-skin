@@ -373,6 +373,7 @@ internal sealed partial class ManagerViewModel
     internal string? HandledRollbackError;
     internal string? CoverKey;
     internal PlaylistPreview? Preview;
+    internal PlaylistWarmup? Warmup;
     internal WallpaperPresentation? DefaultParameters { get; init; }
 
     // A failed start keeps the current frame. A decoder that fails later can
@@ -477,6 +478,7 @@ internal sealed partial class ManagerViewModel
     NotifyManualWallpaperAction();
     _playbackIntent++;
     DismissPlaylistChoice();
+    CancelPlaylistWarmup(_playback);
     CancelSession(_requestedPlayback);
     var options = SelectedPlaylist.Copy();
     var current = _service.CurrentSelection is { } item ? WallpaperLibraryState.KeyFor(item) : null;
@@ -535,6 +537,7 @@ internal sealed partial class ManagerViewModel
   // neither consume the rest of this item's interval nor restart it from zero.
   private PlaybackSession? SuspendForManualApply()
   {
+    CancelPlaylistWarmup(_playback);
     var session = _requestedPlayback ?? _playback;
     if (session is not null && !session.WasSuspended && PlaylistHoldReason() is null)
       session.Remaining -= PlaylistClock.GetElapsedTime(session.Stamp, PlaylistClock.GetTimestamp());
@@ -572,6 +575,7 @@ internal sealed partial class ManagerViewModel
       // Status refresh, the timer and the post-scan check can observe the
       // same decoder event. Schedule one recovery, never advance three times.
       if (session.RecoveryGeneration == fault.Generation) return false;
+      CancelPlaylistWarmup(session);
       session.RecoveryGeneration = fault.Generation;
       if (session.CurrentParameters?.MediaMode == WallpaperMediaMode.Auto && _service.HasSubmittedCover &&
           session.Remaining > TimeSpan.Zero)
@@ -651,6 +655,7 @@ internal sealed partial class ManagerViewModel
       session.Stamp = now;
       if (PlaylistHoldReason(session) is { } hold)
       {
+        CancelPlaylistWarmup(session);
         session.WasSuspended = true; PlaylistStatus = hold; return;
       }
       // Losing the native target window destroys its underlay. Recover the
@@ -659,7 +664,13 @@ internal sealed partial class ManagerViewModel
         session.Remaining > TimeSpan.Zero && _service.CurrentSelection is null;
       if (!session.WasSuspended && !reconnect) session.Remaining -= elapsed;
       session.WasSuspended = false;
-      if (!reconnect && session.CoverKey is null && session.Remaining > TimeSpan.Zero) { PlaylistStatus = "正在播放 · " + session.Name; return; }
+      if (!reconnect && session.CoverKey is null && session.Remaining > TimeSpan.Zero)
+      {
+        PlaylistStatus = "正在播放 · " + session.Name;
+        TickPlaylistWarmup(session, now);
+        return;
+      }
+      CancelPlaylistWarmup(session);
       if (!reconnect && session.RepeatSnapshot is not null && await TryExtendRepeatAsync(session, now, token)) return;
 
       switching = _playlistSwitching = true; NotifyPlaylistAvailability();
@@ -713,11 +724,7 @@ internal sealed partial class ManagerViewModel
         if (session.RepeatsSingleItem) session.RecordRepeatCheck(snapshot, version);
         return;
       }
-      var preview = session.Preview is { } candidate && StringComparer.OrdinalIgnoreCase.Equals(candidate.Key, next) ? candidate : null;
-      WallpaperPresentation presentation;
-      lock (_presentationGate) presentation = (reconnect || cover || replaced ? session.CurrentParameters : null) ?? preview?.Parameters ??
-        _presentations.GetValueOrDefault(next, session.DefaultParameters ?? DefaultPresentation);
-      presentation = ForSource(item.ProjectType, presentation);
+      var presentation = PlaylistPresentation(session, item, next, reconnect || cover || replaced, out var preview);
       var result = await ApplySnapshotAsync(item, presentation, token, cover ? ApplySource.PlaybackCover : ApplySource.Playlist);
       token.ThrowIfCancellationRequested();
       if (result != ApplyResult.Succeeded)
@@ -759,11 +766,21 @@ internal sealed partial class ManagerViewModel
       // The initial commit can persist the submitted options and advance
       // the settings revision. Older external edits still force a new scan.
       if (session.RepeatsSingleItem) session.RecordRepeatCheck(snapshot, unchanged ? _playlistSettingsVersion : -1);
+      else if (unchanged) PlanPlaylistWarmup(session, keys, key => eligible.GetValueOrDefault(key));
     }
     catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     catch (Exception error)
     { if (!token.IsCancellationRequested) { EndPlaylistSession(session, error.Message); ReportError(error); } }
     finally { if (switching) { _playlistSwitching = false; NotifyPlaylistAvailability(); } }
+  }
+
+  private WallpaperPresentation PlaylistPresentation(PlaybackSession session, WallpaperItem item, string key,
+    bool reuseCurrent, out PlaylistPreview? preview)
+  {
+    preview = session.Preview is { } candidate && StringComparer.OrdinalIgnoreCase.Equals(candidate.Key, key) ? candidate : null;
+    lock (_presentationGate)
+      return ForSource(item.ProjectType, (reuseCurrent ? session.CurrentParameters : null) ?? preview?.Parameters ??
+        _presentations.GetValueOrDefault(key, session.DefaultParameters ?? DefaultPresentation));
   }
 
   // Keep the previous schedule and persisted choices until the first wallpaper in
