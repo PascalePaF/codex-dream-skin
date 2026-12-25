@@ -160,7 +160,7 @@ internal sealed partial class WallpaperPreviewSurface
       token.ThrowIfCancellationRequested();
       if (!ReferenceEquals(_content, video) || video.Player == null || video.Disposed) return;
       var active = video.Player;
-      var next = candidate = new Media.MediaPlayer();
+      var next = candidate = DecoderMemory.CreatePlayer();
       var opened = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
       Exception? failed = null;
       next.MediaOpened += (_, _) => opened.TrySetResult(true);

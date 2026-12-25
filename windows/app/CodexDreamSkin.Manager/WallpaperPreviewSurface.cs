@@ -279,7 +279,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
   private async Task OpenVideoAsync(MediaContent video, string path, WallpaperPlaybackProxy.Cached? cached, CancellationToken token)
   {
     token.ThrowIfCancellationRequested();
-    var player = new WpfMedia.MediaPlayer();
+    var player = DecoderMemory.CreatePlayer();
     video.Player = player;
     var drawing = new WpfMedia.VideoDrawing { Player = player };
     video.Drawing = drawing;

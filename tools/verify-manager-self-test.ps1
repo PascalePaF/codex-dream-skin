@@ -17,11 +17,12 @@ $passed = for ($i = 0; $i -lt $lines.Count; $i += 2) {
   $begin[2]
 }
 $checks = @($passed)
-if ($checks.Count -lt 79 -or $checks[0] -cne 'Extract and validate private runtime' -or
+if ($checks.Count -lt 80 -or $checks[0] -cne 'Extract and validate private runtime' -or
     $checks[-2] -cne 'RunnerReturnsAfterParentExit' -or $checks[-1] -cne 'Remove test runtime') {
   throw "Incomplete manager self-test journal ($($checks.Count) paired checks)."
 }
 foreach ($required in 'ManagerWallpaperHealthSelfTest', 'ManagerPlaybackHandoffSelfTest',
+         'ManagerPlaybackStabilitySelfTest',
          'ManagerA14PlaylistSelfTest', 'ManagerA15PlaylistSelfTest', 'ManagerPlaylistOrderSelfTest') {
   if ($checks -cnotcontains $required) { throw "Required manager check missing: $required" }
 }

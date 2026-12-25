@@ -389,6 +389,7 @@ internal static class SelfTest
       session.Run(ManagerWallpaperHealthSelfTest.Run);
       session.Run(ManagerWallpaperLooksSelfTest.Run);
       session.Run(ManagerAdaptivePlaybackSelfTest.Run);
+      session.Run(ManagerPlaybackStabilitySelfTest.Run);
       session.Run(ManagerWallpaperScheduleSelfTest.Run);
       session.Run(ManagerMigrationSelfTest.Run);
       session.Run(ManagerCacheReviewSelfTest.Run);

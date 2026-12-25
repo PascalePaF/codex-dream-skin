@@ -43,21 +43,30 @@ internal static class WallpaperPlaybackProxy
     foreach (var entry in new DirectoryInfo(cache).EnumerateFiles(key + "*.mp4"))
     {
       token.ThrowIfCancellationRequested();
-      if (!entry.Name.StartsWith(key, StringComparison.Ordinal) || !CacheName.IsMatch(entry.Name) ||
-          entry.Length is <= 0 or > WallpaperVideoEncoder.MaximumBytes) continue;
-      SettingsStore.EnsureNoReparsePoints(entry.FullName);
-      var file = entry.OpenRead();
+      if (!entry.Name.StartsWith(key, StringComparison.Ordinal) || !CacheName.IsMatch(entry.Name)) continue;
+      FileStream? file = null;
       try
       {
-        if (OutputDigest(entry.Name) != Digest(file, token) ||
+        if ((entry.Attributes & FileAttributes.ReparsePoint) != 0 ||
+            entry.Length is <= 0 or > WallpaperVideoEncoder.MaximumBytes) continue;
+        SettingsStore.EnsureNoReparsePoints(entry.FullName);
+        file = entry.OpenRead();
+        if (file.Length is <= 0 or > WallpaperVideoEncoder.MaximumBytes ||
+            OutputDigest(entry.Name) != Digest(file, token) ||
             WallpaperVideoEncoder.GetPlaybackInfo(file.Name) is not { } copy || !original.MatchesSilentCopy(copy, wanted))
-        { file.Dispose(); continue; }
+          continue;
+        token.ThrowIfCancellationRequested();
         file.Position = 0;
         try { File.SetLastWriteTimeUtc(entry.FullName, DateTime.UtcNow); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-        return new(file, original.Size, wanted, new(original.Duration, copy.Duration), original.HasAudio);
+        var result = new Cached(file, original.Size, wanted, new(original.Duration, copy.Duration), original.HasAudio);
+        file = null; // Only a verified candidate transfers its read lease.
+        return result;
       }
-      catch { file.Dispose(); throw; }
+      // A concurrent cleanup, exclusive reader or invalid bitstream affects
+      // this candidate only. Never modify it or mask cancellation.
+      catch (Exception error) when (OptionalFailure(error)) { token.ThrowIfCancellationRequested(); }
+      finally { file?.Dispose(); }
     }
     return null;
   }
