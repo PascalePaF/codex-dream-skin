@@ -635,7 +635,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   public bool GenerationHasError => GenerationLastError.Length > 0;
   public string GenerationQueueText => $"已完成 {_autoRenderSnapshot.CompletedCount} · 排队 {_autoRenderSnapshot.QueuedCount} · 等待下载稳定 {_autoRenderSnapshot.WaitingCount}" +
     (_autoRenderSnapshot.SuppressedCount > 0 ? $" · 清理后暂缓 {_autoRenderSnapshot.SuppressedCount}" : "");
-  public string GenerationCacheText => $"本地缓存 {_autoRenderSnapshot.CacheBytes / (1024d * 1024 * 1024):0.00} / {CacheLimitGiB} GiB · 达到上限后暂停，保留已有成品";
+  public string GenerationCacheText => $"本地缓存 {_autoRenderSnapshot.CacheBytes / (1024d * 1024 * 1024):0.00} / {CacheLimitGiB} GiB · 余量不足时先处理放得下的任务";
   public string GenerationStatusText => !AutoGenerateEnabled ? "自动监测已关闭" : _stoppingGeneration ? "正在结束后台生成…" :
     _autoRenderSnapshot.Phase == WallpaperAutoRenderPhase.CacheFull ? _autoRenderSnapshot.Stage :
     GenerationIsPaused && _autoRenderSnapshot.Phase != WallpaperAutoRenderPhase.Pausing ? "后台生成已暂停" :
@@ -644,7 +644,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     _autoRenderSnapshot.Phase == WallpaperAutoRenderPhase.Generating ? "后台生成 · " + GenerationCurrentItem :
     _autoRenderSnapshot.Phase == WallpaperAutoRenderPhase.WaitingConditions ? "自动生成 · 等待运行条件" :
     _autoRenderSnapshot.Phase == WallpaperAutoRenderPhase.MaintainingCache ? "自动生成 · 整理缓存中" :
-    _autoRenderSnapshot.Phase == WallpaperAutoRenderPhase.CacheFull ? "自动生成 · 缓存已满" :
+    _autoRenderSnapshot.Phase == WallpaperAutoRenderPhase.CacheFull ? "自动生成 · 缓存余量不足" :
     GenerationHasError ? "自动生成 · 查看状态" : $"自动生成 · 已完成 {_autoRenderSnapshot.CompletedCount}";
 
   private WallpaperAutoRenderOptions AutoRenderOptions() => new(AutoGenerateEnabled, AutoGenerateVideo, AutoGenerateVideoSeconds,

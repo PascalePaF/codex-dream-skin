@@ -26,6 +26,7 @@ internal static class ManagerA9AutoRenderSelfTest
       Test("bounded exponential backoff and original-video preservation", () => RetryAndVideoAsync(root));
       Test("pause cancellation, options replacement and awaited shutdown cleanup", () => CancellationAsync(root));
       Test("cache reservation, disabled monitoring and non-destructive capacity recovery", () => CapacityAsync(root));
+      Test("oversized jobs yield to smaller jobs, retain priority, and obey cache and disk limits", () => MixedCapacityAsync(root));
       Test("immediate startup discovery, low-frequency clock scheduling and loop shutdown", () => SchedulingAsync(root));
       Test("strict manifest, external edit, exclusive ownership and artifact boundary", () => SafetyAsync(root));
     }
@@ -330,6 +331,43 @@ internal static class ManagerA9AutoRenderSelfTest
     await off.PollOnceAsync(); Require(disabled.DiscoveryCalls == 0 && off.Snapshot.Phase == WallpaperAutoRenderPhase.Disabled, "Disabled monitor touched discovery.");
     off.UpdateOptions(new()); await off.PollOnceAsync(); disabled.Clock.Advance(20); await off.PollOnceAsync();
     Require(disabled.Requests.Count == 1, "Enabling monitoring missed already downloaded wallpapers.");
+  }
+
+  private static async Task MixedCapacityAsync(string root)
+  {
+    const long MiB = 1024L * 1024;
+    var reads = 0;
+    var budget = new WallpaperCacheBudget(1024 * MiB, 864 * MiB, () => { reads++; return 160 * MiB; });
+    Require(!budget.CanStart(WallpaperKind.Scene, true) && !budget.CanStart(WallpaperKind.Image, true) &&
+      budget.CanStart(WallpaperKind.Video, true) && budget.CanStart(WallpaperKind.Scene, false) &&
+      budget.DeferredForCache == 2 && reads == 1, "160 MiB cache headroom or single disk probe not respected.");
+    var disk = new WallpaperCacheBudget(1024 * MiB, 0, () => 160 * MiB - 1);
+    Require(!disk.CanStart(WallpaperKind.Video, true) && disk.CanStart(WallpaperKind.Scene, false) &&
+      disk.DeferredForDisk == 1, "Disk reservation failed to preserve its 32 MiB buffer.");
+    var exact = new WallpaperCacheBudget(1024 * MiB, 832 * MiB, () => 224 * MiB);
+    Require(exact.CanStart(WallpaperKind.Scene, true), "An exact-fit video scene was deferred.");
+
+    await using var fixture = new Fixture(root, "mixed-capacity");
+    var large = fixture.AddScene("1511");
+    var monitor = fixture.Monitor(new(CacheLimitBytes: 160 * MiB));
+    await monitor.PollOnceAsync();
+    fixture.Clock.Advance(1);
+    var small = fixture.AddVideo("1512");
+    await monitor.PollOnceAsync();
+    fixture.Clock.Advance(20);
+    await monitor.PollOnceAsync();
+    Require(fixture.Requests.Single().Item == small && monitor.Snapshot.CompletedCount == 1 &&
+      monitor.Snapshot.QueuedCount == 1 && !monitor.Snapshot.IsPaused, "A 192 MiB scene blocked a 128 MiB original.");
+    await monitor.PollOnceAsync();
+    Require(fixture.Requests.Count == 1 && monitor.Snapshot.Phase == WallpaperAutoRenderPhase.CacheFull &&
+      monitor.Snapshot.LatestFailure is null && monitor.Snapshot.NextAttemptUtc == null,
+      "Deferral became a failure, consumed retry budget or restarted a completed job.");
+    var newer = fixture.AddVideo("1513"); await monitor.PollOnceAsync();
+    fixture.Clock.Advance(20);
+    monitor.UpdateOptions(new(CacheLimitBytes: 512 * MiB));
+    await monitor.PollOnceAsync(); await monitor.PollOnceAsync();
+    Require(fixture.Requests.Select(r => r.Item).SequenceEqual(new[] { small, large, newer }) &&
+      monitor.Snapshot.CompletedCount == 3 && fixture.MaximumConcurrent == 1, "The oldest deferred scene lost priority after capacity returned.");
   }
 
   private static async Task SafetyAsync(string root)

@@ -118,8 +118,11 @@ internal static class ManagerA12BackendSelfTest
     var saved = Path.Combine(cacheRoot, "saved-scenes", "saved.json"); Directory.CreateDirectory(Path.GetDirectoryName(saved)!); File.WriteAllText(saved, "retain saved themes");
     var live = Path.Combine(cacheRoot, "wallpaper-" + Guid.NewGuid().ToString("N") + ".mp4"); File.WriteAllText(live, "retain live copy");
     var cache = new WallpaperCacheMaintenance(cacheRoot); var plan = cache.Inspect(new[] { keep }, CancellationToken.None);
-    Require(plan.Snapshot.FileCount == 7 && plan.Snapshot.ReclaimableBytes > 0 && plan.Snapshot.ImageBytes > 0 && plan.Snapshot.VideoBytes > 0,
-      "Cache totals did not restrict themselves to managed roots.");
+    Require(plan.Entries.Count == 7 && plan.Entries.All(entry => Path.GetDirectoryName(entry.Path) == directory) &&
+      plan.Snapshot.FileCount == 9 && plan.Snapshot.TotalBytes == plan.Entries.Sum(e => e.Length) +
+      new FileInfo(live).Length + new FileInfo(saved).Length && plan.Snapshot.ReclaimableBytes > 0 &&
+      plan.Snapshot.ImageBytes > 0 && plan.Snapshot.VideoBytes > 0,
+      "The full cache count or the strictly managed cleanup plan was incorrect.");
     var prior = new FileInfo(replace); var modified = prior.LastWriteTimeUtc;
     var backup = replace + ".old"; File.Move(replace, backup); File.WriteAllBytes(replace, File.ReadAllBytes(backup)); File.SetLastWriteTimeUtc(replace, modified);
     File.WriteAllText(corrupt, "changed!");

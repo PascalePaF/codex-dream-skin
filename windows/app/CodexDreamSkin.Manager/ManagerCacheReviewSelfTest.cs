@@ -154,7 +154,26 @@ internal static class ManagerCacheReviewSelfTest
       var cache = new WallpaperCacheMaintenance(root);
       CacheReview Review(int days, bool include = false) =>
         cache.Review(cache.Inspect([], default), new(include, days), () => [], default);
+      var current = Path.Combine(root, "wallpaper-" + Guid.NewGuid().ToString("N") + ".mp4");
+      var nested = Path.Combine(Directory.CreateDirectory(Path.Combine(scenes, "archive", "scene-renders")).FullName,
+        Path.GetFileName(temp));
+      var otherProxy = Path.Combine(dir, "not-owned.webm");
+      var extra = new[] { current, nested, otherProxy };
+      foreach (var file in extra) { File.WriteAllBytes(file, body); File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-30)); }
       var before = Review(0);
+      var pinned = cache.Review(cache.Inspect([current], default), new(false, 0), () => [], default);
+      var observed = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Sum(path => new FileInfo(path).Length);
+      Require(before.Totals.TotalBytes == observed && WallpaperCacheUsage.Measure(root, default) == observed &&
+        pinned.Protected == body.Length && pinned.Other == before.Other - body.Length &&
+        pinned.Estimate == before.Estimate && !pinned.Candidates.Any(entry => extra.Contains(entry.Path)),
+        "The monitor and maintenance page disagree on the full tree, or read-only files entered the plan.");
+      using (var stop = new CancellationTokenSource())
+      {
+        using var files = WallpaperCacheUsage.Files(root, stop.Token).GetEnumerator();
+        Require(files.MoveNext(), "Missing inventory fixture."); stop.Cancel();
+        try { files.MoveNext(); throw new InvalidOperationException("Inventory ignored cancellation."); }
+        catch (OperationCanceledException) { }
+      }
       Require(before.Estimate == body.Length * 2 && before.Totals.ReclaimableBytes < 1024 &&
         before.Other + before.Estimate + before.Protected == before.Totals.TotalBytes &&
         Review(7).Candidates.Single().Path == proxy && Review(30).Candidates.Length == 0 &&
@@ -206,7 +225,7 @@ internal static class ManagerCacheReviewSelfTest
       Pump(model.CleanCacheAsync());
       Require(File.Exists(proxy) && File.Exists(temp) && !model.HasCleanupPreview, "Newer cache file deleted from stale preview.");
       Pump(model.RefreshCacheAsync()); Pump(model.CleanCacheAsync());
-      Require(!File.Exists(proxy) && new[] { original, orphan, protectedTemp, damaged, huge, temp, proxy + ".old" }.All(File.Exists) &&
+      Require(!File.Exists(proxy) && new[] { original, orphan, protectedTemp, damaged, huge, temp, proxy + ".old" }.Concat(extra).All(File.Exists) &&
         !model.HasCleanupPreview && !model.IsCacheBusy && model.CacheResult.Contains("已清理 1 个"), "Confirmed cleanup changed unrelated data.");
       File.WriteAllText(Path.Combine(Path.GetTempPath(), "codex-cache-review.log"),
         "PASS long local paths and export, stable re-enumeration, preview, cancellation, age, protected/unknown items, size, hash, lease, replacement, settings change, selective cleanup and offscreen confirmation");

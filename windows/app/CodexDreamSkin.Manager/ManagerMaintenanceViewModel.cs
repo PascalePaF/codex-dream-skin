@@ -175,9 +175,9 @@ internal sealed partial class ManagerViewModel
       var result = await _service.PreviewCleanupAsync(paths, selection, scan.Token);
       scan.Token.ThrowIfCancellationRequested();
       var totals = result.Totals;
-      _cacheSummary = $"已占用 {Size(totals.TotalBytes)}　·　受保护 {Size(result.Protected)}\n" +
-        $"节能副本 {Size(result.Proxies)}　·　临时文件 {Size(result.Temporary)}　·　可再生成 {Size(result.Renders)}\n" +
-        $"本次可清理 {Size(result.Estimate)}　·　其余保留 {Size(result.Other)}";
+      _cacheSummary = $"缓存目录共 {Size(totals.TotalBytes)}　·　{totals.FileCount:N0} 个文件\n" +
+        $"受保护 {Size(result.Protected)}　·　其他保留 {Size(result.Other)}　·　本次可清理 {Size(result.Estimate)}\n" +
+        $"可清理明细　节能副本 {Size(result.Proxies)}　·　临时文件 {Size(result.Temporary)}　·　场景成品 {Size(result.Renders)}";
       Changed(nameof(CacheSummary));
       if (result.Candidates.Length > 0) _review = result;
       Changed(nameof(HasCleanupPreview)); Changed(nameof(CleanupNotice));

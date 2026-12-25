@@ -257,7 +257,9 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
         _discoveryFailure = null; RefreshLatestFailure();
       }
       var canGenerate = !_paused && options.Enabled;
-      if (canGenerate) _cacheBytes = await Task.Run(() => MeasureCache(token), token).ConfigureAwait(false);
+      if (canGenerate) _cacheBytes = await Task.Run(() => WallpaperCacheUsage.Measure(_cacheRoot, token), token).ConfigureAwait(false);
+      var budget = new WallpaperCacheBudget(options.CacheLimitBytes, _cacheBytes,
+        () => new DriveInfo(Path.GetPathRoot(_cacheRoot)!).AvailableFreeSpace);
       _cycleFailure = null; RefreshLatestFailure();
 
       var waitingForEngine = false;
@@ -323,16 +325,9 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
           ClearRecoveredSourceFailure(job);
           if ((item.Kind == WallpaperKind.Scene || item.ProjectType == WorkshopProjectType.Web) && _engineRunning is not null && !(engineRunning ??= _engineRunning()))
           { waitingForEngine = true; continue; }
-          var reservation = item.Kind == WallpaperKind.Video ? 128L * 1024 * 1024 :
-            (options.GenerateVideo ? 192L : 64L) * 1024 * 1024;
-          if (_cacheBytes > options.CacheLimitBytes - reservation)
-          { Publish(WallpaperAutoRenderPhase.CacheFull, "缓存剩余空间不足以生成下一个成品，已暂停；现有文件不会被删除"); return false; }
-          var drive = new DriveInfo(Path.GetPathRoot(_cacheRoot)!);
-          if (drive.AvailableFreeSpace < reservation + 32L * 1024 * 1024)
-          {
-            _cycleFailure = "缓存所在磁盘可用空间不足，后台生成已暂停；现有文件不会被删除。"; RefreshLatestFailure();
-            Publish(WallpaperAutoRenderPhase.Failed, _cycleFailure); return false;
-          }
+          // Keep the original stability timestamp and retry state. The oldest
+          // deferred job gets first refusal as soon as enough space returns.
+          if (!budget.CanStart(item.Kind, options.GenerateVideo)) continue;
           if (job.AttemptKey != requestKey) { job.Failures = 0; job.NextAttemptUtc = DateTimeOffset.MinValue; }
           _performancePauseReason = ReadPerformanceReason(options);
           if (_performancePauseReason is not null)
@@ -359,7 +354,7 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
           failureStage = FailureStage.Source;
           var after = await Task.Run(() => Inspect(item, token, job.SteamManifestObserved), token).ConfigureAwait(false);
           if (Observe(job, after, _clock.UtcNow)) { SaveState(); continue; }
-          _cacheBytes = await Task.Run(() => MeasureCache(token), token).ConfigureAwait(false);
+          _cacheBytes = await Task.Run(() => WallpaperCacheUsage.Measure(_cacheRoot, token), token).ConfigureAwait(false);
           var previousKey = job.CompletedKey; var previousArtifacts = job.Artifacts;
           lock (_sync)
           {
@@ -400,6 +395,18 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
         // Catalog-only scans also need fresh counts and current errors.
         Publish(options.Enabled ? WallpaperAutoRenderPhase.Paused : WallpaperAutoRenderPhase.Disabled,
           options.Enabled ? "后台生成已暂停" : "后台监测已关闭");
+        return false;
+      }
+      token.ThrowIfCancellationRequested();
+      if (budget.DeferredForDisk > 0)
+      {
+        _cycleFailure = $"磁盘可用空间不足，{budget.DeferredForDisk} 个任务暂缓，稍后自动重试。";
+        RefreshLatestFailure();
+        Publish(WallpaperAutoRenderPhase.Failed, _cycleFailure); return false;
+      }
+      if (budget.DeferredForCache > 0)
+      {
+        Publish(WallpaperAutoRenderPhase.CacheFull, $"缓存余量不足，{budget.DeferredForCache} 个任务暂缓，腾出空间后自动继续。");
         return false;
       }
       if (waitingForEngine)
@@ -849,29 +856,26 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
       throw new IOException("读取期间壁纸来源发生变化，请等待下载稳定后重试。");
     return fingerprint;
   }
-  private long MeasureCache(CancellationToken token)
-  {
-    SettingsStore.EnsureNoReparsePoints(_cacheRoot);
-    if (!Directory.Exists(_cacheRoot)) return 0;
-    long bytes = 0;
-    foreach (var file in TreeFiles(_cacheRoot, 100000, token)) bytes = checked(bytes + file.Length);
-    return bytes;
-  }
-  internal static IEnumerable<FileInfo> TreeFiles(string root, int maximum, CancellationToken token)
+  internal static IEnumerable<FileInfo> TreeFiles(string root, int maximum, CancellationToken token, bool useDirectoryMetadata = false)
   {
     SettingsStore.EnsureNoReparsePoints(root);
     var directories = new Stack<(string Path, int Depth)>(); directories.Push((root, 0)); var count = 0;
     while (directories.Count > 0)
     {
       var current = directories.Pop();
+      token.ThrowIfCancellationRequested();
       if (current.Depth > 64) throw new InvalidDataException("壁纸目录层级过深。");
+      if (current.Depth > 0) SettingsStore.EnsureNoReparsePoints(current.Path);
       foreach (var entry in new DirectoryInfo(current.Path).EnumerateFileSystemInfos())
       {
         token.ThrowIfCancellationRequested();
         if (++count > maximum) throw new InvalidDataException("壁纸目录包含过多文件。");
         if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("壁纸目录不能包含链接或重定向路径。");
         if ((entry.Attributes & FileAttributes.Directory) != 0) directories.Push((entry.FullName, current.Depth + 1));
-        else yield return new FileInfo(entry.FullName);
+        // Directory enumeration already returns the size on Windows. The
+        // aggregate counter needs no second stat per file. Source validation
+        // continues to obtain fresh attributes independently.
+        else yield return useDirectoryMetadata ? (FileInfo)entry : new FileInfo(entry.FullName);
       }
     }
   }

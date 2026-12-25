@@ -8,15 +8,18 @@ using Microsoft.Win32.SafeHandles;
 namespace CodexDreamSkin.Manager;
 
 internal sealed record WallpaperCacheSnapshot(long TotalBytes, long ImageBytes, long VideoBytes,
-  long TemporaryBytes, long ReclaimableBytes, int FileCount);
+  long TemporaryBytes, long ReclaimableBytes, int FileCount)
+{
+  internal long ProtectedOutsidePlan { get; init; }
+}
 internal sealed record WallpaperCacheCleanupResult(int DeletedFiles, long FreedBytes, int SkippedFiles)
 {
   public IReadOnlyList<string> DeletedPaths { get; init; } = Array.Empty<string>();
   public IReadOnlyList<string> SkippedPaths { get; init; } = Array.Empty<string>();
 }
 
-// Intentionally flat and allow-listed. User sources, profiles, saved-scene
-// metadata and the native host's original media copies are outside these roots.
+// The deletion plan is intentionally flat and allow-listed. The total usage
+// also includes read-only metadata, live copies and unrecognized directories.
 internal sealed partial class WallpaperCacheMaintenance
 {
   private const int MaximumFiles = 100000;
@@ -63,44 +66,49 @@ internal sealed partial class WallpaperCacheMaintenance
     var protectedSet = new HashSet<string>(protectedPaths.Select(Local), StringComparer.OrdinalIgnoreCase);
     var entries = new List<Entry>(); var sources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     var manifests = new List<string>(); long total = 0, images = 0, videos = 0, temporary = 0, reclaimable = 0;
-    SettingsStore.EnsureNoReparsePoints(_root);
-    foreach (var name in new[] { "scene-renders", "source-videos", "playback-proxies" })
+    var roots = new[] { "scene-renders", "source-videos", "playback-proxies" }
+      .ToDictionary(name => Path.Combine(_root, name), StringComparer.Ordinal);
+    var count = 0; long pinnedOutside = 0;
+    foreach (var file in WallpaperCacheUsage.Files(_root, token))
     {
-      token.ThrowIfCancellationRequested(); var directory = Path.Combine(_root, name);
-      SettingsStore.EnsureNoReparsePoints(directory);
-      if (!Directory.Exists(directory)) continue;
-      foreach (var file in new DirectoryInfo(directory).EnumerateFileSystemInfos())
+      token.ThrowIfCancellationRequested();
+      count++;
+      var protect = protectedSet.Contains(file.FullName);
+      // Only exact immediate parents may contribute entries. A nested folder
+      // named scene-renders is never a second cleanup root.
+      if (!roots.TryGetValue(file.DirectoryName!, out var name))
       {
-        token.ThrowIfCancellationRequested();
-        if (entries.Count >= MaximumFiles) throw new InvalidDataException("缓存文件数量超出维护上限。");
-        if ((file.Attributes & FileAttributes.ReparsePoint) != 0)
-          throw new IOException("缓存目录含有链接或重定向路径，未执行清理。");
-        // No recursive traversal, even into an apparently ordinary directory.
-        if ((file.Attributes & FileAttributes.Directory) != 0) continue;
-        if (name == "playback-proxies")
+        total = checked(total + file.Length);
+        if (protect) pinnedOutside += file.Length;
+        continue;
+      }
+      if (name == "playback-proxies")
+      {
+        if (ReadPlaybackEntry(file, protect) is not { } entry)
         {
-          if (ReadPlaybackEntry((FileInfo)file, protectedSet.Contains(Local(file.FullName))) is not { } entry) continue;
-          entries.Add(entry);
-          total = checked(total + entry.Length);
-          if (entry.Temporary) temporary += entry.Length; else videos += entry.Length;
-          if (entry.Reclaimable) reclaimable += entry.Length;
+          total = checked(total + file.Length);
+          if (protect) pinnedOutside += file.Length;
           continue;
         }
-        SettingsStore.EnsureNoReparsePoints(file.FullName);
-        using var handle = Open(file.FullName, delete: false);
-        var facts = Facts(handle, file.FullName);
-        var media = MediaName.IsMatch(file.Name) && (name == "scene-renders" || !file.Extension.Equals(".png", StringComparison.OrdinalIgnoreCase));
-        var temp = (name == "scene-renders" ? SceneTemporary : SourceTemporary).IsMatch(file.Name);
-        var protect = protectedSet.Contains(Local(file.FullName));
-        var digest = media ? file.Name[..64] : null;
-        var safe = (temp || (media && facts.Length <= MaximumDigestFile)) && !protect && facts.Links == 1;
-        entries.Add(new(file.FullName, facts.Length, facts.Modified, facts.Volume, facts.Identity, digest, temp, protect, safe));
-        total = checked(total + facts.Length);
-        if (media) { if (file.Extension.Equals(".png", StringComparison.OrdinalIgnoreCase)) images += facts.Length; else videos += facts.Length; }
-        if (temp) temporary += facts.Length;
-        if (safe) reclaimable += facts.Length;
-        if (name == "scene-renders" && ManifestName.IsMatch(file.Name)) manifests.Add(file.FullName);
+        entries.Add(entry);
+        total = checked(total + entry.Length);
+        if (entry.Temporary) temporary += entry.Length; else videos += entry.Length;
+        if (entry.Reclaimable) reclaimable += entry.Length;
+        continue;
       }
+      SettingsStore.EnsureNoReparsePoints(file.FullName);
+      using var handle = Open(file.FullName, delete: false);
+      var facts = Facts(handle, file.FullName);
+      var media = MediaName.IsMatch(file.Name) && (name == "scene-renders" || !file.Extension.Equals(".png", StringComparison.OrdinalIgnoreCase));
+      var temp = (name == "scene-renders" ? SceneTemporary : SourceTemporary).IsMatch(file.Name);
+      var digest = media ? file.Name[..64] : null;
+      var safe = (temp || (media && facts.Length <= MaximumDigestFile)) && !protect && facts.Links == 1;
+      entries.Add(new(file.FullName, facts.Length, facts.Modified, facts.Volume, facts.Identity, digest, temp, protect, safe));
+      total = checked(total + facts.Length);
+      if (media) { if (file.Extension.Equals(".png", StringComparison.OrdinalIgnoreCase)) images += facts.Length; else videos += facts.Length; }
+      if (temp) temporary += facts.Length;
+      if (safe) reclaimable += facts.Length;
+      if (name == "scene-renders" && ManifestName.IsMatch(file.Name)) manifests.Add(file.FullName);
     }
     var candidates = new HashSet<string>(entries.Where(entry => entry.Reclaimable && !entry.Temporary)
       .Select(entry => Path.GetFileNameWithoutExtension(entry.Path)), StringComparer.OrdinalIgnoreCase);
@@ -126,7 +134,8 @@ internal sealed partial class WallpaperCacheMaintenance
       }
       catch (Exception error) when (error is JsonException or InvalidDataException or ArgumentException) { /* Unknown index is retained. */ }
     }
-    return new(new(total, images, videos, temporary, reclaimable, entries.Count), entries, sources.ToArray());
+    return new(new(total, images, videos, temporary, reclaimable, count) { ProtectedOutsidePlan = pinnedOutside },
+      entries, sources.ToArray());
   }
 
   internal WallpaperCacheCleanupResult Delete(Plan plan, CancellationToken token)

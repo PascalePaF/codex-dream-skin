@@ -38,7 +38,7 @@ internal sealed partial class WallpaperCacheMaintenance
     var tempUntil = now.AddDays(-Math.Max(1, selection.Days)).ToFileTimeUtc();
     var selected = new List<Entry>();
     var sources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-    long pinned = 0, proxies = 0, temp = 0, renders = 0;
+    long pinned = inventory.Snapshot.ProtectedOutsidePlan, proxies = 0, temp = 0, renders = 0;
     var sceneDir = Path.Combine(_root, "scene-renders");
     var proxyDir = Path.Combine(_root, "playback-proxies");
     var scene = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
