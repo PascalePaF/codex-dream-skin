@@ -27,6 +27,7 @@ internal sealed class CodexStatusbarRuntime : IDisposable
   private StatusbarFrame _last = Idle("已关闭");
   private readonly StatusbarDashboardCache _dashboard = new();
   internal volatile StatusbarPriceCatalog Prices = StatusbarPriceCatalog.Bundled;
+  internal string? PriceSource { set => _dashboard.PriceSource = value; }
   private int _shownRoute;
   private bool _disposed;
 

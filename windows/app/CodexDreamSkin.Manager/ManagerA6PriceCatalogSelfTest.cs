@@ -8,6 +8,18 @@ internal static class ManagerA6PriceCatalogSelfTest
     var catalog = StatusbarPriceCatalog.Bundled;
     var source = StatusbarPriceCatalog.Snapshot.ReplaceLineEndings("\n");
     var cutoff = new DateTimeOffset(2027, 3, 1, 8, 0, 0, TimeSpan.Zero);
+    var oldRule = source.Split('\n').Single(line => line.StartsWith("Short context:", StringComparison.Ordinal));
+    const string movedRule = "Use **Short** for requests with up to 272,000 input tokens, including cached input. " +
+      "Above 272,000 input tokens, Long rates apply to all input and output tokens.";
+    var without = source.Replace(oldRule, "");
+    var moved = without.Replace("Prices per", movedRule + "\n\nSpeed\n\nPrices per");
+    Check(catalog.SameRates(StatusbarPriceCatalog.Parse(moved)) &&
+      catalog.SameRates(StatusbarPriceCatalog.Parse(moved.Replace("up to", "at most").Replace("272,000", "272000"))) &&
+      catalog.SameRates(StatusbarPriceCatalog.Parse(moved.Replace(movedRule, oldRule))) &&
+      catalog.SameRates(StatusbarPriceCatalog.Parse(source.Replace(oldRule, movedRule))), "Independent context rule and layout");
+    foreach (var invalid in new[] { without, moved.Replace("Above 272,000", "Above 270,000"),
+      moved.Replace("including cached", "excluding cached"), moved.Replace("input and output", "output"),
+      moved.Replace("Speed", oldRule), moved.Replace("Speed", "Prices per 1K tokens.") }) Reject(invalid);
     StatusbarCostRange? Cost(string model, string? tier = null, string? retention = "30m", DateTimeOffset? when = null) =>
       catalog.Quote(model, tier, retention, when, 1000, 200, 100, 50);
 

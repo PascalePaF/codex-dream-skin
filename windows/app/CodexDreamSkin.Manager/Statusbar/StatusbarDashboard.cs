@@ -19,7 +19,7 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
   internal string CachedInputValue => FormatPercent(CachedInputPercent);
   internal string ReadoutSummary => $"输出速度 {SpeedValue} · 最近可测请求的输入缓存命中率 {CachedInputValue}";
 
-  internal static StatusbarDashboard From(StatusbarSample sample, CodexStatusbarPreferences options)
+  internal static StatusbarDashboard From(StatusbarSample sample, CodexStatusbarPreferences options, string? priceSource = null)
   {
     var current = sample.Source == "当前会话";
     var reading = current ? sample.Reading : new CodexStatusbarReading();
@@ -63,7 +63,7 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
     if (history?.ToolMs is { } toolMs) rows.Add(new("本轮工具用时", Seconds(toolMs)));
     if (reading.TurnElapsedMs.HasValue) rows.Add(new("本轮总用时", Seconds(reading.TurnElapsedMs.Value)));
     if (history is { Tools: > 0 }) rows.Add(new(range + "工具步骤", Count(history.Tools)));
-    if (current) (reading.ApiCost ?? StatusbarApiCost.Empty).AddRows(rows, reading.Total);
+    if (current) (reading.ApiCost ?? StatusbarApiCost.Empty).AddRows(rows, reading.Total, priceSource);
     if (reading.Children is { } children)
     {
       rows.Add(new("直属子智能体", (children.More ? "≥ " : "") + Count(children.Count)));

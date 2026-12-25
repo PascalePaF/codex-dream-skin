@@ -86,17 +86,19 @@ internal sealed class StatusbarPriceCatalog
     int cursor = 0;
     Expect("# Pricing");
     Find("Flagship models");
+    // The threshold has appeared both in the introduction and after the speed tables.
+    // Validate the rule, independently of its position, before accepting any price.
+    var boundary = Array.IndexOf(lines, "### Batch pricing data", cursor);
+    if (boundary < 0 || !StatusbarPricingRule.IsSupported(lines.AsSpan(cursor, boundary - cursor))) throw InvalidTable();
     Find("Prices per 1M tokens.");
     ReadTable("standard", "### Standard pricing data");
     ReadTable("fast", "### Fast pricing data");
     ReadTable("ultrafast", "### Ultrafast pricing data");
-    Expect(ContextNote);
-    // The temporary note can disappear when the promotion ends. In that case use the
-    // explicit prices in the downloaded rows, never multiply already updated rates.
-    while (cursor < lines.Length && lines[cursor].Length == 0) cursor++;
-    if (cursor < lines.Length && lines[cursor].StartsWith("Promotional", StringComparison.OrdinalIgnoreCase))
+    // A missing promotion means the published rows stand on their own.
+    for (int i = cursor; i < boundary; i++)
     {
-      Expect(Promotion);
+      if (!lines[i].StartsWith("Promotional", StringComparison.OrdinalIgnoreCase)) continue;
+      if (lines[i] != Promotion || catalog._hasPromotion) throw InvalidTable();
       catalog._hasPromotion = true;
     }
     Find("### Batch pricing data");
@@ -168,7 +170,7 @@ internal sealed class StatusbarPriceCatalog
     tier = tier switch { null or "auto" or "default" => "standard", "priority" => "fast", _ => tier };
     if (!_rates.TryGetValue((model, tier), out var prices)) return null;
 
-    bool longContext = input > 272000;
+    bool longContext = input > StatusbarPricingRule.ShortLimit;
     var amount = Cost(longContext ? prices.Long : prices.Short);
     if (!_hasPromotion || tier != "ultrafast" || model is not ("gpt-6.2-astra" or "gpt-6.2-sol") ||
         when < new DateTimeOffset(2027, 3, 1, 8, 0, 0, TimeSpan.Zero)) return amount;

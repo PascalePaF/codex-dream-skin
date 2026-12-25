@@ -20,7 +20,7 @@ internal sealed record StatusbarApiCost(int Requests, IReadOnlyList<StatusbarMod
   internal decimal High => ByModel.Sum(model => model.High);
   internal bool RequestLimitReached { get; init; }
 
-  internal void AddRows(List<StatusbarDetailRow> rows, long? sessionTokens = null)
+  internal void AddRows(List<StatusbarDetailRow> rows, long? sessionTokens = null, string? priceSource = null)
   {
     const string overview = "费用估算";
     var total = new StatusbarCostRange(Low, High);
@@ -43,6 +43,7 @@ internal sealed record StatusbarApiCost(int Requests, IReadOnlyList<StatusbarMod
       rows.Add(new("公开文本价", AssumedStandard ? (RecordedTier ? "含标准档折算" : "按标准档折算") : "按记录档位", Section: overview));
       if (total.High != total.Low) rows.Add(new("金额区间", "按可用费率上下限", Section: overview));
     }
+    if (!string.IsNullOrEmpty(priceSource)) rows.Add(new("价格来源", priceSource, Section: overview));
     var noRate = ByModel.Sum(model => model.NoRate);
     var missingUsage = ByModel.Sum(model => model.MissingUsage);
     if (noRate > 0) rows.Add(new("未计入小计", FormattableString.Invariant($"{noRate:N0} 次 · 未定价"), Section: overview));

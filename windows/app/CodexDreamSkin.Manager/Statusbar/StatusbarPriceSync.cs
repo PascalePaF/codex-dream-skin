@@ -15,6 +15,7 @@ internal sealed class StatusbarPriceSync : IDisposable
   internal StatusbarPriceCatalog Catalog { get; private set; } = StatusbarPriceCatalog.Bundled;
   internal bool Busy { get; private set; }
   internal string Label { get; private set; } = "";
+  internal string DetailSource { get; private set; } = "内置 · 2026-12-12";
 
   internal StatusbarPriceSync(StatusbarPriceFeed feed, Action changed)
   {
@@ -28,6 +29,7 @@ internal sealed class StatusbarPriceSync : IDisposable
   private void Accept(StatusbarPriceSnapshot snapshot)
   {
     _snapshot = snapshot;
+    DetailSource = $"核对于 {snapshot.CheckedUtc.ToLocalTime():yyyy-MM-dd HH:mm}";
     if (!Catalog.SameRates(snapshot.Catalog)) Catalog = snapshot.Catalog;
   }
 
@@ -66,6 +68,8 @@ internal sealed class StatusbarPriceSync : IDisposable
       {
         string source = _snapshot == null ? "内置价格 · 2026-12-12" :
           $"上次核对 {_snapshot.CheckedUtc.ToLocalTime():yyyy-MM-dd HH:mm}";
+        if (failed) DetailSource = _snapshot == null ? "更新失败 · 内置价" :
+          $"更新失败 · 沿用 {_snapshot.CheckedUtc.ToLocalTime():yyyy-MM-dd}";
         Label = failed ? $"更新失败 · {source} · 1 小时后重试" :
           $"{source} · {Catalog.ModelCount} 个模型 · " + (_snapshot?.Persisted == true ? "每天自动更新" : "本次未写入缓存");
         var remaining = failed || _snapshot == null ? TimeSpan.FromHours(1) :

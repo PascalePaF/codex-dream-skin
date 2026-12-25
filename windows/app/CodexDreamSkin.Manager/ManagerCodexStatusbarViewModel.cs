@@ -90,7 +90,11 @@ internal sealed partial class ManagerViewModel
 
   private void PriceChanged()
   {
-    if (_codexStatusbar != null) _codexStatusbar.Prices = _priceSync?.Catalog ?? StatusbarPriceCatalog.Bundled;
+    if (_codexStatusbar != null)
+    {
+      _codexStatusbar.Prices = _priceSync?.Catalog ?? StatusbarPriceCatalog.Bundled;
+      _codexStatusbar.PriceSource = _priceSync?.DetailSource;
+    }
     Changed(nameof(StatusbarPriceLabel));
     Changed(nameof(CanRefreshStatusbarPrices));
   }

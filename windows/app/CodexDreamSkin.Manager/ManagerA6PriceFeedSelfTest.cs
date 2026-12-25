@@ -122,12 +122,17 @@ internal static class ManagerA6PriceFeedSelfTest
       Require(handler.Requests == 2 && !latest.SameRates(StatusbarPriceCatalog.Bundled), "A due update was not adopted.");
       handler.Next = new(HttpStatusCode.ServiceUnavailable);
       Pump(sync.RefreshAsync(force: true));
-      Require(handler.Requests == 3 && sync.Label.Contains("更新失败") && ReferenceEquals(sync.Catalog, latest),
+      Require(handler.Requests == 3 && sync.Label.Contains("更新失败") && sync.DetailSource.Contains("更新失败") &&
+        ReferenceEquals(sync.Catalog, latest),
         "A failed manual update discarded the last good prices.");
+      var rows = new List<StatusbarDetailRow>();
+      StatusbarApiCost.Empty.AddRows(rows, priceSource: sync.DetailSource);
+      Require(rows.Single(r => r.Label == "价格来源").Value.Contains("沿用"), "Missing price freshness in session cost rows.");
       var second = new OfflineHandler();
       using var reopened = new StatusbarPriceSync(new StatusbarPriceFeed(file, second) { UtcNow = () => now }, () => { });
       Pump(reopened.RefreshAsync());
-      Require(second.Requests == 0 && reopened.Catalog.SameRates(latest), "A warm restart ignored a fresh price cache.");
+      Require(second.Requests == 0 && reopened.Catalog.SameRates(latest) && reopened.DetailSource.Contains("核对于"),
+        "A warm restart ignored a fresh price cache.");
     }
     finally
     {
