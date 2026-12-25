@@ -737,10 +737,12 @@ internal sealed partial class DreamSkinService : IDisposable
   // Playlist ticks are faster than the status panel. Once bound, only check
   // the existing host and HWND, without re-enumerating client processes.
   internal string? PlaybackHoldReason => _wallpaperHost.IsPaused ? "壁纸暂停，轮播计时已暂停" : PlaybackHoldForReplacement;
-  internal string? PlaybackHoldForReplacement =>
-    !string.IsNullOrWhiteSpace(_wallpaperHost.AutomaticPauseReason)
-      ? "壁纸暂停，轮播计时已暂停"
-      : _wallpaperHost.WaitingForFirstWindow ? "等待 Codex 窗口恢复" : null;
+  internal string? PlaybackHoldForReplacement => _wallpaperHost.AutomaticPauseReason switch
+  {
+    NativeWallpaperHost.PinReason => "窗口置顶，取消置顶后继续轮播",
+    { } reason when !string.IsNullOrWhiteSpace(reason) => "壁纸暂停，轮播计时已暂停",
+    _ => _wallpaperHost.WaitingForFirstWindow ? "等待 Codex 窗口恢复" : null
+  };
 
   public DreamSkinStatus GetStatus()
   {

@@ -78,7 +78,9 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     DiagnosticTarget?.Same(target) == true ? NativeOpacityLease.CreateForDiagnosticWindow(target, alpha)
       : NativeOpacityLease.Create(target, alpha);
 
-  public bool IsActive => !_disposed && !_paused && _lease is not null && _window is not null;
+  // A parked wallpaper is still the current selection and must survive an
+  // update, even when we returned the target's opacity during a pin.
+  public bool IsActive => !_disposed && !_paused && (_lease is not null || _suspended) && _window is not null;
   public bool IsPaused => !_disposed && _paused && _window is not null;
   public bool WaitingForFirstWindow => _target is null &&
     !(DiagnosticTarget?.HasVisibleWindow() ?? NativeWallpaperTarget.HasVisibleClient());
@@ -88,8 +90,9 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
   private string? _automaticPauseReason;
   // A WinEvent can still be queued when a playlist tick runs. Check the
   // actual window as well as the parked state until the underlay is back.
-  public string? AutomaticPauseReason => _suspended || (!_paused && _target is not null && !_target.HasVisibleWindow())
-    ? "窗口不可见" : _automaticPauseReason;
+  internal const string PinReason = "窗口置顶";
+  public string? AutomaticPauseReason => !_paused && _target is { IsPinned: true } ? PinReason :
+    _suspended || (!_paused && _target is not null && !_target.HasVisibleWindow()) ? "窗口不可见" : _automaticPauseReason;
   public string? LastError { get; private set; }
   public WallpaperVideoFailure? VideoFailure { get; private set; }
   public long ActiveGeneration { get; private set; }
@@ -153,7 +156,11 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       ObjectDisposedException.ThrowIf(_disposed, this);
       candidate.ThrowIfFailed();
       target.GetClientBounds(requireVisible: true);
-      if (reuseLease && _lease is not null && _target?.Same(target) == true && _lease.IsManaged)
+      // Never promote a wallpaper into the always-on-top band. Retain the
+      // prepared media and enter the ordinary automatic hold instead.
+      var pinned = target.IsPinned;
+      if (pinned) reuseLease = false;
+      else if (reuseLease && _lease is not null && _target?.Same(target) == true && _lease.IsManaged)
       {
         candidateLease = _lease;
       }
@@ -178,7 +185,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       // A late decoder failure or visibility recovery may have installed a
       // new lease while guard startup was awaiting. Reuse that live baseline
       // instead of letting its later disposal undo this candidate's opacity.
-      if (_target?.Same(target) == true && _lease?.IsManaged == true &&
+      if (!pinned && _target?.Same(target) == true && _lease?.IsManaged == true &&
           !ReferenceEquals(candidateLease, _lease))
       {
         candidateLease?.Dispose();
@@ -187,9 +194,12 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       }
       var automaticReason = EvaluateAutomaticPause(requested, target, candidate);
       candidate.SetPlaybackPolicy(EffectiveLowGpu, _adaptivePlayback);
-      candidate.PositionBehind(target);
-      candidateLease.SetAlpha(AlphaForReveal(requested.RevealPercent));
-      if (automaticReason is null) candidate.Play();
+      if (!pinned)
+      {
+        candidate.PositionBehind(target);
+        candidateLease!.SetAlpha(AlphaForReveal(requested.RevealPercent));
+      }
+      if (!pinned && automaticReason is null) candidate.Play();
       else candidate.Pause(); // Freeze the prepared frame; keep its window/opacity.
       candidate.ThrowIfFailed();
 
@@ -210,7 +220,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       candidate = null;
       candidateLease = null;
       _paused = false;
-      _suspended = false;
+      _suspended = pinned;
       _automaticPauseReason = automaticReason;
       LastError = null;
       VideoFailure = null;
@@ -272,7 +282,8 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
   {
     get
     {
-      var reason = _paused ? "手动暂停" : _suspended ? "窗口不可见，已暂停" :
+      var reason = _paused ? "手动暂停" : _suspended && _target?.IsPinned == true ? "窗口置顶，取消置顶后自动恢复" :
+        _suspended ? "窗口不可见，已暂停" :
         _automaticPauseReason != null ? "自动暂停 · " + _automaticPauseReason :
         _window is { HasVideo: true, IsPlaying: false } ? "壁纸不可见，已暂停" :
         _adaptivePlayback ? _policy.Reason : "";
@@ -291,7 +302,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     if (percent is < 0 or > 100) throw new ArgumentOutOfRangeException(nameof(percent));
     var next = Presentation with { RevealPercent = percent };
     _window?.SetPresentation(next);
-    try { if (IsActive) _lease!.SetAlpha(AlphaForReveal(percent)); }
+    try { if (IsActive) _lease?.SetAlpha(AlphaForReveal(percent)); }
     catch { _window?.SetPresentation(Presentation); throw; }
     RevealPercent = percent;
     Presentation = next;
@@ -319,6 +330,14 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       throw new InvalidOperationException("请先选择一张壁纸。");
     if (IsActive) return;
     _target.GetClientBounds(requireVisible: true);
+    if (_target.IsPinned)
+    {
+      _paused = false;
+      _suspended = true;
+      LastError = null;
+      StartTracking(_target);
+      return;
+    }
     var automaticReason = EvaluateAutomaticPause(Presentation, _target, _window);
     NativeOpacityLease? lease = null;
     try
@@ -406,6 +425,15 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     try
     {
       if (!_target.IsAlive()) { Remove(); return; }
+      if (_target.IsPinned)
+      {
+        // Return the original opacity while the underlay cannot safely be
+        // placed. Never touch the target's z-order or create a guard per tick.
+        _lease?.Dispose();
+        _lease = null;
+        SuspendForVisibility();
+        return;
+      }
       if (!_target.HasVisibleWindow())
       {
         // The client can be restored before the next paint. Keep its alpha
@@ -415,8 +443,8 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       }
       if (_suspended && _lease is null)
       {
-        // Only a decoder rollback to a different, hidden HWND can lack a
-        // lease. A normal minimize/restore always reuses the original guard.
+        // A prior pin or rollback can lack a lease. A normal minimize and
+        // restore still reuses the original guard.
         NativeOpacityLease? resumed = null;
         try
         {
@@ -513,9 +541,10 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       if (!fallback.Target.IsAlive()) throw new InvalidOperationException("上一张壁纸对应的窗口已经关闭。");
 
       var automaticReason = _paused ? null : EvaluateAutomaticPause(fallback.Presentation, fallback.Target, fallback.Window);
-      var shouldDisplay = !_paused && fallback.Target.IsVisible();
+      var pinned = fallback.Target.IsPinned;
+      var shouldDisplay = !_paused && !pinned && fallback.Target.IsVisible();
       var sameTarget = _target?.Same(fallback.Target) == true;
-      if (!sameTarget || _paused)
+      if (!sameTarget || _paused || pinned)
       {
         _lease?.Dispose();
         _lease = null;
@@ -691,6 +720,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     public void PositionBehind(NativeWallpaperTarget target)
     {
       if (TryPositionBehind(target)) return;
+      if (target.IsPinned) throw new WallpaperConnectionPendingException("窗口置顶，取消置顶后可继续播放。");
       if (!target.IsVisible()) throw new WallpaperConnectionPendingException("ChatGPT 窗口已关闭、最小化或隐藏，壁纸没有应用。");
       throw new InvalidOperationException("ChatGPT 窗口正在改变显示范围，壁纸没有应用。");
     }
@@ -698,8 +728,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     internal bool TryPositionBehind(NativeWallpaperTarget target)
     {
       if (!target.IsAlive() || !target.HasVisibleWindow() || !target.TryGetClientBounds(out var rectangle)) return false;
-      if (NativeWallpaperWindows.IsTopMost(target.Handle))
-        throw new InvalidOperationException("请先取消 ChatGPT 窗口置顶，再使用整窗壁纸。");
+      if (target.IsPinned) return false;
       if (!Visible)
       {
         if (!NativeWallpaperWindows.SetWindowPos(Handle, target.Handle,

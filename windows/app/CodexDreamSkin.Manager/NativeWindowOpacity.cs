@@ -9,6 +9,7 @@ internal sealed record NativeWallpaperTarget(int ProcessId, long StartedUtcTicks
   string Executable, long WindowHandle)
 {
   [JsonIgnore] public IntPtr Handle => new(WindowHandle);
+  [JsonIgnore] public bool IsPinned => NativeWallpaperWindows.IsTopMost(Handle);
 
   public static NativeWallpaperTarget Find(IReadOnlyCollection<string> executables)
   {

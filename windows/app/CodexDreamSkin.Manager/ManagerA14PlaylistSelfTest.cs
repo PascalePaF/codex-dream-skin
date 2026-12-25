@@ -160,6 +160,17 @@ internal static class ManagerA14PlaylistSelfTest
     Pump(model.ApplyPlaylistAsync());
     var count = host.Played.Count;
     Require(model.PlaylistRunning && model.PlaylistEntries.Count == 2, "Expected a two-item loop.");
+    host.PauseAfterWindowError(); model.RefreshStatus();
+    Require(model.WallpaperHasError && model.IsPaused, "A runtime pause was not reported.");
+    Pump(model.TogglePauseAsync());
+    Require(!model.WallpaperHasError && !model.IsPaused && model.PlaylistRunning &&
+      host.Played.Count == count && model.ApplyState != WallpaperApplyState.Failed, "Successful resume retained a stale playback error.");
+    host.AutomaticPauseReason = NativeWallpaperHost.PinReason;
+    Pump(model.TickPlaylistAsync()); clock.Advance(90); Pump(model.TickPlaylistAsync()); model.RefreshStatus();
+    Require(model.WallpaperAutomaticallyPaused && model.PlaylistRunning && !model.WallpaperHasError &&
+      host.Played.Count == count && model.WallpaperStatus.Contains(NativeWallpaperHost.PinReason), "Pin advanced the playlist.");
+    host.AutomaticPauseReason = null;
+    Pump(model.TickPlaylistAsync()); model.RefreshStatus();
     var next = model.PlaylistEntries.Single(row => row.Key != host.Played[^1]).Key;
     clock.Advance(19); Pump(model.TickPlaylistAsync());
     Pump(model.LocateCurrentWallpaperAsync());
@@ -196,6 +207,8 @@ internal static class ManagerA14PlaylistSelfTest
     clock.Advance(30); Pump(model.TickPlaylistAsync());
     Require(!model.PlaylistRunning && model.WallpaperHasError && model.PlaylistStatus.Contains("fixture failure"),
       "A media error was misclassified as window unavailability.");
+    Pump(model.TogglePauseAsync()); Pump(model.TogglePauseAsync());
+    Require(model.WallpaperHasError, "Resuming an older wallpaper concealed an unrelated apply failure.");
   }
   private static void ValidateOrderAndTimes()
   {
@@ -359,6 +372,7 @@ internal static class ManagerA14PlaylistSelfTest
     }
     // A decoder fault can invoke Pause again while manually paused.
     public void Pause() { IsPaused |= IsActive; IsActive = false; }
+    internal void PauseAfterWindowError() { Pause(); LastError = "fixture window unavailable"; }
     public void Resume() { IsActive = IsPaused; IsPaused = false; LastError = null; }
     public void SetReveal(int value) => Presentation = Presentation with { RevealPercent = value };
     public void Remove() { IsActive = false; IsPaused = false; ActiveGeneration = 0; _fallback = null; LastError = null; VideoFailure = null; }

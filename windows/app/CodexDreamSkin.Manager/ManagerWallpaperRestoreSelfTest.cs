@@ -55,7 +55,7 @@ internal static class ManagerWallpaperRestoreSelfTest
 
   private static async Task CheckAsync(string root, List<RestoreSample> samples)
   {
-    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(75));
     var token = deadline.Token;
     var imagePath = Path.Combine(root, "marker.png");
     using (var bitmap = new Bitmap(320, 180))
@@ -145,7 +145,20 @@ internal static class ManagerWallpaperRestoreSelfTest
       ShowWindow(handle, ShowWithoutActivation);
       await Until(() => Visible(underlay) && surface.IsPlaying && AlphaMatches(handle), token, "Rapid restore lost the wallpaper.");
 
+      timer.Start();
+      SetPinned(handle, true);
+      await Until(() => !Layered(handle) && !Visible(underlay) && !surface.IsPlaying, token, "Pin did not park the wallpaper.");
+      Require(host.IsActive && !host.IsPaused && host.LastError is null && host.AutomaticPauseReason == NativeWallpaperHost.PinReason &&
+        host.ActiveGeneration == generation && !NativeWallpaperWindows.IsTopMost(underlay), "Pin stopped playback or raised our window.");
+      host.SetReveal(Reveal);
+      SetPinned(handle, false);
+      await Until(() => Visible(underlay) && surface.IsPlaying && AlphaMatches(handle), token, "Unpin did not restore playback.");
+      Require(host.ActiveGeneration == generation && host.LastError == null && host.AutomaticPauseReason == null &&
+        (player == null || ReferenceEquals(player, host.SharePlayingVideo()?.Player)), "Unpin replaced the selected media.");
+      SetPinned(handle, true);
+      await Until(() => !Visible(underlay) && !Layered(handle), token, "Repeat pin was ignored.");
       host.Pause();
+      SetPinned(handle, false);
       ShowWindow(handle, MinimizeWithoutActivation);
       ShowWindow(handle, ShowWithoutActivation);
       await Task.Delay(225, token);
@@ -161,7 +174,25 @@ internal static class ManagerWallpaperRestoreSelfTest
       Require(!host.IsActive && !host.IsPaused && !NativeWallpaperWindows.IsWindow(underlay) && !Layered(handle),
         "Removing the minimized wallpaper did not restore the target's original presentation.");
     }
+    SetPinned(handle, true);
+    await host.ApplyAsync(videoPath, WallpaperKind.Video, [], token, new(Reveal, WallpaperFitMode.Fit));
+    Require(host.IsActive && !host.IsPaused && !Layered(handle) && !Visible(host.UnderlayHandle) &&
+      host.AutomaticPauseReason == NativeWallpaperHost.PinReason, "An initially pinned window must keep its native appearance.");
+    host.Pause();
+    host.Resume();
+    Require(host.IsActive && !Layered(handle) && !Visible(host.UnderlayHandle), "Resume changed a pinned window.");
+    SetPinned(handle, false);
+    await Until(() => Visible(host.UnderlayHandle) && AlphaMatches(handle) && host.SharePlayingVideo() != null, token,
+      "The prepared video did not start after unpin.");
+    host.Remove();
     await CheckPlaylistAsync(root, host, handle, token);
+  }
+
+  private static void SetPinned(IntPtr handle, bool pinned)
+  {
+    Require(Control.FromHandle(handle) is PrivateForm &&
+      NativeWallpaperWindows.SetWindowPos(handle, new IntPtr(pinned ? -1 : -2), 0, 0, 0, 0, 0x0010 | 0x0001 | 0x0002) &&
+      NativeWallpaperWindows.IsTopMost(handle) == pinned, "Could not change the private fixture's pin state.");
   }
 
   // Keep the real host, window events and playlist. Only the client identity,
@@ -219,6 +250,16 @@ internal static class ManagerWallpaperRestoreSelfTest
       model.Wallpapers.Single(card => card.IsCurrent).Key == model.SelectedWallpaper!.Key,
       "Private playlist did not start on the selected last card. " + model.Message);
     clock.Advance(17); await model.TickPlaylistAsync();
+    SetPinned(handle, true);
+    await Until(() => !Layered(handle) && !Visible(host.UnderlayHandle), token, "Pin did not park the playlist.");
+    model.RefreshStatus();
+    await model.TickPlaylistAsync();
+    clock.Advance(61); await model.TickPlaylistAsync();
+    Require(model.PlaylistRunning && model.WallpaperAutomaticallyPaused && !model.IsPaused && !model.WallpaperHasError &&
+      host.ActiveGeneration == generation && attempts == 1, "Pin stopped or advanced the playlist.");
+    SetPinned(handle, false);
+    await Until(() => Visible(host.UnderlayHandle) && host.AutomaticPauseReason is null, token, "Unpin did not restore the playlist.");
+    await model.TickPlaylistAsync();
     ShowWindow(handle, MinimizeWithoutActivation);
     await Until(() => NativeWallpaperWindows.IsIconic(handle) && !Visible(host.UnderlayHandle), token, "Minimize did not park the playlist.");
     model.RefreshStatus();

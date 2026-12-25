@@ -78,6 +78,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   private long _savedSelectionRevision;
   private long _messageRevision;
   private string? _shownHostError;
+  private bool _failedAfterApply;
   private string _clientStatus = "";
   private string _wallpaperStatus = "";
   private string? _activeWallpaperName;
@@ -412,6 +413,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     get => _applyState;
     private set
     {
+      if (value != WallpaperApplyState.Failed) _failedAfterApply = false;
       if (!Set(ref _applyState, value)) return;
       Changed(nameof(ClientHasError)); Changed(nameof(WallpaperHasError));
     }
@@ -947,7 +949,9 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   public Task TogglePauseAsync()
   {
     NotifyManualWallpaperAction();
-    return RunOperationAsync(() => _service.SetPausedAsync(!IsPaused, _lifetime.Token), IsPaused ? "壁纸已恢复。" : "壁纸已暂停。");
+    var resume = IsPaused;
+    return RunOperationAsync(() => _service.SetPausedAsync(!resume, _lifetime.Token), resume ? "壁纸已恢复。" : "壁纸已暂停。",
+      clearApplyFailure: resume && _failedAfterApply);
   }
   public Task RemoveAsync()
   {
@@ -1039,7 +1043,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     {
       _shownHostError = status.RuntimeError; SetMessage(status.RuntimeError, true);
       if (ApplyState == WallpaperApplyState.Succeeded)
-      { ApplyState = WallpaperApplyState.Failed; ApplyStatusText = "应用后出现问题"; }
+      { _failedAfterApply = true; ApplyState = WallpaperApplyState.Failed; ApplyStatusText = "应用后出现问题"; }
     }
     if (status.RuntimeError is null) _shownHostError = null;
   }
