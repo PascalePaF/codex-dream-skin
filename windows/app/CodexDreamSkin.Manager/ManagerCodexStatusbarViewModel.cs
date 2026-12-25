@@ -5,16 +5,15 @@ namespace CodexDreamSkin.Manager;
 
 internal sealed partial class ManagerViewModel
 {
-  private CodexStatusbarRuntime? _codexStatusbar;
-  private StatusbarPriceSync? _priceSync;
-  public string StatusbarPriceLabel => _priceSync?.Label ?? "开启状态栏后，每天自动核对一次 OpenAI 公开价格。";
-  public bool CanRefreshStatusbarPrices => _priceSync is { Busy: false };
-  internal void RefreshStatusbarPrices() => _ = _priceSync?.RefreshAsync(force: true);
-  private string _codexStatusbarState = "已关闭", _codexStatusbarSummary = "";
+  private StatusbarSession? _codexStatusbar;
+  private StatusbarDisplay _statusbarDisplay = StatusbarDisplay.Off;
   private CodexStatusbarPreferences StatusbarOptions => _settings.CodexStatusbar ?? new();
-  public string StatusbarState => _codexStatusbar == null && StatusbarEnabled ? "等待 Codex 窗口" : _codexStatusbarState;
-  public string StatusbarSummary => _codexStatusbarSummary;
-  public StatusbarPreviewReading StatusbarPreview { get; private set; } = StatusbarPreviewReading.Example;
+  public string StatusbarPriceLabel => _statusbarDisplay.PriceLabel;
+  public bool CanRefreshStatusbarPrices => _statusbarDisplay.CanRefresh;
+  internal void RefreshStatusbarPrices() => _codexStatusbar?.RefreshPrices();
+  public string StatusbarState => _codexStatusbar == null && StatusbarEnabled ? "等待 Codex 窗口" : _statusbarDisplay.State;
+  public string StatusbarSummary => _statusbarDisplay.Summary;
+  public StatusbarPreviewReading StatusbarPreview => _statusbarDisplay.Preview;
   public StatusbarAppearance StatusbarAppearance => StatusbarOptions.Appearance;
   public bool ShowStatusbarOffer => _settings.StatusbarPromptPending && !StatusbarEnabled;
 
@@ -59,48 +58,28 @@ internal sealed partial class ManagerViewModel
 
   internal void InitializeCodexStatusbar()
   {
-    if (_codexStatusbar != null) return;
-    _codexStatusbar = new CodexStatusbarRuntime(Dispatcher.CurrentDispatcher, (status, summary, preview) =>
-    {
-      if (status != _codexStatusbarState) { _codexStatusbarState = status; Changed(nameof(StatusbarState)); }
-      if (summary != _codexStatusbarSummary) { _codexStatusbarSummary = summary; Changed(nameof(StatusbarSummary)); }
-      if (preview != StatusbarPreview) { StatusbarPreview = preview; Changed(nameof(StatusbarPreview)); }
-    });
+    if (_disposed || _codexStatusbar != null) return;
+    _codexStatusbar = new(
+      changed => new CodexStatusbarRuntime(Dispatcher.CurrentDispatcher, changed),
+      changed => new StatusbarPriceSync(new StatusbarPriceFeed(Path.Combine(_service.NativeDataRoot, "statusbar-pricing.json")), changed),
+      UpdateStatusbarDisplay);
     _codexStatusbar.Update(StatusbarOptions);
-    SyncStatusbarPrices();
   }
 
-  private void SyncStatusbarPrices()
+  private void UpdateStatusbarDisplay(StatusbarDisplay display)
   {
-    if (_codexStatusbar == null) return;
-    if (StatusbarEnabled)
-    {
-      if (_priceSync != null) return;
-      var feed = new StatusbarPriceFeed(Path.Combine(_service.NativeDataRoot, "statusbar-pricing.json"));
-      _priceSync = new StatusbarPriceSync(feed, PriceChanged);
-      _ = _priceSync.RefreshAsync();
-    }
-    else
-    {
-      _priceSync?.Dispose();
-      _priceSync = null;
-      PriceChanged();
-    }
-  }
-
-  private void PriceChanged()
-  {
-    if (_codexStatusbar != null)
-    {
-      _codexStatusbar.Prices = _priceSync?.Catalog ?? StatusbarPriceCatalog.Bundled;
-      _codexStatusbar.PriceSource = _priceSync?.DetailSource;
-    }
-    Changed(nameof(StatusbarPriceLabel));
-    Changed(nameof(CanRefreshStatusbarPrices));
+    var previous = _statusbarDisplay;
+    _statusbarDisplay = display;
+    if (display.State != previous.State) Changed(nameof(StatusbarState));
+    if (display.Summary != previous.Summary) Changed(nameof(StatusbarSummary));
+    if (display.Preview != previous.Preview) Changed(nameof(StatusbarPreview));
+    if (display.PriceLabel != previous.PriceLabel) Changed(nameof(StatusbarPriceLabel));
+    if (display.CanRefresh != previous.CanRefresh) Changed(nameof(CanRefreshStatusbarPrices));
   }
 
   private void SetStatusbar(CodexStatusbarPreferences next, [CallerMemberName] string property = "")
   {
+    if (_disposed) return;
     bool decision = property == nameof(StatusbarEnabled) && _settings.StatusbarPromptPending;
     if (StatusbarOptions == next && !decision) return;
     try
@@ -113,16 +92,15 @@ internal sealed partial class ManagerViewModel
       Changed(property);
       if (decision) Changed(nameof(ShowStatusbarOffer));
       _codexStatusbar?.Update(next);
-      if (property == nameof(StatusbarEnabled)) SyncStatusbarPrices();
+      if (_codexStatusbar is null && property == nameof(StatusbarEnabled)) Changed(nameof(StatusbarState));
     }
     catch (Exception error) { Changed(property); ReportError(error); }
   }
 
   internal void DisposeCodexStatusbar()
   {
-    _priceSync?.Dispose();
-    _priceSync = null;
     _codexStatusbar?.Dispose();
     _codexStatusbar = null;
+    _statusbarDisplay = StatusbarDisplay.Off;
   }
 }

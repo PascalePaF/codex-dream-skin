@@ -21,7 +21,7 @@ internal sealed partial class ManagerViewModel
     set
     {
       if (_disposed || !CanSetManualPlayback || value == LowGpuPlayback) return;
-      ChangeSettings(s => s.LowGpuPlayback = value, nameof(LowGpuPlayback), invalidatePlaylist: false);
+      ChangeSettings(s => s.LowGpuPlayback = value, nameof(LowGpuPlayback));
       InitializePlaybackPolicy();
     }
   }
@@ -31,7 +31,7 @@ internal sealed partial class ManagerViewModel
     set
     {
       if (_disposed || value == AdaptivePlayback) return;
-      ChangeSettings(s => s.AdaptivePlayback = value, nameof(AdaptivePlayback), invalidatePlaylist: false);
+      ChangeSettings(s => s.AdaptivePlayback = value, nameof(AdaptivePlayback));
       Changed(nameof(CanSetManualPlayback));
       InitializePlaybackPolicy();
     }
@@ -107,7 +107,8 @@ internal sealed partial class ManagerViewModel
     get => _settings.GenerationIdleSeconds;
     set { if (value is >= 15 and <= 3600 && value != GenerationIdleSeconds) ChangeAutoRenderSettings(s => s.GenerationIdleSeconds = value, nameof(GenerationIdleSeconds)); }
   }
-  internal void NotifyMaintenanceAvailability() => Changed(nameof(CanManageCache));
+  private bool _canManageCache = true;
+  internal void NotifyMaintenanceAvailability() => Set(ref _canManageCache, CanManageCache, nameof(CanManageCache));
   internal Task WaitForCacheMaintenanceAsync(CancellationToken token) => Volatile.Read(ref _cacheIdle).Task.WaitAsync(token);
   private static TaskCompletionSource CompletedCacheSignal()
   { var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); signal.SetResult(); return signal; }
@@ -122,7 +123,7 @@ internal sealed partial class ManagerViewModel
   private async Task<string[]> CacheProtectionAsync(CancellationToken token)
   {
     var settings = CloneSettings();
-    var items = await _loadLibrary(settings.LibraryPath, "", token);
+    var items = await _library.ReadCatalogAsync(settings.LibraryPath, "", token);
     return settings.LocalWallpaperPaths.Concat(settings.WallpaperEngineImports.Select(reference => reference.RenderedImagePath ?? ""))
       .Concat(settings.WallpaperEngineImports.Select(reference => reference.RenderedVideoPath ?? ""))
       .Concat(items.Select(item => item.Path)).Concat(Wallpapers.Select(card => card.Item.Path))
@@ -195,7 +196,7 @@ internal sealed partial class ManagerViewModel
     {
       var protectedPaths = await CacheProtectionAsync(_lifetime.Token);
       var result = await _service.CleanCacheAsync(protectedPaths, _autoRenderMonitor, _lifetime.Token,
-        approved, _store.VerifyCacheBaseline);
+        approved, _preferences.VerifyCacheBaseline);
       CacheNotice($"已清理 {result.DeletedFiles} 个文件，释放 {Size(result.FreedBytes)}。跳过 {result.SkippedFiles} 个占用中或已变化的文件。");
     }
     catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }

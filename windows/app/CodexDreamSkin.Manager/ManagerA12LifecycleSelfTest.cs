@@ -18,6 +18,10 @@ internal static class ManagerA12LifecycleSelfTest
     try
     {
       SynchronizationContext.SetSynchronizationContext(null);
+      ManagerModuleSelfTest.RunAsync(Path.Combine(root, "modules")).GetAwaiter().GetResult();
+      report.Add("PASS settings rollback, isolated listings, statusbar ownership and playback outcomes");
+      StablePoll(runtime, Path.Combine(root, "stable-status"));
+      report.Add("PASS stable playback polls emit no property changes or library scans");
       MissingVideo(runtime, Path.Combine(root, "missing-video")).GetAwaiter().GetResult();
       report.Add("PASS held generated-video lookup blocks cleanup and update reservation / no scan or deletion / missing result releases guards / later real private-cache cleanup succeeds");
       CancelledPreview(runtime, Path.Combine(root, "preview-cancel")).GetAwaiter().GetResult();
@@ -39,6 +43,18 @@ internal static class ManagerA12LifecycleSelfTest
       foreach (var path in Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories)) SettingsStore.EnsureNoReparsePoints(path);
       Directory.Delete(root, recursive: true);
     }
+  }
+
+  private static void StablePoll(RuntimeProvisioner runtime, string root)
+  {
+    using var fixture = new Fixture(runtime, root);
+    var model = fixture.Model;
+    model.RefreshStatus();
+    var changes = new List<string?>();
+    model.PropertyChanged += (_, args) => changes.Add(args.PropertyName);
+    for (int i = 0; i < 10; i++) model.RefreshStatus();
+    Require(changes.Count == 0 && fixture.Scans == 0, "Redundant status polling: " + string.Join(", ", changes));
+    fixture.AssertSettings(); fixture.AssertNoNativeCalls();
   }
 
   private static async Task MissingVideo(RuntimeProvisioner runtime, string root)

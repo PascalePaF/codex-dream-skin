@@ -1,37 +1,5 @@
 namespace CodexDreamSkin.Manager;
 
-internal enum LibraryKindFilter { All, Image, Video, Scene }
-internal enum LibraryOriginFilter { All, Local, WallpaperEngine }
-internal enum LibrarySortOrder { Newest, Name, Largest }
-
-internal static class LibraryQuery
-{
-  internal static bool MatchesKind(WallpaperItem item, LibraryKindFilter kind) => kind switch
-  {
-    LibraryKindFilter.All => true, LibraryKindFilter.Image => item.Kind == WallpaperKind.Image,
-    LibraryKindFilter.Video => item.Kind == WallpaperKind.Video, LibraryKindFilter.Scene => item.Kind == WallpaperKind.Scene,
-    _ => false
-  };
-  internal static bool MatchesOrigin(WallpaperItem item, LibraryOriginFilter origin) =>
-    origin == LibraryOriginFilter.All || (origin == LibraryOriginFilter.WallpaperEngine) == (item.Source == WallpaperSource.WallpaperEngine);
-
-  internal static IEnumerable<WallpaperItem> Apply(IEnumerable<WallpaperItem> items, LibraryKindFilter kind,
-    LibraryOriginFilter origin, LibrarySortOrder sort, bool favoritesOnly, IReadOnlyCollection<string> favorites)
-  {
-    var favoriteKeys = favorites.ToHashSet(StringComparer.OrdinalIgnoreCase);
-    var result = items.Where(item => MatchesKind(item, kind) && MatchesOrigin(item, origin) &&
-      (!favoritesOnly || favoriteKeys.Contains(WallpaperLibraryState.KeyFor(item))));
-    return sort switch
-    {
-      LibrarySortOrder.Name => result.OrderBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase).ThenBy(item => item.Path, StringComparer.OrdinalIgnoreCase),
-      LibrarySortOrder.Largest => result.OrderByDescending(item => item.Length).ThenBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase)
-        .ThenBy(item => item.Path, StringComparer.OrdinalIgnoreCase),
-      _ => result.OrderByDescending(item => item.LastWriteTime).ThenBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase)
-        .ThenBy(item => item.Path, StringComparer.OrdinalIgnoreCase),
-    };
-  }
-}
-
 internal sealed partial class ManagerViewModel
 {
   private LibraryKindFilter _kindFilter;
@@ -47,7 +15,7 @@ internal sealed partial class ManagerViewModel
     set
     {
       if (_disposed || IsUpdateReserved || !Enum.IsDefined(value) || value == SortOrder) return;
-      ChangeSettings(settings => settings.LibrarySort = value, nameof(SortOrder), invalidatePlaylist: false);
+      ChangeSettings(settings => settings.LibrarySort = value, nameof(SortOrder));
       if (SortOrder != value) return;
       PlaylistSortChanged();
       QueryChanged();

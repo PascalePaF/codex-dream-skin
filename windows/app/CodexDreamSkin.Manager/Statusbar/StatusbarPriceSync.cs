@@ -4,7 +4,7 @@ using System.Windows.Threading;
 namespace CodexDreamSkin.Manager;
 
 // Lives on the manager dispatcher, independent of polling the foreground conversation.
-internal sealed class StatusbarPriceSync : IDisposable
+internal sealed class StatusbarPriceSync : IStatusbarPrices
 {
   private readonly StatusbarPriceFeed _feed;
   private readonly Action _changed;
@@ -12,10 +12,10 @@ internal sealed class StatusbarPriceSync : IDisposable
   private readonly CancellationTokenSource _stop = new();
   private StatusbarPriceSnapshot? _snapshot;
   private bool _disposed;
-  internal StatusbarPriceCatalog Catalog { get; private set; } = StatusbarPriceCatalog.Bundled;
-  internal bool Busy { get; private set; }
-  internal string Label { get; private set; } = "";
-  internal string DetailSource { get; private set; } = "内置 · 2026-12-12";
+  public StatusbarPriceCatalog Catalog { get; private set; } = StatusbarPriceCatalog.Bundled;
+  public bool Busy { get; private set; }
+  public string Label { get; private set; } = "";
+  public string DetailSource { get; private set; } = "内置 · 2026-12-12";
 
   internal StatusbarPriceSync(StatusbarPriceFeed feed, Action changed)
   {
@@ -33,7 +33,7 @@ internal sealed class StatusbarPriceSync : IDisposable
     if (!Catalog.SameRates(snapshot.Catalog)) Catalog = snapshot.Catalog;
   }
 
-  internal async Task RefreshAsync(bool force = false)
+  public async Task RefreshAsync(bool force = false)
   {
     if (_disposed || Busy) return;
     _timer.Stop();

@@ -29,8 +29,7 @@ internal sealed partial class ManagerViewModel
     // Reference resolution may prune stale entries from its argument. Never
     // allow a scan for export/preview to change the pending or live settings.
     var scan = _loadPlaylistLibrary(snapshot.LibraryPath, null, token);
-    var references = snapshot.WallpaperEngineImports.Count == 0 && snapshot.LocalWallpaperPaths.Count == 0
-      ? Task.FromResult(Array.Empty<WallpaperItem>()) : ReadLibraryReferencesAsync(snapshot, null, token);
+    var references = ReadLibraryReferencesAsync(snapshot, null, token);
     await Task.WhenAll(scan, references).ConfigureAwait(false);
     token.ThrowIfCancellationRequested();
     return WallpaperLibraryState.Filter(snapshot, scan.Result.Concat(references.Result), WallpaperLibraryState.AllGroupId);
@@ -54,8 +53,7 @@ internal sealed partial class ManagerViewModel
       var profiles = MigrationProfiles(out _);
       return await Task.Run(async () =>
       {
-        var settings = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.SerializeToUtf8Bytes(source))
-          ?? throw new InvalidDataException("无法读取壁纸库配置。");
+        var settings = ManagerSettingsSession.Copy(source);
         var library = await MigrationCatalogAsync(source, token);
         var file = await WallpaperMigration.ExportAsync(settings, profiles, library, token);
         WallpaperMigration.Write(path, file, token);
@@ -75,7 +73,7 @@ internal sealed partial class ManagerViewModel
         var file = WallpaperMigration.Read(path);
         // Use an independent store so another settings save (inside this
         // manager too) invalidates the stored preview instead of rebasing it.
-        var destination = new SettingsStore(_store.SettingsPath);
+        var destination = new SettingsStore(_preferences.SettingsPath);
         var target = destination.Load();
         if (!JsonSerializer.SerializeToUtf8Bytes(snapshot).AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(target)))
           throw StaleMigration();
@@ -122,7 +120,7 @@ internal sealed partial class ManagerViewModel
       if (_disposed || _stoppingGeneration) return result;
       try
       {
-        _settings = _store.Load();
+        _preferences.Reload();
         _playlistSettingsVersion++;
         if (plan.Parameters > 0) AdoptMigratedParameters(plan.Profiles);
         if (style)

@@ -17,7 +17,7 @@ internal sealed record StatusbarPreviewReading(string Speed, string Cache, doubl
 }
 
 /// <summary>Runs only while explicitly enabled and reads the visible conversation on a worker.</summary>
-internal sealed class CodexStatusbarRuntime : IDisposable
+internal sealed class CodexStatusbarRuntime : IStatusbarSurface
 {
   private readonly Dispatcher _dispatcher;
   private readonly Action<string, string, StatusbarPreviewReading> _changed;
@@ -26,15 +26,20 @@ internal sealed class CodexStatusbarRuntime : IDisposable
   private CodexStatusbarPreferences _options = new();
   private StatusbarFrame _last = Idle("已关闭");
   private readonly StatusbarDashboardCache _dashboard = new();
-  internal volatile StatusbarPriceCatalog Prices = StatusbarPriceCatalog.Bundled;
-  internal string? PriceSource { set => _dashboard.PriceSource = value; }
+  private volatile StatusbarPriceCatalog _prices = StatusbarPriceCatalog.Bundled;
   private int _shownRoute;
   private bool _disposed;
 
   internal CodexStatusbarRuntime(Dispatcher dispatcher, Action<string, string, StatusbarPreviewReading> changed)
   { _dispatcher = dispatcher; _changed = changed; }
 
-  internal void Update(CodexStatusbarPreferences options)
+  public void SetPrices(StatusbarPriceCatalog catalog, string? source)
+  {
+    _prices = catalog;
+    _dashboard.PriceSource = source;
+  }
+
+  public void Update(CodexStatusbarPreferences options)
   {
     if (_disposed) return;
     _options = options;
@@ -163,7 +168,7 @@ internal sealed class CodexStatusbarRuntime : IDisposable
             try
             {
               source ??= new CodexStatusbarSource(token, windows, readers);
-              source.Prices = Prices;
+              source.Prices = _prices;
               return source.ReadForHeader(currentTitle, currentWindow);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or

@@ -102,7 +102,7 @@ internal sealed partial class ManagerViewModel
     try
     {
       if (preset == WallpaperColorPreset.Auto && card.Thumbnail is null)
-        await EnsureThumbnailAsync(card, priority: true);
+        await _thumbnails.EnsureThumbnailAsync(card, priority: true);
       if (_disposed || request != _presetRequest || _draftRevision != revision ||
           card.ThumbnailRevision != thumbnailRevision || !ReferenceEquals(card, SelectedWallpaper)) return;
       var next = WallpaperColorPresets.Build(_draft, preset, card.Thumbnail as BitmapSource);
