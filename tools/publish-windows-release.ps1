@@ -5,6 +5,7 @@ param(
   [Parameter(Mandatory)][string]$Version,
   [switch]$Publish,
   [switch]$Resume,
+  [string]$WaitForRelease,
   [string]$ArtifactArchive,
   [string]$StorageRoot = 'D:\EnglishDownloadInstallPath\Codex-Dynamic-Skin'
 )
@@ -18,6 +19,9 @@ $repo = 'PascalePaF/codex-dream-skin'
 $url = "https://github.com/$repo"
 $root = Assert-SkinLocalPath $StorageRoot
 $key = Get-SkinReleaseKey $Version
+if ($WaitForRelease -and ($Resume -or !$Publish -or (Get-SkinReleaseKey $WaitForRelease) -cge $key)) {
+  throw 'WaitForRelease requires a new publication after an earlier version.'
+}
 
 function Invoke-ReleaseGit {
   $result = git -C "$PSScriptRoot\.." @args
@@ -88,10 +92,35 @@ if (!$Resume) {
   if (Invoke-ReleaseGit status --porcelain) { throw 'Commit changes and review the entire outgoing diff first.' }
   $main = (Get-ReleaseApi commits/main).sha
   Invoke-ReleaseGit merge-base --is-ancestor $main $commit
+  if ($WaitForRelease -and ((Invoke-ReleaseGit show "$($main):VERSION") -cne $WaitForRelease -or
+      (Invoke-ReleaseGit rev-parse --verify "refs/tags/$WaitForRelease^{commit}") -cne $main)) {
+    throw 'Previous product tag must identify the reviewed main commit.'
+  }
   if ($key -cle (Get-SkinReleaseKey (Invoke-ReleaseGit show "$($main):VERSION"))) { throw 'No version increase on main.' }
   if (Invoke-ReleaseGit ls-remote origin "refs/tags/$Version") { throw 'Remote tag exists. Check it and use -Resume.' }
   & "$PSScriptRoot\test-release-checks.ps1" -Parent "$root\BuildCache\scratch"
   & "$PSScriptRoot\build-windows-local.ps1" -StorageRoot $root -RunTests
+  # Allow local regression to overlap the previous CI run. Neither the new tag
+  # nor main can advance while that publication is incomplete.
+  if ($WaitForRelease) {
+    Write-Host "Waiting for the previous public release $WaitForRelease"
+    $until = [datetime]::UtcNow.AddMinutes(45)
+    do {
+      $prior = Get-ReleaseApi releases/latest
+      if ((Get-SkinReleaseKey $prior.tag_name) -cgt (Get-SkinReleaseKey $WaitForRelease)) {
+        throw 'A different version has already been published.'
+      }
+      if ($prior.tag_name -ceq $WaitForRelease) { break }
+      if ([datetime]::UtcNow -ge $until) { throw 'Previous release not confirmed. No push was attempted.' }
+      Start-Sleep -Seconds 30
+    } while ($true)
+    if ($prior.draft -or $prior.prerelease -or !$prior.published_at -or $prior.target_commitish -cne $main -or
+        $prior.assets.Count -ne 3 -or @($prior.assets | Where-Object state -cne 'uploaded').Count -gt 0 -or
+        (Get-ReleaseApi commits/main).sha -cne $main) {
+      throw 'The previous release or its source changed during testing.'
+    }
+    $latest = $prior.tag_name
+  }
   if ((Invoke-ReleaseGit rev-parse HEAD) -cne $commit -or (Invoke-ReleaseGit status --porcelain)) { throw 'Source changed while testing.' }
   if (!(Invoke-ReleaseGit tag --list $Version)) { Invoke-ReleaseGit tag -a $Version $commit -m "codex dream skin $Version" }
 }
