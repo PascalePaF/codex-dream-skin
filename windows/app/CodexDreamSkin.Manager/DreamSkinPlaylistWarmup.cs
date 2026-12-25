@@ -86,7 +86,7 @@ internal sealed partial class DreamSkinService
     if (WallpaperVideoEncoder.GetPlaybackInfo(source) is not { } info) return false;
     // Keep the tier identical to the first-frame cache lookup, including
     // any adaptive override that depends on the incoming video's metadata.
-    var lowGpu = playback.Reduced;
+    var lowGpu = WallpaperPlaybackSizing.UseReducedSize(playback.Reduced, playback.Adaptive, info.HighMemoryDecode);
     var allowMutedAudio = WallpaperPlaybackSizing.AllowMutedAudio(presentation, lowGpu);
     if (info.HasAudio && !allowMutedAudio) return false;
     var target = WallpaperPlaybackSizing.Choose(info.Size, playback.Viewport, presentation, lowGpu);
