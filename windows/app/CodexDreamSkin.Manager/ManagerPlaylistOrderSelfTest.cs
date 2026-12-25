@@ -261,6 +261,49 @@ internal static class ManagerPlaylistOrderSelfTest
         "Restoring the host consumed or reordered the next playlist member.");
       report.Add("PASS lost host reopens the same submitted wallpaper and preserves 22 seconds and the next member");
       Pump(model.ThumbnailsReady);
+      model.StopPlaylist();
+      model.PreviewPlaybackGroupId = group.Id;
+      WaitForGroup();
+      var all = names.Select(path => model.Wallpapers.Single(card => card.Key == path)).ToArray();
+      var target = model.Groups.Single(g => g.Id == small.Id);
+      model.PreviewPlaybackGroupId = target.Id;
+      WaitForGroup();
+      model.SelectPlaylistMembers(true);
+      model.PlaylistEntries.Single(row => row.Key == names[3]).Included = false;
+      Pump(model.RemoveFromGroupAsync(all[1], target)); WaitForGroup();
+      Require(model.PlaylistEntries.Count == 2 && model.PlaylistEntries.Count(row => row.Included) == 1,
+        "A group edit unexpectedly expanded the explicit subset.");
+      model.PlaylistEntries.Single(row => row.Key == names[3]).Included = true;
+      Start(PlaylistMode.Loop, names[3]);
+      Require(store.Load().GroupPlaylists[target.Id].Members is null,
+        "Removed member kept the last checkbox from following future group additions.");
+      Pump(model.AddToGroupAsync(all[2], target)); WaitForGroup();
+      Require(model.PlaylistEntries.Count == 3 && model.PlaylistEntries.All(row => row.Included),
+        "A new member did not follow checking the whole edited group.");
+      Next(); Next();
+      Require(host.Played.SequenceEqual(new[] { names[3], names[0], names[3] }),
+        "Editing the group changed the already submitted queue.");
+      model.StopPlaylist();
+      var offline = names[2] + ".offline";
+      Pump(model.ThumbnailsReady);
+      File.Move(names[2], offline);
+      try
+      {
+        model.PlaylistEntries.Single(row => row.Key == names[2]).Included = false;
+        WaitForGroup();
+        model.PlaylistEntries.Single(row => row.Key == names[0]).Included = false;
+        model.PlaylistEntries.Single(row => row.Key == names[0]).Included = true;
+      }
+      finally { File.Move(offline, names[2]); }
+      WaitForGroup();
+      Require(!model.PlaylistEntries.Single(row => row.Key == names[2]).Included,
+        "Temporarily unavailable unchecked item was silently opted in.");
+      model.PlaylistEntries.Single(row => row.Key == names[0]).Included = false;
+      Pump(model.AddToGroupAsync(all[1], target)); WaitForGroup();
+      Require(model.PlaylistEntries.Count == 4 && !model.PlaylistEntries.Single(row => row.Key == names[1]).Included,
+        "An explicit subset unexpectedly expanded to include a new item.");
+      Pump(model.ThumbnailsReady);
+      report.Add("PASS removed group member does not block follow-all, saved group grows, running queue and explicit subsets stay fixed");
       CheckVideoFailures(runtime, root, report);
     }
     catch (Exception error) { report.Add("FAIL " + error); throw; }
@@ -385,6 +428,15 @@ internal static class ManagerPlaylistOrderSelfTest
     Require(!model.PlaylistRunning && host.Attempted.Count == 1, "Repeat-one substituted an unrelated video.");
     report.Add("PASS no-fallback failure resumes, sequential ends, all-broken shuffle bounded, repeat-one never substitutes");
 
+    Begin(PlaylistMode.Loop); Tick(30);
+    Pump(model.TogglePauseAsync());
+    host.InterruptVideo(rollback: false);
+    model.RefreshStatus(); Tick(90);
+    Require(host.IsPaused && host.Attempted.Count == 2 && model.PlaylistRunning,
+      "A failure without a usable rollback overrode the user's earlier pause.");
+    Pump(model.TogglePauseAsync()); Tick();
+    Require(host.Played.SequenceEqual(paths.Take(3)), "Explicit resume did not skip the failed paused video.");
+
     Begin(PlaylistMode.Loop);
     host.RejectVideo = p => p == paths[3];
     model.SelectedWallpaper = model.Wallpapers.Single(c => c.Key == paths[3]);
@@ -408,6 +460,33 @@ internal static class ManagerPlaylistOrderSelfTest
       Require(host.Played.SequenceEqual(new[] { paths[0], paths[1], paths[0] }), "Two-card playlist lost its retry or cursor.");
     }
     report.Add("PASS two-card loop and shuffle keep the good video, wait a full interval, retry and continue");
+    foreach (var mode in new[] { PlaylistMode.Loop, PlaylistMode.Shuffle })
+    {
+      Begin(mode); Tick(30);
+      host.InterruptVideo(rollback: true);
+      model.RefreshStatus(); model.RefreshStatus(); Tick(29);
+      Require(!model.WallpaperHasError && model.ActivePlaybackSummary.Contains("当前播放") &&
+        model.ActivePlaybackSummary.Contains(service.ActiveSelection!.Name),
+        "The restored video still displayed a stale runtime error or stale queue label.");
+      Require(model.PlaylistRunning && host.Attempted.Count == 2 && model.ActivePlaylistRemaining == TimeSpan.FromSeconds(1) &&
+        model.Wallpapers.Single(card => card.IsCurrent).Key == paths[0] && service.ActiveSelection?.Path == paths[0],
+        $"{mode} failed to hold A after B broke mid-playback: {model.PlaylistStatus}.");
+      host.RejectVideo = _ => true;
+      Tick(); Tick(29);
+      Require(model.PlaylistRunning && host.Attempted.Count == 3 && host.Played.Count == 2 &&
+        model.ActivePlaylistRemaining == TimeSpan.FromSeconds(1), "A failed retry must wait another full interval.");
+      host.RejectVideo = null;
+      Tick(); Tick(30);
+      Require(host.Played.SequenceEqual(new[] { paths[0], paths[1], paths[1], paths[0] }),
+        "The recovered two-card queue did not continue past its retry.");
+      host.InterruptVideo(rollback: true);
+      Tick(); Pump(model.TogglePauseAsync()); Tick(90);
+      Require(model.PlaylistRunning && host.IsPaused && host.Attempted.Count == 5, "A retry ignored a manual pause.");
+      Pump(model.TogglePauseAsync());
+      model.StopPlaylistManually(); Tick(90);
+      Require(!model.PlaylistRunning && host.Attempted.Count == 5, "Stop did not cancel a late retry.");
+    }
+    report.Add("PASS late two-card rollback retains the visible item, deduplicates events, retries once per interval and respects pause/stop");
   }
   private static void Require(bool value, string why)
   {

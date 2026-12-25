@@ -149,7 +149,7 @@ internal sealed partial class ManagerViewModel
       if ((_requestedPlayback ?? _playback) is not { } active) return "";
       var group = Groups.FirstOrDefault(g => g.Id == active.Group)?.Name ?? "分组";
       var sort = active.Options.Mode is PlaylistMode.Sequential or PlaylistMode.Loop ? $" · {SortLabel(active.Sort)}" : "";
-      var recovering = active.RecoveryGeneration is not null || active.FailedKeys.Count > 0;
+      var recovering = (active.RecoveryGeneration is not null && active.HandledRollbackError is null) || active.FailedKeys.Count > 0;
       var state = _requestedPlayback is not null ? "等待开始" : recovering ? "等待恢复" :
         IsPaused || WallpaperAutomaticallyPaused ? "已暂停" : "当前播放";
       var detail = _requestedPlayback is not null || recovering ? _playlistStatus : active.Name;

@@ -558,12 +558,15 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     }
     catch (Exception exception)
     {
-      fallback?.Window.Dispose();
+      // If adoption already committed, Pause still owns the fallback.
+      if (fallback?.Window != _window) fallback?.Window.Dispose();
       LastError = "视频播放失败，壁纸已暂停。" + exception.Message;
       try
       {
         Pause();
-        if (video && fallback is null) VideoFailure = new(failedGeneration, !wasPaused);
+        // An unusable fallback and a missing one both need a replacement.
+        // Never grant automatic resume when the user had paused manually.
+        if (video) VideoFailure = new(failedGeneration, !wasPaused);
       }
       catch (Exception restoreError) { LastError += " " + restoreError.Message; }
     }

@@ -243,6 +243,18 @@ internal static class WallpaperLibraryState
     return result;
   }
 
+  // A missing file can hide an intentionally unchecked member of a named
+  // group. A check in the remaining rows must not silently opt that file in.
+  internal static bool CoversDeclaredGroup(AppSettings settings, string groupId, IReadOnlySet<string> selected)
+  {
+    if (groupId is AllGroupId or UngroupedGroupId) return true;
+    var declared = groupId == FavoritesGroupId ? settings.FavoriteWallpaperKeys :
+      settings.LibraryGroups.FirstOrDefault(g => g.Id == groupId)?.WallpaperKeys;
+    if (declared is null) return false;
+    var excluded = settings.ExcludedWallpaperKeys.ToHashSet(KeyComparer);
+    return declared.All(key => selected.Contains(key) || excluded.Contains(key));
+  }
+
   public static WallpaperLibraryGroup CreateGroup(AppSettings settings, string name)
   {
     Normalize(settings);

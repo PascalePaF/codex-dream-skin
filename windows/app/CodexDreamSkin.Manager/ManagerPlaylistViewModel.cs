@@ -317,9 +317,10 @@ internal sealed partial class ManagerViewModel
       ? new HashSet<string>(existing, StringComparer.OrdinalIgnoreCase)
       : _playlistEntries.Select(row => row.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
     if (include) members.Add(entry.Key); else members.Remove(entry.Key);
-    // Rechecking the last excluded card is equivalent to Select All. A
-    // snapshot of today's keys would silently exclude tomorrow's imports.
-    var all = include && members.Count == _playlistEntries.Count && _playlistEntries.All(row => members.Contains(row.Key));
+    // The panel lists the complete group even while the library is filtered.
+    // Ignore old checked keys from members removed since the draft was made.
+    var all = include && _playlistEntries.All(row => members.Contains(row.Key)) &&
+      PlaylistTargetId is { } group && WallpaperLibraryState.CoversDeclaredGroup(_settings, group, members);
     if (EditPlaylist(list => list.Members = all ? null : members.ToList())) entry.Mark(include);
     else entry.RestoreCheckbox();
     NotifyPlaylistAvailability();
@@ -356,9 +357,31 @@ internal sealed partial class ManagerViewModel
     // The exclusion set lives only until the next real successful switch.
     internal readonly HashSet<string> FailedKeys = new(StringComparer.OrdinalIgnoreCase);
     internal long? RecoveryGeneration;
+    internal string? HandledRollbackError;
     internal string? CoverKey;
     internal PlaylistPreview? Preview;
     internal WallpaperPresentation? DefaultParameters { get; init; }
+
+    // A failed start keeps the current frame. A decoder that fails later can
+    // restore a completely different generation, including its presentation.
+    // Re-anchor to that frame without overwriting the user's editor draft.
+    internal bool HoldSurvivor(WallpaperItem item, WallpaperPresentation presentation, string failed, long now)
+    {
+      var key = WallpaperLibraryState.KeyFor(item);
+      if (Options.Mode is not (PlaylistMode.Loop or PlaylistMode.Shuffle) ||
+          FailedKeys.Contains(key) || !Members.Contains(key, StringComparer.OrdinalIgnoreCase) ||
+          (RecoveryGeneration is null && !StringComparer.OrdinalIgnoreCase.Equals(key, CurrentKey))) return false;
+      CurrentKey = key;
+      CurrentParameters = presentation;
+      Name = item.Name;
+      Retry = Members.Length == 2 ? failed : null;
+      FailedKeys.Clear();
+      Remaining = DurationFor(key);
+      Stamp = now;
+      // Keep RecoveryGeneration latched until a new frame commits. The
+      // same fault can be reported repeatedly while this timer is running.
+      return true;
+    }
   }
   private sealed record PlaylistPreview(string Key, WallpaperPresentation Parameters, bool Save);
   private PlaylistPreview? _pendingPlaylistPreview;
@@ -555,24 +578,17 @@ internal sealed partial class ManagerViewModel
 
   private void SkipFailedVideo(PlaybackSession session, string key, string? name)
   {
-    var visible = _service.ActiveSelection is { } item ? WallpaperLibraryState.KeyFor(item) : null;
+    var current = _service.CurrentSelection;
+    var visible = current is null ? null : WallpaperLibraryState.KeyFor(current);
     session.CoverKey = null;
     session.Remaining = TimeSpan.Zero;
     session.FailedKeys.Add(key);
     if (session.Options.Mode == PlaylistMode.RepeatOne ||
         !session.Members.Any(k => !session.FailedKeys.Contains(k) && !StringComparer.OrdinalIgnoreCase.Equals(visible, k)))
     {
-      // A two-member loop can still have one good, visible item. Keep its
-      // decoder alive and wait a full interval before testing the next lap.
-      if (session.Options.Mode is PlaylistMode.Loop or PlaylistMode.Shuffle &&
-          session.RecoveryGeneration is null && visible is not null &&
-          StringComparer.OrdinalIgnoreCase.Equals(visible, session.CurrentKey) && !session.FailedKeys.Contains(visible))
+      if (current is not null && session.HoldSurvivor(current, _service.GetPresentation(), key, PlaylistClock.GetTimestamp()))
       {
-        // The failed slot is already consumed and must not be drawn twice.
-        if (session.Members.Length == 2) session.Retry = key;
-        session.FailedKeys.Clear();
-        session.Remaining = session.DurationFor(visible);
-        session.Stamp = PlaylistClock.GetTimestamp();
+        if (session.RecoveryGeneration is not null) session.HandledRollbackError = _service.PlaybackRollbackError;
         ApplyState = WallpaperApplyState.Succeeded;
         ApplyProgress = 100;
         ApplyStatusText = "已保留当前壁纸 · 下个间隔重试";
@@ -636,7 +652,7 @@ internal sealed partial class ManagerViewModel
       var next = cover ? session.CoverKey : reconnect ? session.CurrentKey :
         session.Retry is { } retry && eligible.ContainsKey(retry) ? retry :
         session.FailedKeys.Count > 0 ? session.Order.NextAfterFailure(keys, session.FailedKeys, visible) : session.Order.Next(keys);
-      session.Retry = null;
+      if (!reconnect) session.Retry = null;
       if (next is null)
       {
         EndPlaylistSession(session, keys.Length == 0 ? "分组没有可播放的壁纸" : "播放已结束"); return;
@@ -686,6 +702,7 @@ internal sealed partial class ManagerViewModel
       session.Name = item.Name;
       session.CoverKey = null;
       session.RecoveryGeneration = null;
+      session.HandledRollbackError = null;
       session.FailedKeys.Clear();
       if (!reconnect && !cover) session.Remaining = session.DurationFor(next);
       session.Stamp = PlaylistClock.GetTimestamp();

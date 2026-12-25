@@ -356,7 +356,8 @@ internal static class ManagerA14PlaylistSelfTest
       }
       finally { _gate = null; _concurrent--; }
     }
-    public void Pause() { IsPaused = IsActive; IsActive = false; }
+    // A decoder fault can invoke Pause again while manually paused.
+    public void Pause() { IsPaused |= IsActive; IsActive = false; }
     public void Resume() { IsActive = IsPaused; IsPaused = false; LastError = null; }
     public void SetReveal(int value) => Presentation = Presentation with { RevealPercent = value };
     public void Remove() { IsActive = false; IsPaused = false; ActiveGeneration = 0; _fallback = null; LastError = null; VideoFailure = null; }

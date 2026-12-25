@@ -1337,6 +1337,13 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     ClientRunning = status.CodexRunning;
     _runtimeStatusError = !string.IsNullOrWhiteSpace(status.RuntimeError);
     ReconcileFailedLook();
+    IsPaused = status.Paused; _hasWallpaper = status.WatcherRunning;
+    SyncPlayingWallpaper(status.RuntimeError);
+    // The decoder keeps its warning until a new commit. Only acknowledge the
+    // exact event for which this queue is now presenting a healthy fallback.
+    if (_runtimeStatusError && _playback is { HandledRollbackError: { } handled, RecoveryGeneration: { } generation } &&
+        handled == status.RuntimeError && _service.CurrentVideoFailure?.Generation == generation)
+      _runtimeStatusError = false;
     WallpaperAutomaticallyPaused = !string.IsNullOrWhiteSpace(status.AutomaticPauseReason);
     Changed(nameof(WallpaperHasError));
     ClientStatus = ClientHasError ? "Codex 连接异常" : status.CodexRunning ? "Codex 已打开" : "Codex 未打开";
@@ -1346,12 +1353,10 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     var hasName = !string.IsNullOrWhiteSpace(status.ActiveTheme) || !string.IsNullOrWhiteSpace(status.MediaPath);
     if (Set(ref _activeWallpaperName, hasName ? status.CurrentWallpaperLabel : null, nameof(ActiveWallpaperName)))
       Changed(nameof(CanCopyActiveWallpaperName));
-    IsPaused = status.Paused; _hasWallpaper = status.WatcherRunning;
-    SyncPlayingWallpaper(status.RuntimeError);
     RefreshParameterMatch();
     Changed(nameof(WallpaperRunning));
     ApplyAvailabilityChanged();
-    if (!IsApplying && !string.IsNullOrWhiteSpace(status.RuntimeError) && _shownHostError != status.RuntimeError)
+    if (!IsApplying && _runtimeStatusError && !string.IsNullOrWhiteSpace(status.RuntimeError) && _shownHostError != status.RuntimeError)
     {
       _shownHostError = status.RuntimeError; SetMessage(status.RuntimeError, true);
       if (ApplyState == WallpaperApplyState.Succeeded)
