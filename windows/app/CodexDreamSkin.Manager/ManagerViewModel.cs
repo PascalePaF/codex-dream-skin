@@ -794,7 +794,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
           SetMessage("当前壁纸已移出壁纸库或来源不可用，播放保持不变。");
           return false;
         }
-        BeginLibraryScope();
+        BeginLibraryScope(scope);
         Set(ref _searchText, scope.Search, nameof(SearchText));
         Set(ref _kindFilter, scope.Kind, nameof(KindFilter));
         Set(ref _originFilter, scope.Origin, nameof(OriginFilter));
@@ -813,6 +813,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     }
     catch (OperationCanceledException) { }
     catch (Exception error) { if (reportErrors && !token.IsCancellationRequested) ReportError(error); }
+    finally { if (!token.IsCancellationRequested) FinishLibraryScope(); }
     return false;
   }
 
@@ -1357,7 +1358,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     FinishSettingsEdit();
     if (FlushPresentationProfiles() is { } persistenceError) Program.AppendErrorLog(persistenceError);
     if (FlushEditorMemory() is { } editorFailure) Program.AppendErrorLog(editorFailure);
-    _disposed = true; StopPlaylist(); _playlistScan?.Cancel(); _lifetime.Cancel(); _library.Dispose();
+    _disposed = true; StopPlaylist(); _playlistScan?.Cancel(); _lifetime.Cancel(); _library.Dispose(); FinishLibraryScope();
     _service.SceneStillReady -= OnSceneStillReady;
     DisposeCodexStatusbar();
     _thumbnails.Dispose();

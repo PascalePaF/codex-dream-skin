@@ -17,8 +17,9 @@ internal sealed partial class ManagerViewModel
       if (_disposed || IsUpdateReserved || !Enum.IsDefined(value) || value == SortOrder) return;
       ChangeSettings(settings => settings.LibrarySort = value, nameof(SortOrder));
       if (SortOrder != value) return;
+      BeginLibraryScope();
       PlaylistSortChanged();
-      QueryChanged();
+      _ = ReloadLibraryAsync();
     }
   }
   public bool FavoritesOnly { get => _favoritesOnly; set { if (Set(ref _favoritesOnly, value)) QueryChanged(); } }

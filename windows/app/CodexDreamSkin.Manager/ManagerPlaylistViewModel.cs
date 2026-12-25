@@ -133,6 +133,7 @@ internal sealed partial class ManagerViewModel
     _playlistLoading = true; NotifyPlaylistAvailability();
     try
     {
+      await WaitForLibraryGroupAsync(groupId, scan.Token);
       var items = await LoadGroupForPlaybackAsync(groupId, scan.Token, SortOrder);
       scan.Token.ThrowIfCancellationRequested();
       if (groupId != PlaylistTargetId || !ReferenceEquals(_playlistScan, scan)) return;

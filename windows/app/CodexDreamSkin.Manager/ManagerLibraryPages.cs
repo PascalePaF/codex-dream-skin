@@ -44,10 +44,28 @@ internal sealed partial class ManagerViewModel
     return card;
   }
 
-  private void BeginLibraryScope()
+  // A complete listing can supply both views. Waiting is limited to the same
+  // group and only to the editor. Playback itself always verifies fresh media.
+  // SyncPlaylistWithLibrary cancels the editor request on success. A failed
+  // or filtered grid read releases the waiter to run its own complete scan.
+  private TaskCompletionSource? _completeGroupPending;
+  private Task WaitForLibraryGroupAsync(string groupId, CancellationToken token) =>
+    _completeGroupPending is { } pending && CurrentScope is { CompleteGroup: true } scope && scope.Group == groupId
+      ? pending.Task.WaitAsync(token) : Task.CompletedTask;
+
+  private void FinishLibraryScope()
+  {
+    var pending = _completeGroupPending;
+    _completeGroupPending = null;
+    pending?.TrySetResult();
+  }
+
+  private void BeginLibraryScope(LibraryScope? destination = null)
   {
     // Between typing a new query and receiving its results the previous cards
     // are still visible. Never let batch actions affect that previous scope.
+    if (_initialized && (destination ?? CurrentScope).CompleteGroup)
+      _completeGroupPending ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
     _libraryScopePending = true;
     ClearBatchSelection();
     Changed(nameof(CanSelectLibraryItems));

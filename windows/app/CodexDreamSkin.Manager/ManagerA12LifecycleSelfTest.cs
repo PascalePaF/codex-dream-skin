@@ -20,6 +20,8 @@ internal static class ManagerA12LifecycleSelfTest
       SynchronizationContext.SetSynchronizationContext(null);
       ManagerModuleSelfTest.RunAsync(Path.Combine(root, "modules")).GetAwaiter().GetResult();
       report.Add("PASS settings rollback, isolated listings, statusbar ownership and playback outcomes");
+      ManagerLibraryScanSelfTest.Run(runtime, Path.Combine(root, "paired-scans"));
+      report.Add("PASS one group or sort read, independent filtered editor, failure fallback and superseded requests");
       StablePoll(runtime, Path.Combine(root, "stable-status"));
       report.Add("PASS stable playback polls emit no property changes or library scans");
       MissingVideo(runtime, Path.Combine(root, "missing-video")).GetAwaiter().GetResult();
