@@ -1,5 +1,5 @@
 using System.ComponentModel;
-using System.Security.Cryptography;
+using static CodexDreamSkin.Manager.CacheFileHandles;
 using static CodexDreamSkin.Manager.WallpaperCacheMaintenance;
 
 namespace CodexDreamSkin.Manager;
@@ -108,22 +108,5 @@ internal sealed partial class WallpaperCacheMaintenance
     }
     catch (Exception error) when (error is Win32Exception or IOException or UnauthorizedAccessException)
     { return false; }
-  }
-
-  private static bool MatchesDigest(Stream input, string expected, CancellationToken token)
-  {
-    using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-    var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(64 * 1024);
-    try
-    {
-      int read;
-      while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
-      {
-        token.ThrowIfCancellationRequested();
-        hash.AppendData(buffer, 0, read);
-      }
-      return string.Equals(Convert.ToHexString(hash.GetHashAndReset()), expected, StringComparison.OrdinalIgnoreCase);
-    }
-    finally { System.Buffers.ArrayPool<byte>.Shared.Return(buffer); }
   }
 }

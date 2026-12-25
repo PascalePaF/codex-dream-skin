@@ -1,9 +1,7 @@
 using System.ComponentModel;
-using System.Runtime.InteropServices;
-using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using Microsoft.Win32.SafeHandles;
+using static CodexDreamSkin.Manager.CacheFileHandles;
 
 namespace CodexDreamSkin.Manager;
 
@@ -144,7 +142,9 @@ internal sealed partial class WallpaperCacheMaintenance
     // Deny ancestor renames while handle-based deletion is in progress. A
     // validated cache directory must not be moved outside the managed tree
     // between the final-path check and the disposition request.
-    using var directories = HoldDirectories(plan);
+    var candidates = plan.Entries.Where(entry => entry.Reclaimable);
+    foreach (var entry in candidates) ValidateOwnedPath(entry.Path, entry.Temporary);
+    using var directories = HoldParents(candidates.Select(entry => entry.Path));
     var deleted = new List<string>(); var skipped = new List<string>(); long freed = 0;
     foreach (var entry in plan.Entries)
     {
@@ -180,35 +180,6 @@ internal sealed partial class WallpaperCacheMaintenance
       { skipped.Add(entry.Path); }
     }
     return new(deleted.Count, freed, skipped.Count) { DeletedPaths = deleted, SkippedPaths = skipped };
-  }
-
-  private DirectoryHandles HoldDirectories(Plan plan)
-  {
-    var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-    foreach (var entry in plan.Entries.Where(entry => entry.Reclaimable))
-    {
-      ValidateOwnedPath(entry.Path, entry.Temporary);
-      for (var directory = new DirectoryInfo(Path.GetDirectoryName(entry.Path)!); directory is not null; directory = directory.Parent)
-        paths.Add(directory.FullName);
-    }
-    var handles = new DirectoryHandles();
-    try
-    {
-      foreach (var path in paths.OrderBy(path => path.Length))
-      {
-        SettingsStore.EnsureNoReparsePoints(path);
-        var handle = CreateFile(LocalStoragePath.ForHandle(path), 0x80, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
-        if (handle.IsInvalid) { var error = Marshal.GetLastWin32Error(); handle.Dispose(); throw new Win32Exception(error); }
-        handles.Items.Add(handle); _ = Facts(handle, path, directory: true);
-      }
-      return handles;
-    }
-    catch { handles.Dispose(); throw; }
-  }
-  private sealed class DirectoryHandles : IDisposable
-  {
-    internal List<SafeFileHandle> Items { get; } = new();
-    public void Dispose() { foreach (var handle in Items) handle.Dispose(); }
   }
 
   private void ValidateOwnedPath(string path, bool temporary)
@@ -256,50 +227,4 @@ internal sealed partial class WallpaperCacheMaintenance
     if (entry is null || !entry.Reclaimable || entry.Temporary != temporary) return false;
     return maintenance.Delete(new(new(0, 0, 0, 0, entry.Length, 1), [entry], []), token).DeletedFiles == 1;
   }
-
-  private static string Local(string path)
-  {
-    if (string.IsNullOrWhiteSpace(path) || path.Length > 4096 || !Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal))
-      throw new InvalidDataException("缓存维护只接受完整的本地文件路径。");
-    return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-  }
-  private static SafeFileHandle Open(string path, bool delete)
-  {
-    var handle = CreateFile(LocalStoragePath.ForHandle(path), 0x80000000u | (delete ? 0x00010000u : 0u), 1, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
-    if (handle.IsInvalid) { var error = Marshal.GetLastWin32Error(); handle.Dispose(); throw new Win32Exception(error); }
-    return handle;
-  }
-  private static FileFacts Facts(SafeFileHandle handle, string expectedPath, bool directory = false)
-  {
-    if (!GetFileInformationByHandle(handle, out var facts)) throw new Win32Exception(Marshal.GetLastWin32Error());
-    var text = new StringBuilder(32768); var length = GetFinalPathNameByHandle(handle, text, text.Capacity, 0);
-    if (length == 0 || length >= text.Capacity) throw new IOException("无法确认缓存文件的最终位置。");
-    var actual = text.ToString(); if (actual.StartsWith(@"\\?\", StringComparison.Ordinal)) actual = actual[4..];
-    if (!Local(actual).Equals(Local(expectedPath), StringComparison.OrdinalIgnoreCase) || (facts.Attributes & 0x400) != 0 ||
-        ((facts.Attributes & 0x10) != 0) != directory)
-      throw new IOException("缓存路径已改变或包含链接，未执行清理。");
-    return new(((long)facts.SizeHigh << 32) | facts.SizeLow, ((long)facts.ModifiedHigh << 32) | facts.ModifiedLow,
-      facts.Volume, ((ulong)facts.IndexHigh << 32) | facts.IndexLow, facts.Links);
-  }
-  private static void MarkDeleted(SafeFileHandle handle)
-  {
-    var disposition = new Disposition { Delete = 1 };
-    if (!SetFileInformationByHandle(handle, 4, ref disposition, Marshal.SizeOf<Disposition>()))
-      throw new Win32Exception(Marshal.GetLastWin32Error());
-  }
-  private sealed record FileFacts(long Length, long Modified, uint Volume, ulong Identity, uint Links);
-  [StructLayout(LayoutKind.Sequential)] private struct FileInfoNative
-  {
-    public uint Attributes, CreatedLow, CreatedHigh, AccessLow, AccessHigh, ModifiedLow, ModifiedHigh,
-      Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
-  }
-  [StructLayout(LayoutKind.Sequential)] private struct Disposition { public byte Delete; }
-  [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
-  private static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
-  [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
-  private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInfoNative info);
-  [DllImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", CharSet = CharSet.Unicode, SetLastError = true)]
-  private static extern uint GetFinalPathNameByHandle(SafeFileHandle file, StringBuilder path, int length, uint flags);
-  [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
-  private static extern bool SetFileInformationByHandle(SafeFileHandle file, int kind, ref Disposition info, int length);
 }

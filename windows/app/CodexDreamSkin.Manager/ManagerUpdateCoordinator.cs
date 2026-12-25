@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net.Http;
 
 namespace CodexDreamSkin.Manager;
 
@@ -54,7 +55,7 @@ internal sealed class ManagerUpdateCoordinator : IDisposable
     {
       _installation = await Task.Run(() => ManagerUpdateProtocol.Inspect(_executable, _version, _stop.Token), _stop.Token);
       Directory.CreateDirectory(_installation.Cache); ManagerUpdateProtocol.Safe(_installation.Cache);
-      await Task.Run(() => ManagerUpdateProtocol.PruneInstalledDownloads(_installation, _stop.Token), _stop.Token);
+      await Task.Run(() => ManagerUpdateMaintenance.Run(_installation, _stop.Token), _stop.Token);
       var path = SchedulePath;
       if (File.Exists(path))
       {
@@ -125,21 +126,33 @@ internal sealed class ManagerUpdateCoordinator : IDisposable
       var now = _utcNow();
       if (manual && now.Ticks < _schedule.LastCheckUtcTicks + TimeSpan.FromMinutes(1).Ticks)
       { Change(Status with { Text = "刚刚检查过更新，请一分钟后重试。", Busy = false }); return; }
-      _schedule = _schedule with { LastCheckUtcTicks = now.Ticks, NextCheckUtcTicks = now.AddMinutes(30).Ticks };
+      // Persist the failure interval first. A failed download must not leave
+      // either a day-long success interval or a pending fast restart poll.
+      _schedule = _schedule with { LastCheckUtcTicks = now.Ticks, NextCheckUtcTicks = now.AddMinutes(30).Ticks, PendingVersion = null };
       PersistSchedule();
       Change(new("正在检查 GitHub 正式版本…", Busy: true));
       var available = await _client.CheckAsync(_version, _stop.Token);
       _available = available; _download = null;
-      _schedule = _schedule with { NextCheckUtcTicks = now.AddHours(24).Ticks, PendingVersion = available?.Version }; PersistSchedule();
       if (available is null)
-      { Change(new(_installationError is null ? "当前已是最新正式版本" : "当前已是最新正式版本；" + _installationError)); return; }
-      if (_installation is null)
-      { Change(new("发现新版本；" + _installationError, available.Version, Error: true)); return; }
-      Change(new("发现新版本，等待下载", available.Version, CanInstall: true));
-      if (_autoDownload && (manual || _autoCheck)) await DownloadAsync(_stop.Token);
+        Change(new(_installationError is null ? "当前已是最新正式版本" : "当前已是最新正式版本；" + _installationError));
+      else if (_installation is null)
+        Change(new("发现新版本；" + _installationError, available.Version, Error: true));
+      else
+      {
+        Change(new("发现新版本，等待下载", available.Version, CanInstall: true));
+        if (_autoDownload && (manual || _autoCheck)) await DownloadAsync(_stop.Token);
+      }
+      _schedule = _schedule with { NextCheckUtcTicks = now.AddHours(24).Ticks, PendingVersion = available?.Version };
+      PersistSchedule();
     }
     catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
-    catch (Exception error) { Change(new("更新检查未完成：" + SafeError(error), _available?.Version ?? "", Error: true)); }
+    catch (Exception error)
+    {
+      // TickAsync also considers installation on this same tick. Retire an
+      // incomplete or stale decision, leaving verified bytes for the next poll.
+      _available = null; _download = null;
+      Change(new("更新检查未完成：" + SafeError(error), Error: true));
+    }
     finally { _operation.Release(); }
   }
   private async Task DownloadAsync(CancellationToken token)
@@ -201,7 +214,14 @@ internal sealed class ManagerUpdateCoordinator : IDisposable
       Change(Status with { Text = "正在复核发布版本与安装身份…", Busy = true });
       var live = await _client.CheckAsync(_version, token);
       token.ThrowIfCancellationRequested();
-      if (live != _available) throw new IOException("发布资产已变化，请重新检查更新。");
+      if (live != _available)
+      {
+        _available = null; _download = null;
+        _schedule = _schedule with { NextCheckUtcTicks = _utcNow().AddMinutes(1).Ticks, PendingVersion = null };
+        PersistSchedule();
+        Change(new("发布资产已变化，未安装。请重新检查更新。", Error: true));
+        return;
+      }
       var current = await Task.Run(() => ManagerUpdateProtocol.Inspect(_executable, _version, token), token);
       if (current.Manifest.InstallationId != _installation.Manifest.InstallationId || current.ManifestSha256 != _installation.ManifestSha256)
         throw new IOException("安装目录已变化，自动更新已停止。");
@@ -325,8 +345,13 @@ internal sealed class ManagerUpdateCoordinator : IDisposable
   }
   private void Change(ManagerUpdateStatus status) { if (_disposed) return; Status = status; StatusChanged?.Invoke(this, EventArgs.Empty); }
   private void ReleaseReservation() { if (!_reserved) return; _reserved = false; _release(); }
-  private static string SafeError(Exception error) => error is OperationCanceledException ? "网络操作超时，请稍后重试。" :
-    error.Message.Length > 400 ? error.Message[..400] : error.Message;
+  private static string SafeError(Exception error) => error switch
+  {
+    OperationCanceledException => "网络操作超时，请稍后重试。",
+    HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests } => "GitHub 暂时限制检查频率，请稍后重试。",
+    HttpRequestException or HttpIOException => "暂时无法从 GitHub 获取更新，请稍后重试。",
+    _ => error.Message.Length > 400 ? error.Message[..400] : error.Message
+  };
   public async Task StopAsync()
   {
     _stop.Cancel();

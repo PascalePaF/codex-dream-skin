@@ -74,6 +74,10 @@ internal static class ManagerUpdateProtocol
   public static T Read<T>(string path, int limit = 32768)
   {
     Safe(path); using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+    return Read<T>(stream, limit);
+  }
+  internal static T Read<T>(FileStream stream, int limit = 32768)
+  {
     if (stream.Length is < 1 || stream.Length > limit) throw new InvalidDataException("更新记录大小无效。");
     using var document = JsonDocument.Parse(stream, new JsonDocumentOptions { MaxDepth = 12 });
     NoDuplicates(document.RootElement);
@@ -125,39 +129,17 @@ internal static class ManagerUpdateProtocol
   }
   public static string TicketPath(ManagerUpdateTicket ticket) => Child(Child(ticket.Root, "Updates"), "handoff-" + ticket.Id + ".json");
   public static string ReceiptPath(ManagerUpdateTicket ticket) => Child(Child(ticket.Root, "Updates"), "result-" + ticket.Id + ".json");
-  public static void PruneInstalledDownloads(ManagerUpdateInstallation installation, CancellationToken cancellation = default)
-  {
-    var root = Child(installation.Cache, "Downloads"); if (!Directory.Exists(root)) return;
-    foreach (var directory in Directory.EnumerateDirectories(root).Take(33))
-    {
-      cancellation.ThrowIfCancellationRequested();
-      try
-      {
-        Safe(directory); var recordPath = Child(directory, "download.json"); if (!File.Exists(recordPath)) continue;
-        var recordHash = Hash(recordPath); var record = Read<ManagerUpdateDownloadRecord>(recordPath);
-        if (record.Schema != 1 || !GitHubUpdateVersion.TryParse(record.Version, out var version) ||
-          version.CompareTo(GitHubUpdateVersion.Parse(installation.Manifest.Version)) > 0 || record.FileName != SetupName(record.Version) ||
-          !IsHash(record.Sha256) || record.Length is < 1 or > MaxSetupBytes ||
-          !string.Equals(DownloadPath(installation, record.Version, record.Sha256), Child(directory, record.FileName), StringComparison.OrdinalIgnoreCase)) continue;
-        var file = Child(directory, record.FileName);
-        Verify(file, record.Length, record.Sha256, cancellation); File.Delete(file);
-        if (Hash(recordPath) == recordHash) File.Delete(recordPath);
-        if (!Directory.EnumerateFileSystemEntries(directory).Any()) Directory.Delete(directory, recursive: false);
-      }
-      // A Setup that just started this manager may still hold its image open.
-      // Unknown, changed or locked files are retained; no recursive cleanup.
-      catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException) { }
-    }
-  }
+  internal static bool ValidTicket(ManagerUpdateTicket ticket) =>
+    ticket.Schema == 1 && Guid.TryParseExact(ticket.Id, "N", out _) && Guid.TryParseExact(ticket.InstallationId, "N", out _) &&
+    IsHash(ticket.ManifestSha256) && IsHash(ticket.SetupSha256) && ticket.SetupLength is >= 1 and <= MaxSetupBytes &&
+    ticket.ManagerPid > 0 && ticket.ManagerStartedUtcTicks > 0 &&
+    (ticket.PlaybackSha256 is null || IsHash(ticket.PlaybackSha256)) &&
+    GitHubUpdateVersion.TryParse(ticket.Version, out var next) && GitHubUpdateVersion.TryParse(ticket.PreviousVersion, out var old) && next.CompareTo(old) > 0;
   public static ManagerUpdateTicket ReadTicket(string path, string executingSetup, CancellationToken cancellation = default)
   {
     path = LocalPath(path);
     var ticket = Read<ManagerUpdateTicket>(path);
-    if (ticket.Schema != 1 || !Guid.TryParseExact(ticket.Id, "N", out _) || !Guid.TryParseExact(ticket.InstallationId, "N", out _) ||
-        !IsHash(ticket.ManifestSha256) || !IsHash(ticket.SetupSha256) || ticket.SetupLength is < 1 or > MaxSetupBytes ||
-        ticket.ManagerPid <= 0 || ticket.ManagerStartedUtcTicks <= 0 ||
-        (ticket.PlaybackSha256 is not null && !IsHash(ticket.PlaybackSha256)) ||
-        !GitHubUpdateVersion.TryParse(ticket.Version, out var next) || !GitHubUpdateVersion.TryParse(ticket.PreviousVersion, out var old) || next.CompareTo(old) <= 0 ||
+    if (!ValidTicket(ticket) ||
         ticket.CreatedUtcTicks < DateTime.UtcNow.AddMinutes(-15).Ticks || ticket.CreatedUtcTicks > DateTime.UtcNow.AddMinutes(1).Ticks ||
         !string.Equals(path, TicketPath(ticket), StringComparison.OrdinalIgnoreCase) ||
         !string.Equals(LocalPath(executingSetup), LocalPath(ticket.SetupPath), StringComparison.OrdinalIgnoreCase))

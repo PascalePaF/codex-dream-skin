@@ -7,7 +7,7 @@ namespace CodexDreamSkin.Manager;
 
 // Every HTTP response is supplied by a private handler. Dummy executable
 // bytes are never executed; launch/reservation callbacks are recording fakes.
-internal static class ManagerA12UpdateSelfTest
+internal static partial class ManagerA12UpdateSelfTest
 {
   internal static void Run(RuntimeProvisioner runtime)
   {
@@ -22,6 +22,9 @@ internal static class ManagerA12UpdateSelfTest
       Versions(); report.Add("PASS product A/B numeric ordering / complete versions / reject runtime and malformed versions");
       Metadata().GetAwaiter().GetResult(); report.Add("PASS fixed public repository / formal releases only / exact win-x64 asset / digest, size, duplicate and URL checks");
       Downloads(Path.Combine(root, "downloads")).GetAwaiter().GetResult(); report.Add("PASS in-memory download / two SHA-256 sources / atomic cache / corrupt, oversized, redirect and cancelled streams leave no executable");
+      RetryDownloads(Path.Combine(root, "retry")).GetAwaiter().GetResult(); report.Add("PASS bounded metadata, checksum and stream retries / fresh redirects / no retry on cancellation, rate limits, TLS or invalid bytes");
+      RecoverChecks(Path.Combine(root, "recovery")).GetAwaiter().GetResult(); report.Add("PASS failed check cooldown survives restart / withdrawn release invalidates handoff / verified cache reused after recovery");
+      MaintainUpdates(Path.Combine(root, "maintenance")).GetAwaiter().GetResult(); report.Add("PASS installed downloads and completed history / lock, age, playback, identity, tampering, unknown files and capacity safeguards");
       Protocol(Path.Combine(root, "protocol")); report.Add("PASS installed manifest identity and all owned digests / tamper, replay target, traversal, duplicate JSON and reparse refusal");
       Lifecycle(Path.Combine(root, "lifecycle")).GetAwaiter().GetResult(); report.Add("PASS disabled options / check throttle / deferred idle installation / verified handoff / cancellable stop never waits for Setup");
       CancelBeforeHandoff(Path.Combine(root, "handoff")).GetAwaiter().GetResult(); report.Add("PASS preferences changed during release recheck or reservation invalidate automatic handoff; explicit install still works");
@@ -137,7 +140,7 @@ internal static class ManagerA12UpdateSelfTest
     var oldRecord = ManagerUpdateProtocol.Child(Path.GetDirectoryName(oldPath)!, "download.json");
     ManagerUpdateProtocol.WriteNew(oldRecord, new ManagerUpdateDownloadRecord(1, "V1.0.0.A11", Path.GetFileName(oldPath), data.Length, digest));
     var unrelated = ManagerUpdateProtocol.Child(Path.GetDirectoryName(oldPath)!, "user-note.txt"); File.WriteAllText(unrelated, "preserve");
-    ManagerUpdateProtocol.PruneInstalledDownloads(install);
+    ManagerUpdateMaintenance.Run(install, default);
     Require(!File.Exists(oldPath) && !File.Exists(oldRecord) && File.ReadAllText(unrelated) == "preserve" && File.Exists(setup),
       "Cache cleanup removed unknown or pending files instead of only verified installed-version downloads.");
   }
@@ -242,6 +245,7 @@ internal static class ManagerA12UpdateSelfTest
     public object[] Releases;
     public bool ApiRedirect, BadSetup, BadChecksums, Oversized, HoldSetup;
     public Func<Task>? BeforeMetadata;
+    public Func<Uri, HttpResponseMessage?>? Intercept;
     public Uri? Redirect;
     public readonly TaskCompletionSource<bool> SetupEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public HttpFixture() { Releases = new object[] { Release("V1.0.0.A13") }; }
@@ -257,6 +261,7 @@ internal static class ManagerA12UpdateSelfTest
     {
       await Task.Yield(); cancellationToken.ThrowIfCancellationRequested();
       var uri = request.RequestUri!; Seen.Add(uri.AbsoluteUri);
+      if (Intercept?.Invoke(uri) is { } response) return response;
       if (uri == GitHubUpdateClient.ReleasesUri)
       {
         if (BeforeMetadata != null) await BeforeMetadata();

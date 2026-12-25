@@ -7,15 +7,20 @@ using System.Text.Json;
 namespace CodexDreamSkin.Manager;
 
 internal sealed record GitHubUpdateAsset(string Name, Uri Url, long Size, string Sha256);
-internal sealed record GitHubUpdateRelease(string Version, GitHubUpdateAsset Setup, GitHubUpdateAsset Checksums);
+internal sealed record GitHubUpdateRelease(string Version, GitHubUpdateAsset Setup, GitHubUpdateAsset Checksums)
+{
+  internal ManagerUpdateDownloadRecord Record => new(1, Version, Setup.Name, Setup.Size, Setup.Sha256);
+}
 
 internal sealed class GitHubUpdateClient : IDisposable
 {
   internal const string Repository = "PascalePaF/codex-dream-skin";
   internal static readonly Uri ReleasesUri = new("https://api.github.com/repos/" + Repository + "/releases?per_page=100");
   private readonly HttpClient _http;
-  public GitHubUpdateClient(HttpMessageHandler? handler = null)
+  private readonly Func<int, CancellationToken, Task> _retryDelay;
+  public GitHubUpdateClient(HttpMessageHandler? handler = null, Func<int, CancellationToken, Task>? retryDelay = null)
   {
+    _retryDelay = retryDelay ?? Task.Delay;
     _http = new HttpClient(handler ?? new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false,
       ConnectTimeout = TimeSpan.FromSeconds(12), PooledConnectionLifetime = TimeSpan.FromMinutes(5) })
       { Timeout = Timeout.InfiniteTimeSpan };
@@ -25,12 +30,15 @@ internal sealed class GitHubUpdateClient : IDisposable
   {
     var current = GitHubUpdateVersion.Parse(currentVersion);
     using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation); limit.CancelAfter(TimeSpan.FromSeconds(45));
-    using var request = new HttpRequestMessage(HttpMethod.Get, ReleasesUri);
-    request.Headers.Accept.ParseAdd("application/vnd.github+json");
-    request.Headers.Add("X-GitHub-Api-Version", "2022-11-28");
-    using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, limit.Token).ConfigureAwait(false);
-    RequireOk(response);
-    var bytes = await ReadBoundedAsync(response, 2 * 1024 * 1024, null, limit.Token).ConfigureAwait(false);
+    var bytes = await RetryNetworkAsync(async () =>
+    {
+      using var request = new HttpRequestMessage(HttpMethod.Get, ReleasesUri);
+      request.Headers.Accept.ParseAdd("application/vnd.github+json");
+      request.Headers.Add("X-GitHub-Api-Version", "2022-11-28");
+      using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, limit.Token).ConfigureAwait(false);
+      RequireOk(response);
+      return await ReadBoundedAsync(response, 2 * 1024 * 1024, null, limit.Token).ConfigureAwait(false);
+    }, limit.Token).ConfigureAwait(false);
     using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 24 });
     ManagerUpdateProtocol.NoDuplicates(document.RootElement);
     if (document.RootElement.ValueKind != JsonValueKind.Array || document.RootElement.GetArrayLength() > 100)
@@ -91,30 +99,39 @@ internal sealed class GitHubUpdateClient : IDisposable
           asset.Size < 1 || asset.Size > maximum || !ManagerUpdateProtocol.IsHash(asset.Sha256))
         throw new InvalidDataException("更新资产来源无效。");
     }
-    using var checksumResponse = await DownloadResponseAsync(release.Checksums.Url, token).ConfigureAwait(false);
-    var sums = await ReadBoundedAsync(checksumResponse, 65536, release.Checksums.Size, token).ConfigureAwait(false);
+    var sums = await RetryNetworkAsync(async () =>
+    {
+      using var response = await DownloadResponseAsync(release.Checksums.Url, token).ConfigureAwait(false);
+      return await ReadBoundedAsync(response, 65536, release.Checksums.Size, token).ConfigureAwait(false);
+    }, token).ConfigureAwait(false);
     if (Digest(sums) != release.Checksums.Sha256) throw new InvalidDataException("GitHub 校验清单摘要不一致。");
     var expected = ReadChecksum(sums, release.Setup.Name);
     if (expected != release.Setup.Sha256) throw new InvalidDataException("发布清单与 GitHub 的安装包摘要不一致。");
     var path = ManagerUpdateProtocol.DownloadPath(installation, release.Version, expected);
+    using var lease = ManagerUpdateMaintenance.Acquire(installation);
     if (File.Exists(path))
     { ManagerUpdateProtocol.Verify(path, release.Setup.Size, expected, token); RecordDownload(path, release); progress?.Report(100); return path; }
-    var directory = Path.GetDirectoryName(path)!; ManagerUpdateProtocol.Safe(directory); Directory.CreateDirectory(directory);
-    ManagerUpdateProtocol.Safe(directory);
-    BoundCache(ManagerUpdateProtocol.Child(installation.Cache, "Downloads"));
-    // A bounded cache does not remove unknown files or user data to make room.
-    var cacheFiles = Directory.EnumerateFiles(directory).Take(17).ToArray();
-    if (cacheFiles.Length > 16) throw new IOException("更新缓存包含过多未完成文件，请检查更新文件夹后重试。");
+    var created = ManagerUpdateMaintenance.PrepareDownload(installation, release, token);
+    try { return await RetryNetworkAsync(() => DownloadSetupAsync(path, release, progress, token), token).ConfigureAwait(false); }
+    catch
+    {
+      if (created) ManagerUpdateMaintenance.RemoveIfEmpty(Path.GetDirectoryName(path)!);
+      throw;
+    }
+  }
+  private async Task<string> DownloadSetupAsync(string path, GitHubUpdateRelease release, IProgress<double>? progress, CancellationToken token)
+  {
+    var directory = Path.GetDirectoryName(path)!;
     var temporary = ManagerUpdateProtocol.Child(directory, ".download-" + Guid.NewGuid().ToString("N") + ".part");
-    var created = false;
+    using var response = await DownloadResponseAsync(release.Setup.Url, token).ConfigureAwait(false);
+    RequireLength(response, release.Setup.Size, release.Setup.Size);
+    using var parents = CacheFileHandles.HoldParents([temporary]);
+    CacheFileHandles.FileFacts? completed = null;
     try
     {
-      using var response = await DownloadResponseAsync(release.Setup.Url, token).ConfigureAwait(false);
-      RequireLength(response, release.Setup.Size, release.Setup.Size);
       using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-      await using (var destination = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.Asynchronous))
+      await using (var destination = CacheFileHandles.CreateStagingFile(temporary))
       {
-        created = true;
         await using var source = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
         var buffer = new byte[65536]; long count = 0; var lastPercent = -1;
         while (true)
@@ -122,48 +139,36 @@ internal sealed class GitHubUpdateClient : IDisposable
           var read = await source.ReadAsync(buffer, token).ConfigureAwait(false); if (read == 0) break;
           count += read; if (count > release.Setup.Size) throw new InvalidDataException("下载大小超出发布清单。");
           hash.AppendData(buffer, 0, read); await destination.WriteAsync(buffer.AsMemory(0, read), token).ConfigureAwait(false);
-          var percent = (int)(count * 100 / release.Setup.Size);
+          var percent = Math.Min(99, (int)(count * 100 / release.Setup.Size));
           if (percent != lastPercent) { lastPercent = percent; progress?.Report(percent); }
         }
-        if (count != release.Setup.Size || Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant() != expected)
+        if (count != release.Setup.Size) throw new HttpIOException(HttpRequestError.ResponseEnded, "安装包下载中断。");
+        if (Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant() != release.Setup.Sha256)
           throw new InvalidDataException("下载未完整通过 SHA-256 校验，未运行安装包。");
         await destination.FlushAsync(token).ConfigureAwait(false); destination.Flush(true);
+        token.ThrowIfCancellationRequested();
+        CacheFileHandles.MarkDeleted(destination.SafeFileHandle, delete: false);
+        completed = CacheFileHandles.Facts(destination.SafeFileHandle, temporary);
       }
       token.ThrowIfCancellationRequested(); ManagerUpdateProtocol.Safe(path); ManagerUpdateProtocol.Safe(temporary);
-      File.Move(temporary, path, overwrite: false); created = false;
+      File.Move(temporary, path, overwrite: false); completed = null;
       RecordDownload(path, release);
       progress?.Report(100); return path;
     }
     finally
     {
-      if (created) { ManagerUpdateProtocol.Safe(temporary); File.Delete(temporary); }
+      if (completed is not null) ManagerUpdateMaintenance.DiscardUnpublished(temporary, completed);
     }
   }
   private static void RecordDownload(string path, GitHubUpdateRelease release)
   {
     var recordPath = ManagerUpdateProtocol.Child(Path.GetDirectoryName(path)!, "download.json");
-    var record = new ManagerUpdateDownloadRecord(1, release.Version, release.Setup.Name, release.Setup.Size, release.Setup.Sha256);
+    var record = release.Record;
     if (File.Exists(recordPath))
     {
       if (ManagerUpdateProtocol.Read<ManagerUpdateDownloadRecord>(recordPath) != record) throw new IOException("更新缓存归属记录不一致。");
     }
     else ManagerUpdateProtocol.WriteNew(recordPath, record);
-  }
-  private static void BoundCache(string root)
-  {
-    ManagerUpdateProtocol.Safe(root); long size = 0; var entries = 0;
-    foreach (var directory in Directory.EnumerateDirectories(root))
-    {
-      if (++entries > 32) throw new IOException("更新缓存已满，请清理已用过的安装包后重试。");
-      ManagerUpdateProtocol.Safe(directory);
-      if (Directory.EnumerateDirectories(directory).Any()) throw new IOException("更新缓存目录结构异常。");
-      foreach (var file in Directory.EnumerateFiles(directory))
-      {
-        ManagerUpdateProtocol.Safe(file); size += new FileInfo(file).Length;
-        if (++entries > 128 || size > 1536L * 1024 * 1024)
-          throw new IOException("更新缓存已达到容量上限，请清理已用过的安装包后重试。");
-      }
-    }
   }
   internal static string ReadChecksum(byte[] bytes, string setupName)
   {
@@ -213,9 +218,38 @@ internal sealed class GitHubUpdateClient : IDisposable
   }
   private static void RequireOk(HttpResponseMessage response)
   {
-    if (response.StatusCode == HttpStatusCode.Forbidden || (int)response.StatusCode == 429) throw new HttpRequestException("GitHub 暂时限制检查频率，请稍后重试。");
-    if (response.StatusCode != HttpStatusCode.OK) throw new HttpRequestException("暂时无法从 GitHub 获取更新（" + (int)response.StatusCode + "）。");
+    if (response.StatusCode == HttpStatusCode.OK) return;
+    if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests || response.Headers.Contains("Retry-After"))
+      throw new HttpRequestException("GitHub 暂时限制检查频率，请稍后重试。", null, HttpStatusCode.TooManyRequests);
+    throw new HttpRequestException("暂时无法从 GitHub 获取更新。", null, response.StatusCode);
   }
+  // Retry a GET from its trusted origin, never a signed redirect or a partial
+  // file. The original deadline covers all attempts and delays. Validation,
+  // local disk errors, TLS failures and rate limits are terminal for this poll.
+  private async Task<T> RetryNetworkAsync<T>(Func<Task<T>> operation, CancellationToken token)
+  {
+    for (var attempt = 0; ; attempt++)
+    {
+      token.ThrowIfCancellationRequested();
+      try { return await operation().ConfigureAwait(false); }
+      catch (Exception error) when (Transient(error))
+      {
+        token.ThrowIfCancellationRequested();
+        if (attempt >= 2) throw;
+        await _retryDelay((400 << attempt) + Random.Shared.Next(200), token).ConfigureAwait(false);
+      }
+    }
+  }
+  private static bool Transient(Exception error) => error switch
+  {
+    HttpRequestException { StatusCode: HttpStatusCode.RequestTimeout or HttpStatusCode.InternalServerError
+      or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout } => true,
+    HttpRequestException { StatusCode: null, HttpRequestError: HttpRequestError.ConnectionError
+      or HttpRequestError.NameResolutionError or HttpRequestError.ResponseEnded } => true,
+    HttpIOException { HttpRequestError: HttpRequestError.ResponseEnded or HttpRequestError.ConnectionError } => true,
+    OperationCanceledException { InnerException: TimeoutException } => true,
+    _ => false
+  };
   private static void RequireLength(HttpResponseMessage response, long maximum, long? exact)
   {
     var length = response.Content.Headers.ContentLength;
@@ -234,7 +268,8 @@ internal sealed class GitHubUpdateClient : IDisposable
       if (memory.Length + read > maximum) throw new InvalidDataException("更新响应超出大小上限。");
       memory.Write(buffer, 0, read);
     }
-    if (exact.HasValue && memory.Length != exact) throw new InvalidDataException("更新响应不完整。");
+    if ((exact ?? response.Content.Headers.ContentLength) is long length && memory.Length != length)
+      throw new HttpIOException(HttpRequestError.ResponseEnded, "更新响应不完整。");
     return memory.ToArray();
   }
   internal static string Digest(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
