@@ -1,12 +1,18 @@
 namespace CodexDreamSkin.Manager;
 
 internal sealed record WallpaperPlaybackDiagnostics(Size SourceSize, Size DecodedSize, Size TargetSize,
-  bool IsProxy, bool IsPreparing, bool SourceHasAudio, bool IsShared, string Reason);
+  bool IsProxy, bool IsPreparing, bool SourceHasAudio, bool IsShared, string Reason)
+{
+  internal bool HighMemoryDecode { get; init; }
+}
 
 internal static class WallpaperPlaybackSizing
 {
   private static readonly int[] LongEdges = [480, 640, 960, 1280, 1600, 1728, 1920, 2560, 3200, 3840, 5120, 7680];
   internal const int LowGpuLongEdge = 1280;
+
+  internal static bool UseReducedSize(bool lowGpu, bool adaptive, bool highMemory) =>
+    lowGpu || (adaptive && highMemory);
 
   // A preview's forced silence and the host's temporary preparation mute are
   // not the user's playback choice. Both cache lookup and encoding use this rule.

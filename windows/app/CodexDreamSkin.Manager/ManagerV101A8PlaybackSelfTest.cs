@@ -60,6 +60,7 @@ internal static class ManagerV101A8PlaybackSelfTest
   internal static void Run()
   {
     CheckAudioTailTiming();
+    CheckHevcPolicy();
     // Keep native decoder URLs within the Windows media player's path budget,
     // even when the self-test executable lives deep inside a build checkout.
     var temp = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
@@ -75,6 +76,40 @@ internal static class ManagerV101A8PlaybackSelfTest
         SettingsStore.EnsureNoReparsePoints(file);
       Directory.Delete(root, recursive: true);
     }
+  }
+
+  // These policy checks run on CI even when the optional HEVC decoder is absent.
+  private static void CheckHevcPolicy()
+  {
+    var coded = new Size(3840, 2176);
+    var visible = new Rectangle(0, 0, 3840, 2160);
+    Require(WallpaperVideoEncoder.ValidPlaybackArea(coded, visible, true) &&
+      !WallpaperVideoEncoder.ValidPlaybackArea(coded, visible, false) &&
+      !WallpaperVideoEncoder.ValidPlaybackArea(coded, new Rectangle(0, 8, 3840, 2160), true) &&
+      !WallpaperVideoEncoder.ValidPlaybackArea(coded, new Rectangle(0, 0, 3840, 2112), true) &&
+      !WallpaperVideoEncoder.ValidPlaybackArea(coded, new Rectangle(0, 0, 3840, 2178), true),
+      "Misinterpreted the coded HEVC aperture.");
+    Require(WallpaperVideoEncoder.PlaybackColorSupported(true, 2, 5) &&
+      WallpaperVideoEncoder.PlaybackColorSupported(true, 1, 7) &&
+      !WallpaperVideoEncoder.PlaybackColorSupported(true, 3, 5) &&
+      !WallpaperVideoEncoder.PlaybackColorSupported(true, 2, null) &&
+      !WallpaperVideoEncoder.PlaybackColorSupported(true, 2, 15) &&
+      !WallpaperVideoEncoder.PlaybackColorSupported(true, 2, 16), "Unsupported HEVC color transfer.");
+    var info = new WallpaperVideoEncoder.PlaybackInfo(visible.Size, TimeSpan.FromSeconds(21), 60, true) { IsHevc = true };
+    var output = info with { Size = new Size(1280, 720), IsHevc = false, HasAudio = false };
+    Require(info.HighMemoryDecode && !output.HighMemoryDecode && !(output with { IsHevc = true }).HighMemoryDecode &&
+      info.MatchesSilentCopy(output, output.Size) && !info.MatchesSilentCopy(output with { IsHevc = true }, output.Size),
+      "Cache verification did not distinguish source and presentation codecs.");
+    var policy = new WallpaperAdaptivePlayback();
+    var high = new WallpaperPlaybackDiagnostics(info.Size, info.Size, output.Size, false, false, true, false, "")
+      { HighMemoryDecode = true };
+    var environment = new AutomaticPauseEnvironment(false, false);
+    policy.Update(0, info.Size, WallpaperPresentation.Default, high, environment);
+    Require(policy.Reduced, "A high-memory HEVC source waited for GPU pressure.");
+    policy.Update(1000, info.Size, WallpaperPresentation.Default with { IsMuted = false }, high, environment);
+    Require(!policy.Reduced, "Unmuting did not restore the original stream.");
+    policy.Update(2000, info.Size, WallpaperPresentation.Default with { Fit = WallpaperFitMode.Tile }, high, environment);
+    Require(!policy.Reduced, "Native-size tiling requested an HEVC proxy.");
   }
 
   // No media payload is needed to test the bounded timing reader. The native

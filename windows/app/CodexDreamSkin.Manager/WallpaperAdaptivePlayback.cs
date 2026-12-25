@@ -72,6 +72,14 @@ internal sealed class WallpaperAdaptivePlayback
       return;
     }
 
+    // Large HEVC surfaces can keep over a GiB resident even when the GPU
+    // counter is quiet. Keep the same rendition across focus changes.
+    if (video.HighMemoryDecode)
+    {
+      Reduced = true;
+      Hold("高分辨率 HEVC · 节省内存");
+      return;
+    }
     var demand = WallpaperPlaybackSizing.Required(video.SourceSize, viewport, presentation);
     var edge = Math.Max(demand.Width, demand.Height);
     // At the 1280px boundary do not jump between sizes while dragging the

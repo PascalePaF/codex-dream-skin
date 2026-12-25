@@ -63,18 +63,26 @@ internal static class WallpaperPlaybackProxy
   }
 
   internal static Cached? FindReady(string root, string source, Size viewport, WallpaperPresentation presentation,
-    bool lowGpu, CancellationToken token)
+    bool lowGpu, CancellationToken token) =>
+    FindReady(root, source, viewport, presentation, lowGpu, false, token, out _);
+
+  internal static Cached? FindReady(string root, string source, Size viewport, WallpaperPresentation presentation,
+    bool lowGpu, bool adaptive, CancellationToken token, out bool highMemory)
   {
-    if (viewport.IsEmpty || presentation.Fit is WallpaperFitMode.Center or WallpaperFitMode.Tile ||
-        !Path.GetExtension(source).Equals(".mp4", StringComparison.OrdinalIgnoreCase)) return null;
+    highMemory = false;
+    if (!Path.GetExtension(source).Equals(".mp4", StringComparison.OrdinalIgnoreCase)) return null;
     try
     {
       var cache = Path.Combine(root, "playback-proxies");
       SettingsStore.EnsureNoReparsePoints(cache);
-      if (!Directory.Exists(cache) || !Directory.EnumerateFiles(cache, "v1-*.mp4").Any()) return null;
+      bool hasCache = Directory.Exists(cache) && Directory.EnumerateFiles(cache, "v1-*.mp4").Any();
       SettingsStore.EnsureNoReparsePoints(source);
       using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read);
-      if (input.Length is < 16 or > MaximumSourceBytes || WallpaperVideoEncoder.GetPlaybackInfo(source) is not { } info ||
+      if (input.Length is < 16 or > MaximumSourceBytes || WallpaperVideoEncoder.GetPlaybackInfo(source) is not { } info)
+        return null;
+      highMemory = info.HighMemoryDecode;
+      lowGpu = WallpaperPlaybackSizing.UseReducedSize(lowGpu, adaptive, highMemory);
+      if (!hasCache || viewport.IsEmpty || presentation.Fit is WallpaperFitMode.Center or WallpaperFitMode.Tile ||
           info.HasAudio && !WallpaperPlaybackSizing.AllowMutedAudio(presentation, lowGpu)) return null;
       var wanted = WallpaperPlaybackSizing.Choose(info.Size, viewport, presentation, lowGpu);
       if (wanted == info.Size) return null;

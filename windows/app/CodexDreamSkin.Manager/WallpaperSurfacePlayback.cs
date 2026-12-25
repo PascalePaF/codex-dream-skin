@@ -58,7 +58,9 @@ internal sealed partial class WallpaperPreviewSurface
     UpdatePlaybackResolution();
   }
 
-  private bool CanUseMutedAudio => WallpaperPlaybackSizing.AllowMutedAudio(Presentation, _lowGpuPlayback);
+  private bool UseReducedSize(MediaContent video) =>
+    WallpaperPlaybackSizing.UseReducedSize(_lowGpuPlayback, _adaptivePlayback, video.HighMemoryDecode);
+  private bool CanUseMutedAudio(MediaContent video) => WallpaperPlaybackSizing.AllowMutedAudio(Presentation, UseReducedSize(video));
   internal bool PlaybackCanBeSilenced => Presentation.IsMuted || _content is { Player: not null, SourceHasAudio: false };
 
   internal WallpaperPlaybackDiagnostics? PlaybackDiagnostics
@@ -83,7 +85,8 @@ internal sealed partial class WallpaperPreviewSurface
           _ => "当前尺寸无需缩小",
         };
       }
-      return new(video.SourceSize, video.DecodedSize, target, video.IsProxy, preparing, video.SourceHasAudio, false, reason);
+      return new(video.SourceSize, video.DecodedSize, target, video.IsProxy, preparing, video.SourceHasAudio, false, reason)
+        { HighMemoryDecode = video.HighMemoryDecode };
     }
   }
 
@@ -103,8 +106,8 @@ internal sealed partial class WallpaperPreviewSurface
     var video = _content;
     if (_disposed || _playbackViewport.IsEmpty || video?.Player == null || video.ValidatedVideoPath == null ||
         !video.Playing || !video.AudioAllowed || video.Disposed || video.Failure != null) return;
-    var wanted = video.ProxyFailed || !CanProxyContainer(video) || (video.SourceHasAudio && !CanUseMutedAudio) ? video.SourceSize :
-      WallpaperPlaybackSizing.Choose(video.SourceSize, _playbackViewport, Presentation, _lowGpuPlayback);
+    var wanted = video.ProxyFailed || !CanProxyContainer(video) || (video.SourceHasAudio && !CanUseMutedAudio(video)) ? video.SourceSize :
+      WallpaperPlaybackSizing.Choose(video.SourceSize, _playbackViewport, Presentation, UseReducedSize(video));
     if (wanted == _requestedDecode) return;
     CancelResolutionChange();
     _requestedDecode = wanted;
@@ -135,7 +138,7 @@ internal sealed partial class WallpaperPreviewSurface
         // A drag across monitor boundaries should not create a separate job at each resize.
         await Task.Delay(_adaptivePlayback ? 1800 : 500, token);
         var copy = await WallpaperPlaybackProxy.PrepareAsync(_previewPlaybackCache ?? _cacheRoot, path, video.SourceSize,
-          wanted, CanUseMutedAudio, token);
+          wanted, CanUseMutedAudio(video), token);
         candidateLease = copy.Lease;
         token.ThrowIfCancellationRequested();
         video.SourceHasAudio |= copy.SourceHasAudio;
@@ -151,7 +154,7 @@ internal sealed partial class WallpaperPreviewSurface
           }
           return;
         }
-        if (video.SourceHasAudio && !CanUseMutedAudio) { UpdatePlaybackResolution(); return; }
+        if (video.SourceHasAudio && !CanUseMutedAudio(video)) { UpdatePlaybackResolution(); return; }
         path = candidateLease.Name;
       }
       token.ThrowIfCancellationRequested();

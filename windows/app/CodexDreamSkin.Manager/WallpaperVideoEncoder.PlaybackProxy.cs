@@ -6,6 +6,7 @@ internal static partial class WallpaperVideoEncoder
 {
   private static readonly Guid AdvancedVideoProcessing = new("0f81da2c-b537-4672-a8b2-a681b17307a3");
   private static readonly Guid Nv12 = new("3231564e-0000-0010-8000-00aa00389b71");
+  private static readonly Guid Hevc = new("43564548-0000-0010-8000-00aa00389b71");
   private static readonly Guid Rotation = new("c380465d-2271-428c-9b83-ecea3b4a85c1");
   private static readonly Guid TransferFunction = new("5fb0fce9-be5c-4935-a811-ec838f8eed93");
   private static readonly Guid[] ColorAttributes = [TransferFunction,
@@ -16,10 +17,10 @@ internal static partial class WallpaperVideoEncoder
   [UnmanagedFunctionPointer(CallingConvention.StdCall)]
   private delegate int SelectStream(IntPtr self, uint index, int selected);
 
-  private readonly record struct PlaybackFormat(Size Size, ulong Rate, long DurationTicks, bool HasAudio)
+  private readonly record struct PlaybackFormat(Size Size, ulong Rate, long DurationTicks, bool HasAudio, bool IsHevc)
   {
     public double Fps => (Rate >> 32) / (double)(uint)Rate;
-    public PlaybackInfo Info => new(Size, TimeSpan.FromTicks(DurationTicks), Fps, HasAudio);
+    public PlaybackInfo Info => new(Size, TimeSpan.FromTicks(DurationTicks), Fps, HasAudio) { IsHevc = IsHevc };
     public PlaybackInfo SourceInfo(string path) => HasAudio
       ? Info with { VideoFrames = Mp4PlaybackTiming.VideoFrames(path, Info.Duration, Fps) }
       : Info;
@@ -42,9 +43,11 @@ internal static partial class WallpaperVideoEncoder
       else if (major == Audio && !hasAudio) hasAudio = true;
       else return null;
     }
-    if (!hasVideo || GetGuid(media, Subtype) != H264 || GetOptional32(media, Rotation) is > 0 ||
-        GetOptional32(media, Interlace) is > 2 and not 7 || GetOptional32(media, TransferFunction) is >= 12 ||
-        GetOptional32(media, Profile) is > 100) return null;
+    var codec = GetGuid(media, Subtype);
+    bool hevc = codec == Hevc;
+    if (!hasVideo || (!hevc && codec != H264) || GetOptional32(media, Rotation) is > 0 ||
+        GetOptional32(media, Interlace) is > 2 and not 7 ||
+        !PlaybackColorSupported(hevc, GetOptional32(media, Profile), GetOptional32(media, TransferFunction))) return null;
     var aspectKey = PixelAspect;
     if (Call<Read64>(media, 8)(media.Handle, ref aspectKey, out var aspect) >= 0 &&
         ((uint)aspect == 0 || (aspect >> 32) != (uint)aspect)) return null;
@@ -52,8 +55,10 @@ internal static partial class WallpaperVideoEncoder
     var size = new Size(checked((int)(dims >> 32)), checked((int)(dims & uint.MaxValue)));
     if (size.Width > 8192 || size.Height > 8192 || (long)size.Width * size.Height > 8192L * 4320)
       throw new PlaybackLimitException("画面超出 8K 播放副本上限，保留原片");
-    if (size.Width <= 0 || size.Height <= 0 ||
-        VisibleOriginalArea(media, size.Width, size.Height, size) != new Rectangle(Point.Empty, size)) return null;
+    if (size.Width <= 0 || size.Height <= 0) return null;
+    var area = VisibleOriginalArea(media, size.Width, size.Height, size);
+    if (!ValidPlaybackArea(size, area, hevc)) return null;
+    size = area.Size;
     var rate = Get64(media, FrameRate);
     if ((uint)rate == 0 || (rate >> 32) / (double)(uint)rate is < 1 or > 120)
       throw new PlaybackLimitException("帧率不在 1 至 120 fps 范围内，保留原片");
@@ -64,10 +69,22 @@ internal static partial class WallpaperVideoEncoder
       if (value.Kind != 21 || value.Integer <= 0) return null;
       if (value.Integer > TimeSpan.FromMinutes(5).Ticks)
         throw new PlaybackLimitException("视频超过 5 分钟，保留原片");
-      return new(size, rate, value.Integer, hasAudio);
+      return new(size, rate, value.Integer, hasAudio, hevc);
     }
     finally { Native.PropVariantClear(ref value); }
   }
+
+  // Main/Main10 SDR only. Do not map an unknown, PQ or HLG transfer to 8-bit SDR.
+  internal static bool PlaybackColorSupported(bool hevc, uint? profile, uint? transfer) =>
+    hevc ? profile is 1 or 2 && transfer is 5 or 7 :
+      profile is not > 100 && transfer is not >= 12;
+
+  // An HEVC decoder may align the frame to 64 pixels. The native reader
+  // resizes from the declared aperture. Do not infer a crop from the aspect ratio.
+  internal static bool ValidPlaybackArea(Size coded, Rectangle area, bool hevc) =>
+    area.Location == Point.Empty && area.Width > 0 && area.Height > 0 &&
+    (area.Size == coded || (hevc && (area.Height & 1) == 0 && (area.Width & 1) == 0 &&
+      coded.Width - area.Width is >= 0 and < 64 && coded.Height - area.Height is >= 0 and < 64));
 
   private static uint? GetOptional32(Com type, Guid key) =>
     Call<Read32>(type, 7)(type.Handle, ref key, out var value) >= 0 ? value : null;
@@ -94,12 +111,14 @@ internal static partial class WallpaperVideoEncoder
 
   internal readonly record struct PlaybackInfo(Size Size, TimeSpan Duration, double Fps, bool HasAudio)
   {
+    internal bool IsHevc { get; init; }
+    internal bool HighMemoryDecode => IsHevc && (long)Size.Width * Size.Height >= 3840L * 2160;
     internal int? VideoFrames { get; init; }
     internal bool CoversVideo(int frames) => frames > 0 && (VideoFrames is { } expected
       ? frames == expected
       : Math.Abs(frames * (TimeSpan.TicksPerSecond / Fps) - Duration.Ticks) <= TimeSpan.TicksPerSecond / Fps + 10);
     internal bool MatchesSilentCopy(PlaybackInfo copy, Size wanted) =>
-      !copy.HasAudio && copy.Size == wanted && Math.Abs(copy.Fps - Fps) < .01 &&
+      !copy.IsHevc && !copy.HasAudio && copy.Size == wanted && Math.Abs(copy.Fps - Fps) < .01 &&
       (VideoFrames is { } expected
         ? Math.Abs(copy.Duration.TotalSeconds * Fps - expected) < .5
         : Math.Abs((copy.Duration - Duration).Ticks) <= TimeSpan.TicksPerSecond / Fps + 10);

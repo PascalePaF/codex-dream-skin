@@ -198,11 +198,15 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
         var viewport = _playbackViewport;
         var presentation = Presentation;
         var lowGpu = _lowGpuPlayback;
+        var adaptive = _adaptivePlayback;
         var cache = _previewPlaybackCache ?? _cacheRoot;
-        var cached = viewport.IsEmpty ? null : await Task.Run(() =>
-          WallpaperPlaybackProxy.FindReady(cache, playbackPath, viewport, presentation, lowGpu, cancellation), cancellation);
+        bool highMemory = false;
+        var cached = viewport.IsEmpty && !adaptive ? null : await Task.Run(() =>
+          WallpaperPlaybackProxy.FindReady(cache, playbackPath, viewport, presentation, lowGpu, adaptive,
+            cancellation, out highMemory), cancellation);
+        candidate.HighMemoryDecode = highMemory;
         // The user can change mute or performance mode during the background lookup.
-        if (cached is { SourceHasAudio: true } && !CanUseMutedAudio) { cached.Lease.Dispose(); cached = null; }
+        if (cached is { SourceHasAudio: true } && !CanUseMutedAudio(candidate)) { cached.Lease.Dispose(); cached = null; }
         candidate.PlaybackLease = cached?.Lease;
         // Keep first-frame confirmation inside the same transaction as Open.
         // MediaOpened does not guarantee that the first frames can be decoded.
@@ -238,7 +242,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
         }
         // Opening the decoder is also asynchronous. A stale cached rendition
         // must not be committed after the user requests the original soundtrack.
-        if (candidate.ProxyFailed || (cached is { SourceHasAudio: true } && !CanUseMutedAudio))
+        if (candidate.ProxyFailed || (cached is { SourceHasAudio: true } && !CanUseMutedAudio(candidate)))
         {
           cancellation.ThrowIfCancellationRequested();
           var failed = candidate.Player;
@@ -622,7 +626,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
     public Size SourceSize, DecodedSize;
     public PlaybackTimeline Timing;
     public string? CachePath, ValidatedVideoPath;
-    public bool ProxyFailed, SourceHasAudio;
+    public bool ProxyFailed, SourceHasAudio, HighMemoryDecode;
     public string ProxyReason = "";
     public bool IsProxy => PlaybackLease is not null;
     public FileStream? OriginalLease, PlaybackLease;
