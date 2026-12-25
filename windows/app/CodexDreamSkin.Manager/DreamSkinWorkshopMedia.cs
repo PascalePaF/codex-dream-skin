@@ -52,23 +52,7 @@ internal sealed partial class DreamSkinService
         var frame = SaveFrame(ReadCover(coverPath, cancellation), cancellation);
         return RenderedSceneFiles.AsWallpaper(frame, item.Name, RenderedSceneFiles.Attach(source, frame));
       }
-      if (item.Kind == WallpaperKind.Video)
-      {
-        if (mode == WallpaperMediaMode.Still && item.WallpaperEngineReference is { } saved &&
-            WorkshopProjectedCover.ReadSavedCover(saved, _nativeDataRoot, cancellation) is { } poster &&
-            !WallpaperStill.Blank(poster, cancellation))
-          return RenderedSceneFiles.AsWallpaper(poster, item.Name, saved);
-        var original = WorkshopOriginalStream.IsLargeVideo(item) ? WorkshopOriginalStream.Bind(item, IsTrustedVideoWorkshop) : null;
-        var movie = original is null && WorkshopMediaFiles.HasVideo(item.WallpaperEngineReference)
-          ? WorkshopMediaFiles.ReadVideo(_nativeDataRoot, item.Kind, item.WallpaperEngineReference!, cancellation) : item.Path;
-        if (mode == WallpaperMediaMode.Still)
-        {
-          var frame = ReadVideoFrame(movie, cancellation, original);
-          return RenderedSceneFiles.AsWallpaper(frame, item.Name, RenderedSceneFiles.Attach(item.WallpaperEngineReference ?? new(), frame));
-        }
-        if (original is not null) return item with { OriginalStream = original };
-        return movie == item.Path ? item : AsLocalMovie(movie, item.Name);
-      }
+      if (item.Kind == WallpaperKind.Video) return ResolveVideo(item, mode, cancellation);
       if (item.Kind != WallpaperKind.Scene) return item;
       var reference = item.WallpaperEngineReference ?? new();
       if (mode != WallpaperMediaMode.Still)
@@ -111,6 +95,52 @@ internal sealed partial class DreamSkinService
       }
       throw new InvalidOperationException("完整场景尚未生成。打开 Wallpaper Engine 后会自动渲染，也可选择静态图片临时使用工坊封面。");
     }, cancellation), token);
+
+  private WallpaperItem ResolveVideo(WallpaperItem item, WallpaperMediaMode mode, CancellationToken token)
+  {
+    var reference = item.WallpaperEngineReference;
+    WallpaperItem? ReadPoster()
+    {
+      try
+      {
+        if (reference is not null && WorkshopProjectedCover.ReadSavedCover(reference, _nativeDataRoot, token) is { } poster &&
+            !WallpaperStill.Blank(poster, token)) return RenderedSceneFiles.AsWallpaper(poster, item.Name, reference);
+      }
+      catch (Exception error) when (WallpaperStill.Unavailable(error)) { }
+      return null;
+    }
+
+    if (mode == WallpaperMediaMode.Still && ReadPoster() is { } saved) return saved;
+    var movie = item;
+    if (item.Source == WallpaperSource.WallpaperEngine && reference is not null &&
+        (reference.RenderedVideoPath is not null || reference.RenderedVideoSha256 is not null))
+    {
+      // A recorded copy and its Workshop original must have identical bytes.
+      // Never fall through to an unchecked path when the copy disappears.
+      try
+      {
+        if (!WorkshopMediaFiles.HasVideo(reference)) throw new InvalidDataException("本地视频副本不可用。");
+        movie = AsLocalMovie(WorkshopMediaFiles.ReadVideo(_nativeDataRoot, item.Kind, reference, token), item.Name);
+      }
+      catch (Exception error) when (WallpaperStill.Unavailable(error) || error is ArgumentException)
+      {
+        token.ThrowIfCancellationRequested();
+        try { movie = item with { OriginalStream = WorkshopOriginalStream.BindPreserved(item, IsTrustedVideoWorkshop, token) }; }
+        catch (Exception sourceError) when (WallpaperStill.Unavailable(sourceError) ||
+          sourceError is ArgumentException or System.Text.Json.JsonException or InvalidOperationException)
+        {
+          token.ThrowIfCancellationRequested();
+          if (mode == WallpaperMediaMode.Auto && ReadPoster() is { } cover) return cover;
+          throw new WallpaperVideoException("视频副本不可用，工坊原件也未通过校验。请检查下载或重新导入。", sourceError);
+        }
+      }
+    }
+    else if (WorkshopOriginalStream.IsLargeVideo(item))
+      movie = item with { OriginalStream = WorkshopOriginalStream.Bind(item, IsTrustedVideoWorkshop) };
+    if (mode != WallpaperMediaMode.Still) return movie;
+    var frame = ReadVideoFrame(movie.Path, token, movie.OriginalStream);
+    return RenderedSceneFiles.AsWallpaper(frame, item.Name, RenderedSceneFiles.Attach(reference ?? new(), frame));
+  }
 
   private static WallpaperItem AsLocalMovie(string path, string name)
   {
@@ -168,7 +198,7 @@ internal sealed partial class DreamSkinService
   {
     var file = new FileInfo(path);
     SettingsStore.EnsureNoReparsePoints(file.FullName);
-    using var lease = original?.OpenRead() ?? new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.Read);
+    using var lease = original?.OpenRead(token) ?? new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.Read);
     if (!WorkshopMediaFiles.IsMovie(path) || lease.Length < 12 || (original is null && lease.Length > WallpaperVideoEncoder.MaximumBytes))
       throw new InvalidDataException("原视频大小或格式超过当前播放器限制。");
     if (_videoFrames.TryGetValue(path, out var previous) && previous.Length == lease.Length &&

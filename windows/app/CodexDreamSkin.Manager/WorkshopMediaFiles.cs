@@ -47,12 +47,19 @@ internal static class WorkshopMediaFiles
     var artifact = new WallpaperAutoRenderArtifact(file.FullName, file.Length, reference.RenderedVideoSha256!);
     CheckLocation(cacheRoot, kind, artifact);
     using var input = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.Read);
+    if (input.Length != artifact.Length) throw new InvalidDataException("读取动态壁纸时文件大小发生变化。");
+    VerifyDigest(input, artifact.Sha256, token);
+    return file.FullName;
+  }
+
+  internal static void VerifyDigest(Stream input, string expected, CancellationToken token)
+  {
+    token.ThrowIfCancellationRequested();
     using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
     var buffer = new byte[65536];
     int count;
     while ((count = input.Read(buffer)) > 0) { token.ThrowIfCancellationRequested(); digest.AppendData(buffer, 0, count); }
-    if (!Convert.ToHexString(digest.GetHashAndReset()).Equals(artifact.Sha256, StringComparison.OrdinalIgnoreCase))
+    if (!Convert.ToHexString(digest.GetHashAndReset()).Equals(expected, StringComparison.OrdinalIgnoreCase))
       throw new InvalidDataException("本地动态壁纸内容与下载记录不一致。");
-    return file.FullName;
   }
 }

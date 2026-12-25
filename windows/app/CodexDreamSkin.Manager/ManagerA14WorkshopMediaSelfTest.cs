@@ -207,6 +207,7 @@ internal static class ManagerA14WorkshopMediaSelfTest
     var best = WallpaperVideoEncoder.ReadStillFrame(video, default);
     Require(!WallpaperStill.Blank(best) && best.Width == w && best.Height == h &&
       best.BgraPixels[2] > 128 && best.BgraPixels[^4] > 128, "A video with a long black lead-in lost its full visible still.");
+    await CheckPreservedVideo(service, host, root, video, report);
     var blackVideo = Path.Combine(root, "black.mp4");
     WallpaperVideoEncoder.EncodeFixture(blackVideo, w, h, Enumerable.Repeat(empty, 6).ToArray());
     Require(WallpaperStill.Blank(WallpaperVideoEncoder.ReadStillFrame(blackVideo, default)), "A valid all-black clip was rejected.");
@@ -256,6 +257,76 @@ internal static class ManagerA14WorkshopMediaSelfTest
     report.Add("PASS black intro, opaque and transparent posters, damaged PNG, legitimate night scene, all-black clip, cancellation and grid/preview/apply parity");
   }
 
+  private static async Task CheckPreservedVideo(DreamSkinService service, TestHost host, string root, string fixture, List<string> report)
+  {
+    var workshop = Path.Combine(root, "steamapps", "workshop", "content", "431960");
+    var project = Directory.CreateDirectory(Path.Combine(workshop, "9333")).FullName;
+    var manifest = Path.Combine(project, "project.json");
+    void Declare(string file) => File.WriteAllText(manifest, JsonSerializer.Serialize(new { type = "video", file }));
+    Declare("movie.mp4");
+    var original = Path.Combine(project, "movie.mp4");
+    File.Copy(fixture, original);
+    var entry = new WallpaperEngineItem("9333", "test", workshop, project, "movie.mp4", original,
+      WallpaperKind.Video, new FileInfo(original).Length);
+    var copy = await WallpaperOriginalVideoStore.PreserveAsync(entry, Path.Combine(root, "native", "source-videos"), default);
+    var card = WorkshopMediaFiles.AsLibraryItem(entry);
+    card.WallpaperEngineReference!.RenderedVideoPath = copy.Path;
+    card.WallpaperEngineReference.RenderedVideoSha256 = copy.Sha256;
+    var previous = service.IsTrustedVideoWorkshop;
+    var trusted = true;
+    service.IsTrustedVideoWorkshop = path => trusted && path == workshop;
+
+    async Task<WallpaperItem> Expect(WallpaperItem source, WallpaperMediaMode mode, string? path, WallpaperKind kind)
+    {
+      var preview = await service.GetPreviewWallpaperAsync(source, mode: mode);
+      await service.ApplySelectionAsync(source, WallpaperPresentation.Default with { MediaMode = mode });
+      Require(preview.Kind == kind && (path == null || preview.Path == path) && host.Kind == kind && host.Path == preview.Path,
+        "Preserved movie preview and application must agree on a verified source.");
+      return preview;
+    }
+    async Task Reject(WallpaperItem source, WallpaperMediaMode mode = WallpaperMediaMode.Motion)
+    {
+      var calls = host.Calls;
+      try { await service.GetPreviewWallpaperAsync(source, mode: mode); throw new IOException("Unsafe movie preview accepted."); }
+      catch (WallpaperVideoException) { }
+      try { await service.ApplySelectionAsync(source, WallpaperPresentation.Default with { MediaMode = mode }); throw new IOException("Unsafe movie applied."); }
+      catch (WallpaperVideoException) { }
+      Require(host.Calls == calls, "An invalid video reached the host.");
+    }
+    try
+    {
+      await Expect(card, WallpaperMediaMode.Auto, copy.Path, WallpaperKind.Video);
+      var damaged = File.ReadAllBytes(original);
+      damaged[damaged.Length / 2] ^= 1;
+      File.WriteAllBytes(copy.Path, damaged);
+      var recovered = await Expect(card, WallpaperMediaMode.Motion, original, WallpaperKind.Video);
+      Require(recovered.OriginalStream != null && Hash(original) == copy.Sha256 && Hash(copy.Path) != copy.Sha256,
+        "Recovery bypassed the source lease or wrote to the original/copy.");
+      var poster = await Expect(card, WallpaperMediaMode.Still, null, WallpaperKind.Image);
+      File.Delete(copy.Path);
+      await Expect(card, WallpaperMediaMode.Auto, original, WallpaperKind.Video);
+      trusted = false;
+      await Reject(card);
+      trusted = true;
+      Declare("../movie.mp4"); await Reject(card);
+      File.Copy(original, Path.Combine(project, "different.mp4"));
+      Declare("different.mp4"); await Reject(card);
+      Declare("movie.mp4");
+      File.WriteAllBytes(original, damaged);
+      try { using var lease = recovered.OriginalStream!.OpenRead(); throw new IOException("Replaced movie was accepted at decode time."); }
+      catch (InvalidDataException) { }
+      await Reject(card, WallpaperMediaMode.Auto);
+      await Reject(card, WallpaperMediaMode.Still);
+      File.Delete(original);
+      await Reject(card);
+      var withCover = card with { WallpaperEngineReference = poster.WallpaperEngineReference };
+      await Expect(withCover, WallpaperMediaMode.Auto, poster.Path, WallpaperKind.Image);
+      await Reject(withCover);
+      report.Add("PASS verified copy, corrupt/missing copy recovery, stale bytes, path change, untrusted root, missing original, verified Auto cover, strict Motion and host isolation");
+    }
+    finally { service.IsTrustedVideoWorkshop = previous; }
+  }
+
   private static string Hash(string path)
   { using var data = File.OpenRead(path); return Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant(); }
   private static void Require(bool value, string message) { if (!value) throw new InvalidOperationException(message); }
@@ -271,6 +342,9 @@ internal static class ManagerA14WorkshopMediaSelfTest
     public bool IsPaused => VideoFailure is not null;
     public WallpaperPresentation Presentation { get; private set; } = WallpaperPresentation.Default;
     internal void InterruptVideo() => VideoFailure = new(ActiveGeneration, true);
+    public Task ApplyOriginalAsync(WorkshopOriginalStream source, IReadOnlyCollection<string> clients, CancellationToken token,
+      WallpaperPresentation? presentation)
+    { using var lease = source.OpenRead(token); return ApplyAsync(source.MediaPath, WallpaperKind.Video, clients, token, presentation); }
     public int RevealPercent => 35;
     public Task ApplyAsync(string mediaPath, WallpaperKind kind, IReadOnlyCollection<string> clients, CancellationToken token, WallpaperPresentation? presentation = null)
     {

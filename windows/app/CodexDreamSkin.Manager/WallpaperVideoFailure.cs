@@ -1,7 +1,7 @@
 namespace CodexDreamSkin.Manager;
 
-// Only the player may turn a failure into a skippable item. Window, access,
-// validation, cancellation and settings errors retain their existing behavior.
+// The player and the exhausted copy/original resolver can mark one video
+// skippable. Never treat a window, cancellation or settings fault as skippable.
 internal sealed class WallpaperVideoException(string message, Exception? cause = null)
   : InvalidOperationException(message, cause)
 {

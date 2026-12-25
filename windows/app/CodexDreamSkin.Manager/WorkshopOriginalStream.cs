@@ -3,15 +3,17 @@ using System.Text.Json;
 
 namespace CodexDreamSkin.Manager;
 
-// A large original is a local Workshop reference. It never becomes a theme
-// payload, managed video artifact, or privately copied preview file.
+// Direct access to a large original or the verified source of a lost/damaged
+// managed copy. Neither needs to be copied to another theme or preview file.
 internal sealed class WorkshopOriginalStream
 {
   internal const long MaximumBytes = 8L * 1024 * 1024 * 1024;
   private static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
   private static readonly string Suffix = Path.Combine("steamapps", "workshop", "content", "431960");
   private readonly WallpaperEngineItem _item;
-  private WorkshopOriginalStream(WallpaperEngineItem item) => _item = item;
+  private readonly string? _preservedHash;
+  private WorkshopOriginalStream(WallpaperEngineItem item, string? preservedHash = null) =>
+    (_item, _preservedHash) = (item, preservedHash);
   internal string MediaPath => _item.MediaPath;
   internal static bool IsLargeVideo(WallpaperEngineItem item) => item.Kind == WallpaperKind.Video && item.Length > WallpaperOriginalVideoStore.MaximumBytes;
   internal static bool IsLargeVideo(WallpaperItem item) => item.Kind == WallpaperKind.Video &&
@@ -40,12 +42,29 @@ internal sealed class WorkshopOriginalStream
 
   internal static WorkshopOriginalStream Bind(WallpaperItem item, Func<string, bool> allowedRoot)
   {
-    if (item.WallpaperEngineReference is not { } reference || !IsLargeVideo(item) || !allowedRoot(reference.WorkshopRoot))
+    if (!IsLargeVideo(item))
       throw new InvalidDataException("大型原视频必须来自本机已登记的 Steam 工坊库。");
-    using var movie = ReadProject(reference.WorkshopRoot, reference.WorkshopId, out var actual);
+    return BindCard(item, allowedRoot, null, default);
+  }
+
+  internal static WorkshopOriginalStream BindPreserved(WallpaperItem item, Func<string, bool> allowedRoot, CancellationToken token)
+  {
+    if (item.WallpaperEngineReference?.RenderedVideoSha256 is not { Length: 64 } hash || !hash.All(char.IsAsciiHexDigit))
+      throw new InvalidDataException("工坊原视频缺少有效的下载校验记录。");
+    return BindCard(item, allowedRoot, hash, token);
+  }
+
+  private static WorkshopOriginalStream BindCard(WallpaperItem item, Func<string, bool> allowedRoot,
+    string? preservedHash, CancellationToken token)
+  {
+    token.ThrowIfCancellationRequested();
+    if (item.Kind != WallpaperKind.Video || item.Source != WallpaperSource.WallpaperEngine ||
+        item.WallpaperEngineReference is not { } reference || !allowedRoot(reference.WorkshopRoot))
+      throw new InvalidDataException("工坊原视频必须来自本机已登记的 Steam 工坊库。");
+    using var movie = ReadProject(reference.WorkshopRoot, reference.WorkshopId, out var actual, preservedHash, token);
     if (!Paths.Equals(item.Path, actual.MediaPath) || item.Length != actual.Length || !Paths.Equals(reference.RelativePath.Replace('/', '\\'), actual.RelativePath))
       throw new InvalidDataException("工坊原视频与下载记录不一致，请刷新后重试。");
-    return new(actual);
+    return new(actual, preservedHash);
   }
 
   internal static bool IsSteamRoot(string candidate) => !string.IsNullOrWhiteSpace(candidate) && WallpaperSceneRenderer.SteamLibraries()
@@ -53,18 +72,20 @@ internal sealed class WorkshopOriginalStream
 
   // Hold the file against modification or replacement while a path-based
   // Windows decoder opens it. The caller owns the read lease, never the file.
-  internal FileStream OpenRead()
+  internal FileStream OpenRead(CancellationToken token = default)
   {
-    var stream = ReadProject(_item.WorkshopRoot, _item.WorkshopId, out var actual);
+    token.ThrowIfCancellationRequested();
+    var stream = ReadProject(_item.WorkshopRoot, _item.WorkshopId, out var actual, _preservedHash, token);
     try { Match(_item, actual); return stream; } catch { stream.Dispose(); throw; }
   }
   private static void Match(WallpaperEngineItem expected, WallpaperEngineItem actual)
   {
-    if (!IsLargeVideo(expected) || !Paths.Equals(expected.ProjectDirectory, actual.ProjectDirectory) ||
+    if (expected.Kind != WallpaperKind.Video || !Paths.Equals(expected.ProjectDirectory, actual.ProjectDirectory) ||
         !Paths.Equals(expected.MediaPath, actual.MediaPath) || !Paths.Equals(expected.RelativePath.Replace('/', '\\'), actual.RelativePath) ||
         expected.Length != actual.Length) throw new InvalidDataException("工坊原视频已改变，请刷新后重试。");
   }
-  private static FileStream ReadProject(string workshopRoot, string id, out WallpaperEngineItem item)
+  private static FileStream ReadProject(string workshopRoot, string id, out WallpaperEngineItem item,
+    string? preservedHash = null, CancellationToken token = default)
   {
     item = null!;
     if (string.IsNullOrWhiteSpace(workshopRoot) || workshopRoot.Length > 4096 || !Path.IsPathFullyQualified(workshopRoot) ||
@@ -109,7 +130,14 @@ internal sealed class WorkshopOriginalStream
     var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
     try
     {
-      if (file.Length <= WallpaperOriginalVideoStore.MaximumBytes || file.Length > MaximumBytes)
+      if (preservedHash is not null)
+      {
+        if (file.Length is < 12 or > WallpaperOriginalVideoStore.MaximumBytes)
+          throw new InvalidDataException("工坊原视频不符合已保存副本的大小范围。");
+        WorkshopMediaFiles.VerifyDigest(file, preservedHash, token);
+        file.Position = 0;
+      }
+      else if (file.Length <= WallpaperOriginalVideoStore.MaximumBytes || file.Length > MaximumBytes)
         throw new InvalidDataException("工坊原视频的直接播放范围为 128 MiB 以上至 8 GiB。");
       CheckContainer(file, Path.GetExtension(path));
       file.Position = 0;

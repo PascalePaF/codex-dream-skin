@@ -190,7 +190,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
         else
         {
           if (!string.Equals(original.MediaPath, full, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("工坊视频预览路径无效。");
-          candidate.OriginalLease = await Task.Run(original.OpenRead, cancellation);
+          candidate.OriginalLease = await Task.Run(() => original.OpenRead(cancellation), cancellation);
           playbackPath = full;
         }
         candidate.ValidatedVideoPath = playbackPath;
