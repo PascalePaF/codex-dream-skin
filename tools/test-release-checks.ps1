@@ -24,6 +24,27 @@ for ($i = 1; $i -lt $order.Count; $i++) {
 Write-Output 'PASS product update order'
 Assert-Refused 'malformed tag' { Get-SkinReleaseKey 'V1.0.1.A01' } 'Invalid product tag*'
 $commit = 'a' * 40
+$fixtureBytes = [byte[]](1,2,3)
+$asset = @{size=3; digest='sha256:' + [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($fixtureBytes)).ToLowerInvariant()}
+function Confirm-SampleDownload([byte[]]$Bytes) {
+  $sample = [IO.MemoryStream]::new($Bytes)
+  try { Assert-SkinDownload $sample $asset ([Threading.CancellationToken]::None) }
+  finally { $sample.Dispose() }
+}
+Confirm-SampleDownload $fixtureBytes
+Write-Output 'PASS full public download'
+Assert-Refused 'truncated public download' { Confirm-SampleDownload @(1,2) } 'Public download*'
+Assert-Refused 'oversized public download' { Confirm-SampleDownload @(1,2,3,4) } 'Oversized*'
+Assert-Refused 'same-length changed download' { Confirm-SampleDownload @(1,2,4) } 'Public download*'
+$tip = 'b' * 40
+$header = "commit:$tip parent:$commit"
+Assert-SkinReleaseHistory $commit $tip @($header, '', 'README.md','docs/releases/V1.0.1.A22-en.md')
+Write-Output 'PASS resume after a documentation-only advance'
+foreach ($path in 'VERSION','windows/app/Manager.cs','tools/build.ps1','.github/workflows/ci.yml','docs/misleading.md.ps1') {
+  Assert-Refused "resume after change to $path" { Assert-SkinReleaseHistory $commit $tip @($header,$path) } 'Unexpected release history*'
+}
+Assert-Refused 'resume after merge' { Assert-SkinReleaseHistory $commit $tip @("$header $commit",'README.md') } 'Unexpected release history*'
+Assert-Refused 'resume with incomplete ancestry' { Assert-SkinReleaseHistory $commit $tip @('AGENTS.md') } 'Unexpected release ancestry*'
 $run = @{ id = 123; status = 'completed'; event = 'push'; conclusion = 'success'; head_sha = $commit
   head_branch = 'main'; path = '.github/workflows/ci.yml'; head_repository = @{full_name='PascalePaF/codex-dream-skin'} }
 Assert-SkinReleaseRun $run $commit

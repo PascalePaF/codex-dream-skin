@@ -1,3 +1,49 @@
+# Confirm bytes served by the public download route, independently of API metadata.
+function Assert-SkinDownload([IO.Stream]$Stream, $Asset, [Threading.CancellationToken]$Token) {
+  $hash = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
+  try {
+    $buffer = [byte[]]::new(131072)
+    $size = [long]0
+    while (($count = $Stream.ReadAsync($buffer,0,$buffer.Length,$Token).GetAwaiter().GetResult()) -gt 0) {
+      $size += $count
+      if ($size -gt $Asset.size) { throw 'Oversized public download.' }
+      $hash.AppendData($buffer,0,$count)
+    }
+    $digest = 'sha256:' + [Convert]::ToHexString($hash.GetHashAndReset()).ToLowerInvariant()
+    if ($size -ne $Asset.size -or $digest -cne $Asset.digest) { throw 'Public download digest or size mismatch.' }
+  } finally { $hash.Dispose() }
+}
+
+function Test-SkinPublicAsset($Asset) {
+  $client = [Net.Http.HttpClient]::new()
+  try {
+    $client.DefaultRequestHeaders.UserAgent.ParseAdd('codex-dream-skin-release-check/1.0')
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+      $timeout = [Threading.CancellationTokenSource]::new([TimeSpan]::FromMinutes(4))
+      $response = $null
+      try {
+        $response = $client.GetAsync([uri]$Asset.browser_download_url,
+          [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $timeout.Token).GetAwaiter().GetResult()
+        if ($response.StatusCode -ne 200 -or $response.RequestMessage.RequestUri.Scheme -cne 'https') {
+          throw 'Public asset not available yet.'
+        }
+        $stream = $response.Content.ReadAsStreamAsync($timeout.Token).GetAwaiter().GetResult()
+        Assert-SkinDownload $stream $Asset $timeout.Token
+        Write-Host "Verified public download: $($Asset.name) ($($Asset.size) bytes)"
+        return
+      } catch {
+        if ($attempt -eq 3 -or $_.Exception.Message -match 'digest|Oversized') {
+          throw "Could not verify public download: $($Asset.name)"
+        }
+        Start-Sleep -Seconds (4 * $attempt)
+      } finally {
+        if ($response) { $response.Dispose() }
+        $timeout.Dispose()
+      }
+    }
+  } finally { $client.Dispose() }
+}
+
 # The same numeric ordering as GitHubUpdateVersion in the Windows manager.
 function Get-SkinReleaseKey([string]$Tag) {
   if ($Tag -cnotmatch '^V(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(?:\.([AB])([1-9][0-9]{0,8}))?\z') {
@@ -12,6 +58,27 @@ function Assert-SkinReleaseRun($Run, [string]$Commit) {
       $Run.status -cne 'completed' -or $Run.conclusion -cne 'success' -or "$($Run.id)" -cnotmatch '^[1-9][0-9]+$') {
     throw 'Expected a successful Windows CI push run for this exact main commit.'
   }
+}
+
+# This exception is deliberately limited to a resumed, already tagged build.
+# Require a linear path with exclusively documentation changes in every commit,
+# including changes later reverted. The tag, artifact and CI identity stay fixed.
+function Assert-SkinReleaseHistory([string]$Commit, [string]$Main, [string[]]$History) {
+  $cursor = $Main
+  $docs = 0
+  foreach ($line in $History) {
+    if (!$line) { continue }
+    if ($line -cmatch '^commit:([a-f0-9]{40}) parent:([a-f0-9]{40})$') {
+      if ($Matches[1] -cne $cursor -or $cursor -ceq $Commit) { throw 'Unexpected release ancestry.' }
+      $cursor = $Matches[2]
+      continue
+    }
+    if ($line -cnotmatch '^(README(\.en)?\.md|AGENTS\.md|docs/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+\.md)$') {
+      throw 'Unexpected release history. Only documentation may advance during a resume.'
+    }
+    $docs++
+  }
+  if ($cursor -cne $Commit -or $docs -eq 0) { throw 'Unexpected release ancestry.' }
 }
 
 # Compare the artifact against the independent local build, including the Setup

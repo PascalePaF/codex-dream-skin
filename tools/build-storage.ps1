@@ -57,7 +57,7 @@ function Clear-SkinBuildStage($Stage) {
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint -or
             !$item.FullName.StartsWith($path + '\', [StringComparison]::OrdinalIgnoreCase) -or
             $item.Name -in '.git','.local-evidence','manager-settings.json' -or
-            $item.Extension -in '.pfx','.p12','.pem','.snk','.key','.kdbx') {
+            (Test-SkinProtectedStageItem $item)) {
           throw "Unexpected entry in build stage: $($item.Name)"
         }
         if ($item -is [IO.DirectoryInfo]) { $pending.Push($item.FullName) }
@@ -73,4 +73,13 @@ function Clear-SkinBuildStage($Stage) {
     [IO.File]::Delete($marker)
     while ($dirs.Count) { [IO.Directory]::Delete((Assert-SkinLocalPath $dirs.Pop()), $false) }
   } finally { $lease.Dispose() }
+}
+
+function Test-SkinProtectedStageItem([IO.FileSystemInfo]$Item) {
+  # Path.GetRandomFileName may accidentally produce an empty 8.3 directory
+  # ending in .snk. Never accept a key file, a nonempty directory or a link.
+  if ($Item.Extension -notin '.pfx','.p12','.pem','.snk','.key','.kdbx') { return $false }
+  if ($Item -isnot [IO.DirectoryInfo] -or $Item.Name -cnotmatch '^[a-z0-9]{8}\.snk$' -or
+      ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $true }
+  return [bool]($Item.EnumerateFileSystemInfos() | Select-Object -First 1)
 }

@@ -63,6 +63,8 @@ For sequential releases, add `-WaitForRelease <previous-tag>` to a new `-Publish
 
 If the push succeeded but a later step stopped, inspect the run and any draft first. From the same tagged commit with the same local package, use `-Resume` alone to check the CI artifact without writing to GitHub. Use `-Resume -Publish` to continue. The command only fills missing draft assets and never overwrites a tag or published asset. A conflicting draft, failed tests or an expired artifact requires investigation. Use a new version for source fixes. The existing workflow retains artifacts for seven days.
 
+Fetch main before resuming. A short linear advance affecting only the two READMEs, AGENTS.md or Markdown under docs is allowed on resume. Each intervening commit is checked. Merges, product and build changes require review. The original tag and exact successful CI commit are always required. Every public asset is streamed back for size and digest verification without keeping an extra installer.
+
 If a previous download is available, `-ArtifactArchive` accepts the absolute path of the original CI ZIP. Its size and SHA-256 must match the live artifact for that same run. Run `pwsh -NoProfile -File tools/test-release-checks.ps1` to test the release guards offline. The normal local build command never publishes.
 
 The initial public repository is a reviewed source snapshot. Local customization Git history stays local; attribution and the custom version changelog are retained. The original workflows are stored as non-executable references under docs/upstream/workflows.

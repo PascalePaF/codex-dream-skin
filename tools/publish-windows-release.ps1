@@ -39,10 +39,18 @@ function Get-ReleaseApi([string]$Path) {
 function Assert-ReleaseRefs {
   $refs = @(Invoke-ReleaseGit ls-remote origin refs/heads/main "refs/tags/$Version" "refs/tags/$Version^{}")
   $tag = Invoke-ReleaseGit rev-parse --verify "refs/tags/$Version"
-  if ($refs -cnotcontains "$commit`trefs/heads/main" -or $refs -cnotcontains "$tag`trefs/tags/$Version" -or
+  $heads = @($refs | Where-Object { $_ -cmatch '^[0-9a-f]{40}\trefs/heads/main$' })
+  if ($heads.Count -ne 1 -or $refs -cnotcontains "$tag`trefs/tags/$Version" -or
       ($tag -cne $commit -and $refs -cnotcontains "$commit`trefs/tags/$Version^{}")) {
     throw 'Remote main or product tag does not match the release commit.'
   }
+  $tip = $heads[0].Substring(0,40)
+  if ($tip -ceq $commit) { return }
+  if (!$Resume) { throw 'Remote main advanced. Inspect changes before resuming.' }
+  # Use the object ID returned by ls-remote. A stale local main must not be trusted.
+  Invoke-ReleaseGit merge-base --is-ancestor $commit $tip
+  $history = @(Invoke-ReleaseGit log --max-count=33 --first-parent --no-renames --name-only '--format=commit:%H parent:%P' "$commit..$tip" --)
+  Assert-SkinReleaseHistory $commit $tip $history
 }
 function Wait-ReleaseRun {
   $until = [datetime]::UtcNow.AddMinutes(45)
@@ -203,8 +211,7 @@ try {
   Assert-SkinReleaseAssets $public $files $Version $commit
   if ($public.draft -or !$public.published_at -or $public.id -ne $release.id) { throw 'Expected a public latest release.' }
   foreach ($asset in $public.assets) {
-    $response = Invoke-WebRequest -Method Head -Uri $asset.browser_download_url -TimeoutSec 60
-    if ($response.StatusCode -ne 200 -or [long]$response.Headers['Content-Length'][0] -ne $asset.size) { throw "Check download: $($asset.name)" }
+    Test-SkinPublicAsset $asset
   }
   Write-Host "Published and verified: $($public.html_url)"
 } finally {

@@ -43,6 +43,14 @@ try {
   [IO.File]::WriteAllText($unrelated,'keep me')
   $scratch = New-SkinBuildStage $root
   [IO.File]::WriteAllText("$($scratch.Path)\temporary.txt",'temporary')
+  $empty = [IO.Directory]::CreateDirectory("$($scratch.Path)\ab01cd23.snk")
+  Assert-BuildTest (!(Test-SkinProtectedStageItem $empty)) 'A random empty SDK directory can be reclaimed'
+  $keyName = [IO.FileInfo]::new("$($scratch.Path)\ab09cd57.snk")
+  Assert-BuildTest (Test-SkinProtectedStageItem $keyName) 'A key file is always protected'
+  $extra = Join-Path $empty.FullName 'keep.txt'
+  [IO.File]::WriteAllText($extra,'test')
+  Assert-BuildTest (Test-SkinProtectedStageItem $empty) 'A nonempty directory with a protected name is preserved'
+  [IO.File]::Delete($extra)
   Clear-SkinBuildStage $scratch
   Assert-BuildTest (!(Test-Path -LiteralPath $scratch.Path) -and (Test-Path -LiteralPath $unrelated)) 'Only the owned stage was removed'
   $rejected = $false
