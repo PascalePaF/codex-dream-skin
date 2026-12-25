@@ -750,6 +750,12 @@ internal static class ManagerA17MetricsSelfTest
       Follow(ids[1], "two");
       Require(source.ReadForHeader("Same") is { Source: "等待当前会话记录", Reading.Total: null } &&
         source.ReadForHeader(null).Source == "多个窗口正在显示会话", "Multiple routes cannot disambiguate");
+      // Verify that the file tests below actually reach the reader, rather than
+      // passing because the unresolved window pair had already cleared the UI.
+      ipc.ProcessFrame(JsonSerializer.SerializeToUtf8Bytes(new {
+        type = "broadcast", method = "thread-stream-following-changed", sourceClientId = "two",
+        @params = new { conversationId = ids[1], hostId = "local", following = false } }));
+      Require(source.ReadForHeader("Known").ConfirmedThreadId == ids[0], "Closing the second route must restore the verified reader.");
       File.WriteAllText(files[0], JsonSerializer.Serialize(new { type = "session_meta",
         payload = new { id = ids[1], originator = "Codex Desktop" } }) + "\n");
       var mismatched = source.ReadForHeader("Known");

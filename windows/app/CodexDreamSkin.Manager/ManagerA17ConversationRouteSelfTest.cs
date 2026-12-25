@@ -122,9 +122,9 @@ internal static partial class ManagerA17ConversationRouteSelfTest
       var ipc = new CodexIpcActiveThreadMonitor();
       using var source = new CodexStatusbarSource(root.FullName, ipc);
       CheckTitleBar(source);
-      void Follow(string id, string window = "one") => ipc.ProcessFrame(JsonSerializer.SerializeToUtf8Bytes(new {
+      void Follow(string id, string window = "one", bool following = true) => ipc.ProcessFrame(JsonSerializer.SerializeToUtf8Bytes(new {
         type = "broadcast", method = "thread-stream-following-changed", sourceClientId = window,
-        @params = new { conversationId = id, hostId = "local", following = true } }));
+        @params = new { conversationId = id, hostId = "local", following } }));
       StatusbarDashboard Current() => StatusbarDashboard.From(source.ReadForHeader("Known"), new());
       Follow(alpha);
       Check(Current() is { SpeedValue: "30 tok/s", CachedInputValue: "90%" });
@@ -138,6 +138,14 @@ internal static partial class ManagerA17ConversationRouteSelfTest
       Follow(alpha, "two");
       Check(Current() is { SpeedValue: "— tok/s", CachedInputValue: "—%" });
       Execute(database, $"UPDATE threads SET archived=1 WHERE id='{alpha}';");
+      // Archiving a thread does not close its window. Its title can stay
+      // visible even when only one matching row remains in the index.
+      Check(ipc.GetStatus().ActiveWindowCount == 2 && Current() is { SpeedValue: "— tok/s", CachedInputValue: "—%" });
+      Follow(alpha, "two", following: false);
+      Check(ipc.GetStatus().ActiveWindowCount == 1);
+      Check(Current() is { SpeedValue: "90 tok/s", CachedInputValue: "20%" });
+      Follow(beta, following: false);
+      Check(ipc.GetStatus().ActiveWindowCount == 0);
       Check(Current() is { SpeedValue: "90 tok/s", CachedInputValue: "20%" });
     }
     finally
