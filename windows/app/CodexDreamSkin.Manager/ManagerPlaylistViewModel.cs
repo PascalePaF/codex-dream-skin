@@ -340,6 +340,19 @@ internal sealed partial class ManagerViewModel
     internal TimeSpan DurationFor(string key) => TimeSpan.FromSeconds(Options.Durations?.GetValueOrDefault(key, Options.EffectiveIntervalSeconds) ?? Options.EffectiveIntervalSeconds);
     internal readonly string[] Members = members;
     internal readonly string? StartKey = preferred;
+    internal bool RepeatsSingleItem => Options.Mode == PlaylistMode.RepeatOne ||
+      (Members.Length == 1 && Options.Mode is PlaylistMode.Loop or PlaylistMode.Shuffle);
+    internal PlaylistRepeatSnapshot? RepeatSnapshot { get; private set; }
+    internal long RepeatVersion { get; private set; }
+    internal long RepeatCheckedAt { get; private set; }
+    internal void RecordRepeatCheck(PlaylistRepeatSnapshot? snapshot, long version)
+    {
+      // A transient metadata error cannot replace the last readable stamp.
+      // Force a full recheck until the file becomes observable again.
+      RepeatSnapshot = snapshot ?? RepeatSnapshot;
+      RepeatVersion = snapshot is null ? -1 : version;
+      RepeatCheckedAt = Stamp;
+    }
     internal long SubmittedRevision { get; init; }
     internal WallpaperPresentation? SubmittedParameters { get; init; }
     internal string? CurrentKey;
@@ -605,6 +618,28 @@ internal sealed partial class ManagerViewModel
     PlaylistStatus = $"已跳过无法播放的视频 · {name}";
     NotifyPlaybackSummary();
   }
+  private async Task<bool> TryExtendRepeatAsync(PlaybackSession session, long now, CancellationToken token)
+  {
+    if (session.RepeatSnapshot is not { } previous || session.RepeatVersion != _playlistSettingsVersion ||
+        !ReferenceEquals(session, _playback) || session.RecoveryGeneration is not null ||
+        session.FailedKeys.Count > 0 || session.Retry is not null || session.CurrentKey is not { } key ||
+        PlaylistClock.GetElapsedTime(session.RepeatCheckedAt, now) >= PlaylistRepeatSnapshot.RecheckPeriod ||
+        _service.ActiveSelection is not { } playing ||
+        !StringComparer.OrdinalIgnoreCase.Equals(WallpaperLibraryState.KeyFor(playing), key)) return false;
+
+    // Do not toggle the Apply button for a lightweight file check. A user
+    // action, window loss or decoder failure may win the race while we wait.
+    var current = await Task.Run(() => PlaylistRepeatSnapshot.Read(playing), token);
+    token.ThrowIfCancellationRequested();
+    if (_requestedPlayback is not null || IsApplying || HandlePlaybackFailure(session) ||
+        PlaylistHoldReason(session) is not null) return true;
+    if (current != previous || session.RepeatVersion != _playlistSettingsVersion ||
+        !ReferenceEquals(playing, _service.ActiveSelection)) return false;
+    session.Remaining = session.DurationFor(key);
+    session.Stamp = PlaylistClock.GetTimestamp();
+    return true;
+  }
+
   private async Task AdvancePlaylistAsync(PlaybackSession session, CancellationToken token)
   {
     var switching = false;
@@ -625,6 +660,7 @@ internal sealed partial class ManagerViewModel
       if (!session.WasSuspended && !reconnect) session.Remaining -= elapsed;
       session.WasSuspended = false;
       if (!reconnect && session.CoverKey is null && session.Remaining > TimeSpan.Zero) { PlaylistStatus = "正在播放 · " + session.Name; return; }
+      if (!reconnect && session.RepeatSnapshot is not null && await TryExtendRepeatAsync(session, now, token)) return;
 
       switching = _playlistSwitching = true; NotifyPlaylistAvailability();
       var version = _playlistSettingsVersion;
@@ -657,19 +693,29 @@ internal sealed partial class ManagerViewModel
       {
         EndPlaylistSession(session, keys.Length == 0 ? "分组没有可播放的壁纸" : "播放已结束"); return;
       }
+      var item = eligible[next];
+      PlaylistRepeatSnapshot? snapshot = null;
+      if (session.RepeatsSingleItem)
+      {
+        snapshot = await Task.Run(() => PlaylistRepeatSnapshot.Read(item), token);
+        token.ThrowIfCancellationRequested();
+        if (HandlePlaybackFailure(session) || version != _playlistSettingsVersion || PlaylistHoldReason(session) is not null) return;
+      }
+      var replaced = session.RepeatSnapshot is not null && snapshot is not null && snapshot != session.RepeatSnapshot;
       // Let the video host loop its existing stream. Reapplying the same
       // member at every deadline restarts decoding and can flash the window.
-      if (!cover && session.RecoveryGeneration is null && ReferenceEquals(session, _playback) && StringComparer.OrdinalIgnoreCase.Equals(session.CurrentKey, next) &&
+      if (!cover && !replaced && session.RecoveryGeneration is null && ReferenceEquals(session, _playback) &&
+          StringComparer.OrdinalIgnoreCase.Equals(session.CurrentKey, next) &&
           _service.ActiveSelection is { } playing && StringComparer.OrdinalIgnoreCase.Equals(WallpaperLibraryState.KeyFor(playing), next))
       {
         session.Remaining = session.DurationFor(next);
         session.Stamp = PlaylistClock.GetTimestamp();
+        if (session.RepeatsSingleItem) session.RecordRepeatCheck(snapshot, version);
         return;
       }
-      var item = eligible[next];
       var preview = session.Preview is { } candidate && StringComparer.OrdinalIgnoreCase.Equals(candidate.Key, next) ? candidate : null;
       WallpaperPresentation presentation;
-      lock (_presentationGate) presentation = (reconnect || cover ? session.CurrentParameters : null) ?? preview?.Parameters ??
+      lock (_presentationGate) presentation = (reconnect || cover || replaced ? session.CurrentParameters : null) ?? preview?.Parameters ??
         _presentations.GetValueOrDefault(next, session.DefaultParameters ?? DefaultPresentation);
       presentation = ForSource(item.ProjectType, presentation);
       var result = await ApplySnapshotAsync(item, presentation, token, cover ? ApplySource.PlaybackCover : ApplySource.Playlist);
@@ -707,8 +753,12 @@ internal sealed partial class ManagerViewModel
       if (!reconnect && !cover) session.Remaining = session.DurationFor(next);
       session.Stamp = PlaylistClock.GetTimestamp();
       PlaylistStatus = "正在播放 · " + item.Name;
+      var unchanged = version == _playlistSettingsVersion;
       if (ReferenceEquals(_requestedPlayback, session)) CommitPlayingGroup(session);
       else NotifyPlaybackSummary();
+      // The initial commit can persist the submitted options and advance
+      // the settings revision. Older external edits still force a new scan.
+      if (session.RepeatsSingleItem) session.RecordRepeatCheck(snapshot, unchanged ? _playlistSettingsVersion : -1);
     }
     catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     catch (Exception error)

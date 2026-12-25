@@ -359,7 +359,13 @@ internal static class ManagerPlaylistOrderSelfTest
       return Task.FromResult(new ProcessResult(0, JsonSerializer.Serialize(response), ""));
     }
     using var service = new DreamSkinService(runtime, Execute, host, Path.Combine(root, "video-native"), () => true);
-    using var model = new ManagerViewModel(service, store, false);
+    var catalog = new WallpaperCatalog();
+    var scans = 0;
+    using var model = new ManagerViewModel(service, store, false, loadLibrary: (path, query, token) =>
+    {
+      Interlocked.Increment(ref scans);
+      return catalog.LoadAsync(path, query, token);
+    });
     model.PlaylistClock = clock;
     Pump(model.InitializeAsync());
     model.SortOrder = LibrarySortOrder.Name;
@@ -487,6 +493,59 @@ internal static class ManagerPlaylistOrderSelfTest
       Require(!model.PlaylistRunning && host.Attempted.Count == 5, "Stop did not cancel a late retry.");
     }
     report.Add("PASS late two-card rollback retains the visible item, deduplicates events, retries once per interval and respects pause/stop");
+
+    Begin(PlaylistMode.RepeatOne);
+    var before = scans;
+    for (var cycle = 0; cycle < 10; cycle++) Tick(30);
+    Require(scans == before && model.PlaylistRunning && host.Played.Count == 1,
+      $"Ten stable single-video intervals loaded the catalog {scans - before} times.");
+    Tick(600);
+    Require(scans == before + 1 && host.Played.Count == 1, "Periodic availability check stopped or restarted the healthy decoder.");
+    model.SelectedWallpaper = model.Wallpapers.Single(card => card.Key == paths[1]);
+    Pump(model.ApplyPreviewAsync());
+    Require(host.Played.SequenceEqual(paths.Take(2)) && scans > before + 1,
+      "A manual Apply reused the prior repeat shortcut instead of validating the selected start.");
+    Begin(PlaylistMode.RepeatOne);
+    before = scans;
+    Pump(model.ThumbnailsReady);
+    var replacement = Path.Combine(root, "replacement.mp4");
+    WallpaperVideoEncoder.EncodeFixture(replacement, 320, 180,
+      Enumerable.Repeat(Enumerable.Repeat((byte)80, 320 * 180 * 4).ToArray(), 12).ToArray());
+    File.SetLastWriteTimeUtc(replacement, File.GetLastWriteTimeUtc(paths[0]).AddMinutes(2));
+    File.Move(replacement, paths[0], overwrite: true);
+    Tick(30);
+    Require(scans == before + 1 && host.Played.SequenceEqual(new[] { paths[0], paths[0] }),
+      "A same-path source change did not revalidate and reload the selected wallpaper.");
+    Tick(30);
+    Require(scans == before + 1 && host.Played.Count == 2, "The reloaded wallpaper did not return to low-I/O repeat.");
+    Pump(model.ThumbnailsReady);
+    var away = paths[0] + ".offline";
+    File.Move(paths[0], away);
+    try
+    {
+      Tick(30);
+      Require(scans == before + 2 && !model.PlaylistRunning && host.Played.Count == 2,
+        "Missing repeat source failed to stop or was silently replaced.");
+    }
+    finally { File.Move(away, paths[0]); }
+    report.Add("PASS ten 30-second intervals without full scans, periodic validation, source replacement and disconnect");
+
+    var firstCard = model.Wallpapers.Single(c => c.Key == paths[0]);
+    Pump(model.CreateGroupAsync("单项复查", firstCard));
+    var single = model.Groups.Single(g => g.Name == "单项复查");
+    model.PreviewPlaybackGroupId = single.Id;
+    Pump(model.ReloadLibraryAsync()); Pump(model.PlaylistListingReady); Pump(model.ThumbnailsReady);
+    Begin(PlaylistMode.Loop);
+    before = scans;
+    Tick(30);
+    Require(scans == before && host.Played.Count == 1, "A one-member loop rescanned an unchanged library.");
+    Pump(model.RemoveFromGroupAsync(firstCard, single));
+    Pump(model.PlaylistListingReady); Pump(model.ThumbnailsReady);
+    before = scans;
+    Tick(30);
+    Require(scans == before + 1 && !model.PlaylistRunning && host.Played.Count == 1,
+      "Removing the only member did not invalidate the repeat check.");
+    report.Add("PASS singleton rotation observes group removal even when the video still exists");
   }
   private static void Require(bool value, string why)
   {
