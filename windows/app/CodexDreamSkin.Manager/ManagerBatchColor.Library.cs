@@ -8,7 +8,9 @@ internal sealed partial class ManagerViewModel
   // Merge the requested field into each independently, even when autosave is off.
   private sealed record LibraryValues(WallpaperPresentation? Saved, WallpaperPresentation? Draft, WallpaperPresentation Preview);
   private sealed record LibraryChange(string Key, WallpaperThumbnailSource Source, LibraryValues Before, LibraryValues After);
-  private sealed record LibraryReview(string Action, LibraryChange[] Changes, int Count, bool RevealOnly, bool Undo = false);
+  private sealed record LibraryPlaybackEdit(PlaylistPreview Before, PlaylistPreview After);
+  private sealed record LibraryReview(string Action, LibraryChange[] Changes, int Count, bool RevealOnly, bool Undo = false,
+    LibraryPlaybackEdit? Playback = null);
   private LibraryReview? _libraryReview, _lastLibraryEdit;
   private bool _wholeLibraryJob;
   public bool HasLibraryEditUndo => _lastLibraryEdit is not null;
@@ -28,6 +30,9 @@ internal sealed partial class ManagerViewModel
 
   private bool MatchesLibraryEdit(LibraryChange change) =>
     _presentationHistories.GetValueOrDefault(change.Key)?.IsEditing != true && LibraryValuesFor(change.Key) == change.Before;
+
+  private static WallpaperPresentation MergeLibraryFields(WallpaperPresentation target, WallpaperPresentation source, bool revealOnly) =>
+    revealOnly ? target with { RevealPercent = source.RevealPercent } : WallpaperColorPresets.WithColors(target, source);
 
   internal Task RequestLibraryRevealAsync()
   {
@@ -76,12 +81,13 @@ internal sealed partial class ManagerViewModel
           // Reveal is independent of the thumbnail and needs no media decode.
           var after = reveal is int percent ? before.Preview with { RevealPercent = percent } :
             await AnalyzeColorsAsync(target.Source, before.Preview, job.Token);
-          WallpaperPresentation Merge(WallpaperPresentation value) => reveal is null
-            ? WallpaperColorPresets.WithColors(value, after) : value with { RevealPercent = after.RevealPercent };
+          WallpaperPresentation Merge(WallpaperPresentation value) => MergeLibraryFields(value, after, reveal is not null);
           var saved = Merge(before.Saved ?? ForSource(target.ProjectType, DefaultPresentation));
           var draft = before.Draft is null ? null : Merge(before.Draft);
           var next = new LibraryValues(saved, draft == saved ? null : draft, after);
-          if (next != before) changes.Add(new(target.Key, target.Source, before, next));
+          if (next != before || (_playback?.Preview is { } start && StringComparer.OrdinalIgnoreCase.Equals(start.Key, target.Key)
+              && Merge(start.Parameters) != start.Parameters))
+            changes.Add(new(target.Key, target.Source, before, next));
         }
         catch (Exception error) when (WallpaperStill.Unavailable(error) || error is ArgumentException or InvalidOperationException ||
           (error is OperationCanceledException && !job.IsCancellationRequested)) { unreadable++; }
@@ -158,6 +164,27 @@ internal sealed partial class ManagerViewModel
     }
   }
 
+  // Direct Apply pins the starting item's parameters for future laps. This
+  // fourth copy may differ from all three editor values. Leave the visible
+  // frame (including CurrentParameters for reconnects) and its timer alone.
+  private LibraryPlaybackEdit? ReconcilePlaylistPreview(LibraryReview review)
+  {
+    if (_playback is not { Preview: { } start } session || review.Changes.FirstOrDefault(change =>
+        StringComparer.OrdinalIgnoreCase.Equals(change.Key, start.Key)) is not { } edit) return null;
+
+    var source = edit.After.Preview;
+    if (review.Undo)
+    {
+      if (review.Playback is { } prior && ReferenceEquals(start, prior.After))
+        source = prior.Before.Parameters;
+      else if (MergeLibraryFields(start.Parameters, edit.Before.Preview, review.RevealOnly) != start.Parameters)
+        return null; // A newer submission already replaced these fields.
+    }
+    var updated = start with { Parameters = MergeLibraryFields(start.Parameters, source, review.RevealOnly) };
+    session.Preview = updated;
+    return new(start, updated);
+  }
+
   private async Task ConfirmLibraryEditAsync(LibraryReview review)
   {
     if (_disposed || _colorSaveCheck is not null) return;
@@ -196,7 +223,8 @@ internal sealed partial class ManagerViewModel
         else _editorMemory.Drafts.Remove(change.Key);
         dirty = true;
       }
-      _lastLibraryEdit = review.Undo ? null : review;
+      var playback = ReconcilePlaylistPreview(review);
+      _lastLibraryEdit = review.Undo ? null : review with { Playback = playback };
       ReconcileSelectedColors(review);
       Changed(nameof(HasLibraryEditUndo));
       EditBatchPreviews(review.Changes.Select(change => new ColorEdit(change.Key, change.Source,

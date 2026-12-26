@@ -28,6 +28,8 @@ internal static class ManagerBatchColorSelfTest
       report.Add("PASS independent full catalog, guarded confirmation, separate saved/draft/preview fields, reveal bounds, undo and reopen");
       CheckLibraryPlayback(runtime, Path.Combine(root, "playback"));
       report.Add("PASS hidden and excluded items, stale source, later edits, current playback and next playlist entry");
+      CheckLibraryPlaybackLaps(runtime, Path.Combine(root, "laps"));
+      report.Add("PASS direct A-B-A loops merge and undo reveal and colors without leaking drafts or changing the current frame");
       CheckLibraryPages(runtime, Path.Combine(root, "pages"));
       report.Add("PASS second-page selection, full-library cancellation, 100% reveal and reversal of newly created profiles");
       CheckControls(runtime, Path.Combine(root, "controls"));
@@ -317,6 +319,62 @@ internal static class ManagerBatchColorSelfTest
     var restored = f.ReadProfiles();
     Check(restored.Count == 1 && restored[a.Key].RevealPercent == 73 && vm.RevealPercent == 25 &&
       vm.PlaylistRunning && f.Host.Requests == 2 && f.Host.Presentation.RevealPercent == 73);
+  }
+
+  private static void CheckLibraryPlaybackLaps(RuntimeProvisioner runtime, string root)
+  {
+    using var f = new Fixture(runtime, root); Pump(f.Initialize()); var vm = f.Model;
+    var clock = new FixtureClock(); vm.PlaylistClock = clock;
+    vm.SaveParametersOnApply = false;
+    vm.SortOrder = LibrarySortOrder.Name; Pump(vm.ReloadLibraryAsync());
+    vm.PreviewPlaybackGroupId = WallpaperLibraryState.AllGroupId; Pump(vm.PlaylistListingReady);
+    var a = f.A; var b = f.B; var c = f.C;
+    vm.PlaylistEntries.Single(row => row.Key == c.Key).Included = false;
+    vm.PlaylistMode = PlaylistMode.Loop; Check(vm.CommitPlaylistInterval("30 秒"));
+    vm.SelectedWallpaper = a; vm.RevealPercent = 32; vm.ZoomPercent = 138; vm.Temperature = 24;
+    var start = vm.DraftPresentation;
+    Pump(vm.ApplyPreviewAsync());
+    Check(vm.PlaylistRunning && f.Host.Requests == 1 && f.Host.MediaPath == a.Item.Path && f.Host.Presentation == start);
+    vm.RevealPercent = 46; vm.ZoomPercent = 174; vm.Temperature = -12;
+    var draft = vm.DraftPresentation;
+    var requests = 1;
+
+    void Lap(WallpaperPresentation expected)
+    {
+      Check(f.Host.Requests == requests && vm.ActivePlaylistRemaining == TimeSpan.FromSeconds(30));
+      clock.Advance(30); Pump(vm.TickPlaylistAsync());
+      Check(f.Host.Requests == requests + 1 && f.Host.MediaPath == b.Item.Path);
+      clock.Advance(30); Pump(vm.TickPlaylistAsync());
+      requests += 2;
+      Check(vm.PlaylistRunning && f.Host.Requests == requests && f.Host.MediaPath == a.Item.Path &&
+        f.Host.Presentation == expected);
+    }
+
+    vm.LibraryRevealText = "73"; Pump(vm.RequestLibraryRevealAsync()); Pump(vm.ConfirmColorSaveAsync());
+    var revealed = start with { RevealPercent = 73 };
+    Check(vm.HasLibraryEditUndo && f.Host.Presentation == start && vm.DraftPresentation == (draft with { RevealPercent = 73 }));
+    Lap(revealed);
+    vm.RequestUndoLibraryEdit();
+    using (File.Open(f.ProfilesPath, FileMode.Open, FileAccess.Read, FileShare.None)) Pump(vm.ConfirmColorSaveAsync());
+    Check(vm.IsErrorMessage && vm.HasLibraryEditUndo);
+    Lap(revealed);
+    vm.RequestUndoLibraryEdit(); Pump(vm.ConfirmColorSaveAsync());
+    Check(!vm.HasLibraryEditUndo && f.Host.Presentation == revealed && vm.DraftPresentation == draft);
+    Lap(start);
+
+    Pump(vm.RequestLibraryColorsAsync()); Pump(vm.ConfirmColorSaveAsync());
+    var colored = WallpaperColorPresets.WithColors(start, f.ReadProfiles()[a.Key]);
+    Check(colored != start && f.Host.Presentation == start);
+    Lap(colored);
+    vm.RequestUndoLibraryEdit(); Pump(vm.ConfirmColorSaveAsync());
+    Check(!vm.HasLibraryEditUndo && f.Host.Presentation == colored && vm.DraftPresentation == draft);
+    Lap(start);
+
+    vm.LibraryRevealText = "73"; Pump(vm.RequestLibraryRevealAsync()); Pump(vm.ConfirmColorSaveAsync());
+    vm.RevealPercent = 25;
+    vm.RequestUndoLibraryEdit(); Pump(vm.ConfirmColorSaveAsync());
+    Check(vm.RevealPercent == 25 && f.ReadProfiles()[a.Key].RevealPercent == 73);
+    Lap(revealed);
   }
 
   private static void CheckLibraryPages(RuntimeProvisioner runtime, string root)
