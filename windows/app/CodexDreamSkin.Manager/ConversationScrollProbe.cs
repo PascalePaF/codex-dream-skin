@@ -29,6 +29,15 @@ internal sealed class ConversationScrollProbe
   private IntPtr _owner;
   private Rectangle _bounds;
   private long _expires;
+  private int _probeIndex;
+
+  // Try another row only on a later retry. Keep the same probe budget even
+  // when the centre happens to land on a divider, a menu or an empty gap.
+  internal static Point ProbePoint(Rectangle client, double scale, int index)
+  {
+    var fraction = index switch { 1 => .32, 2 => .68, _ => .50 };
+    return new Point(client.Left + (int)(120 * scale), client.Top + (int)(client.Height * fraction));
+  }
 
   // Called serially on a pool thread. Probe a single exposed sidebar branch,
   // then reuse its ScrollPattern for a short time. Never infer scroll from the
@@ -37,14 +46,16 @@ internal sealed class ConversationScrollProbe
   {
     try
     {
-      var point = new Point(client.Left + (int)(120 * scale), client.Top + client.Height / 2);
+      var index = _probeIndex;
+      var point = ProbePoint(client, scale, index);
+      _probeIndex = (index + 1) % 3;
       if (!client.Contains(point) || NativeWallpaperWindows.GetForegroundWindow() != owner ||
           GetAncestor(WindowFromPoint(point), 2) != owner) return null;
       var now = Environment.TickCount64;
       if (_last is not null && owner == _owner && client == _bounds && now < _expires)
       {
         var value = ReadPosition(_last, client, scale);
-        if (value != null) return value;
+        if (value != null) { _probeIndex = index; return value; }
       }
       _last = null;
       var request = new CacheRequest { TreeScope = TreeScope.Element };
@@ -72,6 +83,7 @@ internal sealed class ConversationScrollProbe
         }
         if (sidebar && candidate != null)
         {
+          _probeIndex = index;
           _owner = owner; _bounds = client; _last = candidate; _expires = now + 1500;
           return layout;
         }

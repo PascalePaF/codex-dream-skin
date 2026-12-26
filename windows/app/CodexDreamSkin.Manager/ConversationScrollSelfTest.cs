@@ -23,6 +23,13 @@ internal static class ConversationScrollSelfTest
     Assert(ConversationScrollLayout.Measure(client, new(-930, 90, 500, 630), 1, 50, 0) == null);
     Assert(ConversationScrollProbe.IsSidebar("flex group/sidebar") &&
       !ConversationScrollProbe.IsSidebar("thread-scroll-container bg-sidebar"));
+    var points = Enumerable.Range(0, 3).Select(i => ConversationScrollProbe.ProbePoint(client, 1.5, i)).ToArray();
+    Assert(points.All(p => list.Contains(p)) && points.Distinct().Count() == 3);
+    using var indicator = new ConversationScrollIndicator();
+    indicator.RecordPlacement(true, 1000);
+    Assert(indicator.Status.Contains("已定位"));
+    indicator.RecordPlacement(false, 1500);
+    Assert(indicator.Status.Contains("未能显示") && !indicator.Status.Contains("已定位"));
     var source = new Media.DrawingVisual();
     using (var dc = source.RenderOpen())
     {

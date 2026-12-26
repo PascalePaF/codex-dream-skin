@@ -18,7 +18,6 @@ internal sealed class ConversationScrollIndicator : IDisposable
   private HwndSource? _source;
   private ConversationScrollVisual? _visual;
   private ConversationScrollLayout? _last;
-  private bool _seen;
   private byte _shade;
   private bool _light;
   internal string Status { get; private set; } = "应用壁纸后，在前台展开左侧会话列表。";
@@ -28,7 +27,7 @@ internal sealed class ConversationScrollIndicator : IDisposable
     try
     {
       var now = Environment.TickCount64;
-      if (SystemInformation.HighContrast) { Hide(); return; }
+      if (SystemInformation.HighContrast) { Hide(); Status = "高对比度模式下保留系统滚动条。"; return; }
       if (_target != target || _client != client || _shade != shade)
       {
         Hide(); _client = client; _target = target; _shade = shade; _next = 0;
@@ -43,14 +42,12 @@ internal sealed class ConversationScrollIndicator : IDisposable
         if (_requested > 0 && now - _requested < 750 && task.Status == TaskStatus.RanToCompletion &&
             task.Result is { } sample)
         {
-          Show(sample, surface);
-          _lastSample = now; _seen = true;
-          Status = "已识别会话列表。回到对话窗口即可查看。";
+          RecordPlacement(TryShow(sample, surface), now);
         }
         else if (_requested > 0)
         {
+          Status = now - _requested >= 750 ? "上次检测超时，已保留原滚动条。" : "上次未检测到可滚动的会话列表，已保留原样。";
           Hide(); _next = now + 1800;
-          Status = "未检测到可滚动的会话列表，已保留原样。";
         }
       }
       if (_source != null && now - _lastSample > 750) Hide();
@@ -66,11 +63,27 @@ internal sealed class ConversationScrollIndicator : IDisposable
     catch (Exception) { Hide(); _next = Environment.TickCount64 + 5000; Status = "暂时无法显示会话滚动条，已保留原样。"; }
   }
 
-  private void Show(ConversationScrollLayout value, WallpaperPreviewSurface wallpaper)
+  // Keep the last result when the user returns to Settings to read it.
+  // Detecting a list alone does not establish that the overlay was placed.
+  internal void RecordPlacement(bool placed, long now)
+  {
+    if (placed)
+    {
+      _lastSample = now;
+      Status = "上次已定位会话列表并显示主题色滑块。";
+      return;
+    }
+    Hide();
+    _next = now + 1800;
+    Status = "上次未能显示主题色滑块，已保留原滚动条。";
+  }
+
+  private bool TryShow(ConversationScrollLayout value, WallpaperPreviewSurface wallpaper)
   {
     var light = StatusbarPalette.ForWindow(_target) == StatusbarPalette.Light;
     if (_source != null && _light != light) Hide();
-    if (_source != null && _last == value) return;
+    if (NativeWallpaperWindows.GetForegroundWindow() != _target) return false;
+    if (_source != null && _last == value) return true;
     var track = value.Track;
     if (_source == null)
     {
@@ -89,8 +102,9 @@ internal sealed class ConversationScrollIndicator : IDisposable
     _visual!.Update(_client, value);
     if (_last?.Track != track && (NativeWallpaperWindows.GetForegroundWindow() != _target ||
         !NativeWallpaperWindows.SetWindowPos(_source.Handle, IntPtr.Zero, track.X, track.Y, track.Width,
-          track.Height, 0x0010 | 0x0040 | 0x0200))) { Hide(); return; }
+          track.Height, 0x0010 | 0x0040 | 0x0200))) return false;
     _last = value;
+    return true;
   }
 
   private void Hide()
@@ -98,7 +112,6 @@ internal sealed class ConversationScrollIndicator : IDisposable
     _requested = 0; _last = null;
     var source = _source; _source = null; _visual = null;
     if (source != null) { source.RootVisual = null; source.Dispose(); }
-    if (!_seen) Status = "应用壁纸后，在前台展开左侧会话列表。";
   }
 
   public void Dispose() => Hide();
