@@ -164,7 +164,9 @@ internal static class ManagerA5PresentationSelfTest
 
   private static void Rendering()
   {
-    using var pattern = new Bitmap(4, 2, PixelFormat.Format32bppArgb);
+    // Give each sample a solid interior, away from GDI+ interpolation at colour boundaries.
+    const int block = 4;
+    using var pattern = new Bitmap(4 * block, 2 * block, PixelFormat.Format32bppArgb);
     var colors = new[] { Color.Red, Color.Lime, Color.Blue, Color.White, Color.Yellow, Color.Cyan, Color.Magenta, Color.Black };
     var drawing = new WpfMedia.DrawingGroup();
     using (var context = drawing.Open())
@@ -173,14 +175,16 @@ internal static class ManagerA5PresentationSelfTest
         for (var x = 0; x < 4; x++)
         {
           var color = colors[y * 4 + x];
-          pattern.SetPixel(x, y, color);
+          for (var dy = 0; dy < block; dy++)
+            for (var dx = 0; dx < block; dx++)
+              pattern.SetPixel(x * block + dx, y * block + dy, color);
           context.DrawRectangle(new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(color.A, color.R, color.G, color.B)),
-            null, new System.Windows.Rect(x, y, 1, 1));
+            null, new System.Windows.Rect(x * block, y * block, block, block));
         }
     }
-    // Include one whole reflection on either side of the 12x6 fitted image.
+    // Include one whole reflection on either side of the fitted image at 2x scale.
     // A narrow margin repeats only the edge row, which also looks like Stretch.
-    var target = new Size(12, 18);
+    var target = new Size(pattern.Width * 2, pattern.Height * 6);
     var imageFingerprints = new HashSet<string>();
     var videoBrushFingerprints = new HashSet<string>();
     foreach (var mode in Enum.GetValues<WallpaperFitMode>())
@@ -197,7 +201,7 @@ internal static class ManagerA5PresentationSelfTest
         for (var y = 0; y < target.Height; y++)
           for (var x = 0; x < target.Width; x++)
           {
-            var expected = pattern.GetPixel(x % 4, y % 2);
+            var expected = pattern.GetPixel(x % pattern.Width, y % pattern.Height);
             Close(imagePixels[y * target.Width + x], expected, "Image tiles do not repeat at original pixel size.");
             Close(videoPixels[y * target.Width + x], expected, "Video brush tiles do not repeat at original pixel size.");
           }
@@ -206,8 +210,8 @@ internal static class ManagerA5PresentationSelfTest
       {
         Close(imagePixels[0], Color.Black, "Centered image must leave uncovered bounds black.");
         Close(videoPixels[0], Color.Black, "Centered video must leave uncovered bounds black.");
-        for (var y = 0; y < 2; y++)
-          for (var x = 0; x < 4; x++)
+        for (var y = 0; y < pattern.Height; y++)
+          for (var x = 0; x < pattern.Width; x++)
           {
             var index = (y + (target.Height - pattern.Height) / 2) * target.Width + x + (target.Width - pattern.Width) / 2;
             Close(imagePixels[index], pattern.GetPixel(x, y), "Centered image pixels were scaled.");
@@ -218,10 +222,12 @@ internal static class ManagerA5PresentationSelfTest
       {
         foreach (var rendered in new[] { imagePixels, videoPixels })
         {
-          // Sample the centres of the yellow and red blocks in the first column.
-          int Green(int row) => rendered[row * target.Width + 1].G;
-          Require(Green(1) > 160 && Green(7) < 90 && Green(10) > 160 && Green(16) < 90,
-            $"Unexpected mirror rows: {Green(1)}, {Green(7)}, {Green(10)}, {Green(16)}.");
+          var expected = new[] { Color.Yellow, Color.Red, Color.Red, Color.Yellow, Color.Yellow, Color.Red };
+          for (var row = 0; row < expected.Length; row++)
+          {
+            var index = (row * 2 * block + block) * target.Width + block;
+            Close(rendered[index], expected[row], $"Incorrect reflection at block {row}.");
+          }
         }
       }
       if (mode == WallpaperFitMode.Fit)
