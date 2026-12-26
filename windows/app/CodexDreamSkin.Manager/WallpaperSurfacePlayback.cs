@@ -86,7 +86,7 @@ internal sealed partial class WallpaperPreviewSurface
         };
       }
       return new(video.SourceSize, video.DecodedSize, target, video.IsProxy, preparing, video.SourceHasAudio, false, reason)
-        { HighMemoryDecode = video.HighMemoryDecode };
+        { HighMemoryDecode = video.HighMemoryDecode, Borders = _visual.Borders };
     }
   }
 
@@ -107,7 +107,7 @@ internal sealed partial class WallpaperPreviewSurface
     if (_disposed || _playbackViewport.IsEmpty || video?.Player == null || video.ValidatedVideoPath == null ||
         !video.Playing || !video.AudioAllowed || video.Disposed || video.Failure != null) return;
     var wanted = video.ProxyFailed || !CanProxyContainer(video) || (video.SourceHasAudio && !CanUseMutedAudio(video)) ? video.SourceSize :
-      WallpaperPlaybackSizing.Choose(video.SourceSize, _playbackViewport, Presentation, UseReducedSize(video));
+      WallpaperPlaybackSizing.Choose(video.SourceSize, _playbackViewport, Presentation, UseReducedSize(video), _visual.Borders);
     if (wanted == _requestedDecode) return;
     CancelResolutionChange();
     _requestedDecode = wanted;

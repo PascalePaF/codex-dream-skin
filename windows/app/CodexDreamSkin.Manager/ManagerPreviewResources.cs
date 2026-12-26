@@ -29,9 +29,10 @@ public partial class ManagerWindow
       var viewport = new System.Drawing.Size(
         (int)Math.Ceiling(view.ActualWidth * dpi.DpiScaleX / (visible.IsEmpty ? 1 : visible.Width)),
         (int)Math.Ceiling(view.ActualHeight * dpi.DpiScaleY / (visible.IsEmpty ? 1 : visible.Height)));
+      var borders = video.ReadBorders?.Invoke() ?? default;
       var needed = _previewSurface.LowGpuPlayback
-        ? WallpaperPlaybackSizing.Choose(video.Size, viewport, _viewModel.DraftPresentation, lowGpu: true)
-        : WallpaperPlaybackSizing.Required(video.Size, viewport, _viewModel.DraftPresentation);
+        ? WallpaperPlaybackSizing.Choose(video.Size, viewport, _viewModel.DraftPresentation, lowGpu: true, borders: borders)
+        : WallpaperPlaybackSizing.Required(video.Size, viewport, _viewModel.DraftPresentation, borders);
       if (needed.Width > video.DecodedSize.Width || needed.Height > video.DecodedSize.Height) return null;
     }
     // A preview with an established independent timeline keeps its current frame and speed.

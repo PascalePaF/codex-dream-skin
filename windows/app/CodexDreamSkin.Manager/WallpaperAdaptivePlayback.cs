@@ -82,7 +82,7 @@ internal sealed class WallpaperAdaptivePlayback
       Hold("高分辨率 HEVC · 节省内存");
       return;
     }
-    var demand = WallpaperPlaybackSizing.Required(video.SourceSize, viewport, presentation);
+    var demand = WallpaperPlaybackSizing.Required(video.SourceSize, viewport, presentation, video.Borders);
     var edge = Math.Max(demand.Width, demand.Height);
     // At the 1280px boundary do not jump between sizes while dragging the
     // client or crossing monitors. Use the projected wallpaper, including zoom.

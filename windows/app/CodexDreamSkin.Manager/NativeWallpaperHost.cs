@@ -859,9 +859,11 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       graphics.PageUnit = GraphicsUnit.Pixel;
       graphics.SetClip(new Rectangle(Point.Empty, target), CombineMode.Intersect);
       graphics.Clear(Color.Black);
-      if (mode == WallpaperFitMode.Tile)
+      if (mode is WallpaperFitMode.Tile or WallpaperFitMode.MirrorFit)
       {
-        using var brush = new TextureBrush(image, WrapMode.Tile);
+        using var brush = new TextureBrush(image, mode == WallpaperFitMode.Tile ? WrapMode.Tile : WrapMode.TileFlipXY);
+        brush.TranslateTransform(destination.X, destination.Y);
+        brush.ScaleTransform(destination.Width / image.Width, destination.Height / image.Height);
         graphics.FillRectangle(brush, new Rectangle(Point.Empty, target));
       }
       else
@@ -886,21 +888,28 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     => CreatePresentationBrush(drawing, source, target, new WallpaperPresentation(25, mode), dpiScaleX, dpiScaleY);
 
   internal static WpfMedia.DrawingBrush CreatePresentationBrush(WpfMedia.Drawing drawing, Size source,
-    Size target, WallpaperPresentation presentation, double dpiScaleX = 1, double dpiScaleY = 1)
+    Size target, WallpaperPresentation presentation, double dpiScaleX = 1, double dpiScaleY = 1,
+    WallpaperBorders borders = default)
   {
     if (!double.IsFinite(dpiScaleX) || !double.IsFinite(dpiScaleY) || dpiScaleX <= 0 || dpiScaleY <= 0)
       throw new ArgumentOutOfRangeException(nameof(dpiScaleX));
-    var destination = PresentationRectangle(source, target, presentation);
+    var artwork = borders.Artwork(source, presentation.Fit);
+    var destination = PresentationRectangle(artwork.Size, target, presentation);
     if (destination.IsEmpty) throw new ArgumentException("壁纸与窗口尺寸必须大于零。");
     return new WpfMedia.DrawingBrush(drawing)
     {
       ViewboxUnits = WpfMedia.BrushMappingMode.Absolute,
-      Viewbox = new System.Windows.Rect(0, 0, source.Width, source.Height),
+      Viewbox = new System.Windows.Rect(artwork.X, artwork.Y, artwork.Width, artwork.Height),
       ViewportUnits = WpfMedia.BrushMappingMode.Absolute,
       Viewport = new System.Windows.Rect(destination.X / dpiScaleX, destination.Y / dpiScaleY,
         destination.Width / dpiScaleX, destination.Height / dpiScaleY),
       Stretch = WpfMedia.Stretch.Fill,
-      TileMode = presentation.Fit == WallpaperFitMode.Tile ? WpfMedia.TileMode.Tile : WpfMedia.TileMode.None,
+      TileMode = presentation.Fit switch
+      {
+        WallpaperFitMode.Tile => WpfMedia.TileMode.Tile,
+        WallpaperFitMode.MirrorFit => WpfMedia.TileMode.FlipXY,
+        _ => WpfMedia.TileMode.None,
+      },
       AlignmentX = WpfMedia.AlignmentX.Left,
       AlignmentY = WpfMedia.AlignmentY.Top,
     };
@@ -915,6 +924,18 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     var original = PresentationRectangle(source, target, presentation.Fit);
     if (original.IsEmpty) return original;
     var scale = presentation.ZoomPercent / 100d;
+    if (presentation.Fit is WallpaperFitMode.Fill or WallpaperFitMode.SmartFill)
+    {
+      // Clamp only the rendered frame. Switching back to Fit or resizing the
+      // window must recover the user's exact saved zoom and target-relative pan.
+      scale = Math.Max(1, scale);
+      var width = Math.Max(target.Width, (float)(original.Width * scale));
+      var height = Math.Max(target.Height, (float)(original.Height * scale));
+      static float Origin(int extent, float length, double offset) =>
+        Math.Clamp((float)((extent - length) / 2d + extent * offset / 100), extent - length, 0);
+      return new RectangleF(Origin(target.Width, width, presentation.OffsetXPercent),
+        Origin(target.Height, height, presentation.OffsetYPercent), width, height);
+    }
     var anchorX = presentation.Fit == WallpaperFitMode.Tile ? 0 : target.Width / 2d;
     var anchorY = presentation.Fit == WallpaperFitMode.Tile ? 0 : target.Height / 2d;
     return new RectangleF((float)(anchorX + (original.X - anchorX) * scale + target.Width * presentation.OffsetXPercent / 100),
@@ -932,11 +953,12 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       return new RectangleF(MathF.Floor((target.Width - source.Width) / 2f),
         MathF.Floor((target.Height - source.Height) / 2f), source.Width, source.Height);
     if (mode == WallpaperFitMode.Tile) return new RectangleF(PointF.Empty, source);
-    var horizontal = target.Width / (float)source.Width;
-    var vertical = target.Height / (float)source.Height;
-    var scale = mode == WallpaperFitMode.Fit ? Math.Min(horizontal, vertical) : Math.Max(horizontal, vertical);
-    var width = source.Width * scale;
-    var height = source.Height * scale;
+    var horizontal = target.Width / (double)source.Width;
+    var vertical = target.Height / (double)source.Height;
+    var scale = mode is WallpaperFitMode.Fit or WallpaperFitMode.MirrorFit
+      ? Math.Min(horizontal, vertical) : Math.Max(horizontal, vertical);
+    var width = (float)(source.Width * scale);
+    var height = (float)(source.Height * scale);
     return new RectangleF((target.Width - width) / 2, (target.Height - height) / 2, width, height);
   }
 }

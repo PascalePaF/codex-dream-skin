@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace CodexDreamSkin.Manager;
 
-internal enum WallpaperFitMode { Fill = 0, Fit = 1, Stretch = 2, Center = 3, Tile = 4 }
+internal enum WallpaperFitMode { Fill = 0, Fit = 1, Stretch = 2, Center = 3, Tile = 4, SmartFill = 5, MirrorFit = 6 }
 internal enum WallpaperMediaMode { Auto, Still, Motion }
 internal enum WallpaperDisplayMode
 {

@@ -116,7 +116,8 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   {
     new FitChoice(WallpaperFitMode.Fill, "填充"), new FitChoice(WallpaperFitMode.Fit, "适应"),
     new FitChoice(WallpaperFitMode.Stretch, "拉伸"), new FitChoice(WallpaperFitMode.Center, "居中"),
-    new FitChoice(WallpaperFitMode.Tile, "平铺"),
+    new FitChoice(WallpaperFitMode.Tile, "平铺"), new FitChoice(WallpaperFitMode.SmartFill, "智能铺满"),
+    new FitChoice(WallpaperFitMode.MirrorFit, "镜像延展"),
   };
   public ObservableCollection<WallpaperCard> Wallpapers { get; } = new();
   internal SharedWallpaperVideo? VideoForPreview(WallpaperCard card) => _service.VideoForPreview(card.Item, DraftPresentation);

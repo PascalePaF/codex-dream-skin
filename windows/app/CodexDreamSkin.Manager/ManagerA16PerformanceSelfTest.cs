@@ -110,7 +110,9 @@ internal static class ManagerA16PerformanceSelfTest
   {
     var movie = Path.Combine(root, "restore.mp4");
     var pixels = new byte[320 * 180 * 4];
-    Array.Fill(pixels, (byte)200);
+    var artwork = new byte[320 * 116 * 4];
+    Array.Fill(artwork, (byte)200);
+    WallpaperVideoEncoder.CopyLetterboxed(artwork, 320, 116, pixels, 320, 180);
     Wait(Task.Run(() => WallpaperVideoEncoder.EncodeFixture(movie, 320, 180, Enumerable.Repeat(pixels, 60).ToArray())));
     using var surface = new WallpaperPreviewSurface(Path.Combine(root, "restore-cache")) { AllowAudio = false };
     var item = new WallpaperItem(movie, "restore", ".mp4", WallpaperKind.Video, new FileInfo(movie).Length, File.GetLastWriteTime(movie));
@@ -136,6 +138,19 @@ internal static class ManagerA16PerformanceSelfTest
     Require(surface.HasRestoreStill && surface.SourcePixelSize == new Size(320, 180) &&
       ManagerA7PresentationSelfTest.RenderPixel(surface, 64, 36, 32, 18).G > 130,
       "A movie without a library thumbnail lost its visible frame.");
+    surface.SetPresentation(WallpaperPresentation.Default with { Fit = WallpaperFitMode.SmartFill });
+    Wait(surface.SetSourceAsync(item));
+    var shared = surface.SharePlayingVideo()!;
+    Wait(Until(() => shared.ReadBorders?.Invoke() is not null));
+    Require(shared.ReadBorders?.Invoke() is { X: 0, Y: >= 21 and <= 26 } &&
+      ManagerA7PresentationSelfTest.RenderPixel(surface, 64, 36, 32, 2).G > 130,
+      "The video retained embedded bars after stable decoded frames.");
+    using var preview = new WallpaperPreviewSurface(root) { AllowAudio = false };
+    preview.SetPresentation(surface.Presentation with { Fit = WallpaperFitMode.MirrorFit });
+    preview.DisplaySharedVideo(shared);
+    Require(ManagerA7PresentationSelfTest.RenderPixel(preview, 64, 36, 32, 2).G > 130 &&
+      surface.SharePlayingVideo()!.CurrentPlayer == shared.CurrentPlayer,
+      "The mirrored preview lost the shared movie crop or restarted playback.");
   }
 
   private static void CheckVideoSizing()

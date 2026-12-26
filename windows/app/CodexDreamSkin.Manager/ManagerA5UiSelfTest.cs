@@ -140,12 +140,12 @@ internal static class ManagerA5UiSelfTest
     Require(model.RevealPercent == 23 && model.FitMode == WallpaperFitMode.Fit && calls.Count == 0 &&
       host.Touches == initialTouches && !Directory.Exists(nativeRoot), "Selection, draft editing or polling applied/persisted wallpaper.");
     var fitModes = Enum.GetValues<WallpaperFitMode>();
-    Require(fitModes.Length == 5 && ManagerViewModel.FitChoices.Select(choice => choice.Value).SequenceEqual(fitModes),
-      "The five image-fit choices are incomplete or misordered.");
+    Require(fitModes.Length == 7 && ManagerViewModel.FitChoices.Select(choice => choice.Value).SequenceEqual(fitModes),
+      "The seven image-fit choices are incomplete or misordered.");
     foreach (var mode in fitModes) { model.FitMode = mode; Require(model.FitMode == mode, "A fit draft was not accepted."); }
     model.FitMode = WallpaperFitMode.Fit;
     Require(host.Touches == initialTouches && calls.Count == 0, "Changing fit applied wallpaper.");
-    report.Add("PASS selection, all five fit modes, reveal drafts and status polling do not apply");
+    report.Add("PASS selection, all seven fit modes, reveal drafts and status polling do not apply");
 
     host.HoldNext();
     var applying = model.ApplyAsync();
@@ -470,7 +470,7 @@ internal static class ManagerA5UiSelfTest
       RequireDisplayedChoice(fit, ManagerViewModel.FitChoices.Single(choice => choice.Value == mode).Label);
     }
     Require(host.Touches == touches && calls.Count == count, "Inline, slider or fit editing applied wallpaper.");
-    report.Add("PASS inline percentage commit/cancel/leave/range, focus-aware wheel and five bound fit choices");
+    report.Add("PASS inline percentage commit/cancel/leave/range, focus-aware wheel and seven bound fit choices");
 
     Pump(model.CreateGroupAsync("Inline group"), "create inline rename fixture");
     var group = model.Groups.Single(item => item.Name == "Inline group");

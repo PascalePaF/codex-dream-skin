@@ -4,6 +4,7 @@ internal sealed record WallpaperPlaybackDiagnostics(Size SourceSize, Size Decode
   bool IsProxy, bool IsPreparing, bool SourceHasAudio, bool IsShared, string Reason)
 {
   internal bool HighMemoryDecode { get; init; }
+  internal WallpaperBorders Borders { get; init; }
 }
 
 internal static class WallpaperPlaybackSizing
@@ -21,18 +22,22 @@ internal static class WallpaperPlaybackSizing
 
   // Dimensions refer to physical pixels. Geometry is always computed from the original,
   // even when a decoder supplies a smaller frame for this particular screen.
-  internal static Size Required(Size source, Size viewport, WallpaperPresentation presentation)
+  internal static Size Required(Size source, Size viewport, WallpaperPresentation presentation, WallpaperBorders borders = default)
   {
-    if (source.IsEmpty || viewport.IsEmpty) return source;
-    var projected = NativeWallpaperHost.PresentationRectangle(source, viewport, presentation);
-    return new((int)Math.Ceiling(projected.Width), (int)Math.Ceiling(projected.Height));
+    if (source.Width <= 0 || source.Height <= 0 || viewport.Width <= 0 || viewport.Height <= 0) return source;
+    var artwork = borders.Artwork(source, presentation.Fit).Size;
+    var projected = NativeWallpaperHost.PresentationRectangle(artwork, viewport, presentation);
+    // The decoder still supplies the whole frame including embedded padding.
+    return new((int)Math.Ceiling(projected.Width * (source.Width / (double)artwork.Width)),
+      (int)Math.Ceiling(projected.Height * (source.Height / (double)artwork.Height)));
   }
 
-  internal static Size Choose(Size source, Size viewport, WallpaperPresentation presentation, bool lowGpu = false)
+  internal static Size Choose(Size source, Size viewport, WallpaperPresentation presentation, bool lowGpu = false,
+    WallpaperBorders borders = default)
   {
     if (source.Width <= 0 || source.Height <= 0 || viewport.Width <= 0 || viewport.Height <= 0 ||
         presentation.Fit is WallpaperFitMode.Center or WallpaperFitMode.Tile) return source;
-    var required = Required(source, viewport, presentation);
+    var required = Required(source, viewport, presentation, borders);
     double scale = Math.Max(required.Width / (double)source.Width, required.Height / (double)source.Height);
     int sourceEdge = Math.Max(source.Width, source.Height);
     double requested = sourceEdge * scale;

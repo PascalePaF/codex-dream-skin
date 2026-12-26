@@ -14,6 +14,8 @@ internal static class ManagerA5PresentationSelfTest
     if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
       throw new InvalidOperationException("Presentation self-tests require an STA thread.");
     Geometry();
+    FullWindow();
+    EmbeddedBorders();
     Preferences();
     Rendering();
     var root = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
@@ -40,7 +42,9 @@ internal static class ManagerA5PresentationSelfTest
   private static void Geometry()
   {
     Require((int)WallpaperFitMode.Fill == 0 && (int)WallpaperFitMode.Fit == 1 &&
-      Enum.GetValues<WallpaperFitMode>().Length == 5, "Existing fit identifiers changed.");
+      (int)WallpaperFitMode.Stretch == 2 && (int)WallpaperFitMode.Center == 3 && (int)WallpaperFitMode.Tile == 4 &&
+      (int)WallpaperFitMode.SmartFill == 5 && (int)WallpaperFitMode.MirrorFit == 6 &&
+      Enum.GetValues<WallpaperFitMode>().Length == 7, "Existing fit identifiers changed.");
     var source = new Size(400, 800);
     var target = new Size(1000, 500);
     Require(Layout(WallpaperFitMode.Fill) == new RectangleF(0, -750, 1000, 2000), "Fill must cover with proportional cropping.");
@@ -65,12 +69,83 @@ internal static class ManagerA5PresentationSelfTest
     RectangleF Layout(WallpaperFitMode mode) => NativeWallpaperHost.PresentationRectangle(source, target, mode);
   }
 
+  private static void FullWindow()
+  {
+    foreach (var source in new[] { new Size(1080, 1920), new Size(3440, 1440), new Size(731, 731) })
+    foreach (var window in new[] { new Size(1921, 1081), new Size(801, 1203), new Size(479, 269) })
+    foreach (var mode in new[] { WallpaperFitMode.Fill, WallpaperFitMode.SmartFill })
+    foreach (var zoom in new[] { 25d, 100, 142.5, 300 })
+    foreach (var offset in new[] { -100d, 0, 100 })
+    {
+      var p = new WallpaperPresentation(35, mode)
+        { ZoomPercent = zoom, OffsetXPercent = offset, OffsetYPercent = -offset };
+      var frame = NativeWallpaperHost.PresentationRectangle(source, window, p);
+      Require(frame.Left <= 0 && frame.Top <= 0 && frame.Right >= window.Width && frame.Bottom >= window.Height,
+        $"A shifted {mode} frame uncovered the window at {zoom}%.");
+      Require(Math.Abs(frame.Width / frame.Height - (double)source.Width / source.Height) < .00001,
+        "Cover distorted the artwork.");
+    }
+    var draft = WallpaperPresentation.Default with { ZoomPercent = 25, OffsetXPercent = 60 };
+    Require(NativeWallpaperHost.PresentationRectangle(new(400, 400), new(200, 200),
+      draft with { Fit = WallpaperFitMode.Fit }) == new RectangleF(195, 75, 50, 50),
+      "Fill limits leaked into Fit.");
+    var smart = draft with { Fit = WallpaperFitMode.SmartFill };
+    var borders = new WallpaperBorders(32, 0);
+    Require(WallpaperPlaybackSizing.Required(new Size(3840, 2160), new Size(1280, 720), smart, borders) ==
+      new Size(2560, 1440), "Playback sizing ignored pixels discarded with the side bars.");
+  }
+
+  private static void EmbeddedBorders()
+  {
+    const int side = WallpaperBorders.Side;
+    static byte[] Frame(int left, int right, int top, int bottom)
+    {
+      var pixels = new byte[side * side * 4];
+      for (var y = 0; y < side; y++)
+      for (var x = 0; x < side; x++)
+      {
+        int i = (y * side + x) * 4;
+        pixels[i + 3] = 255;
+        pixels[i + 1] = x >= left && x < side - right && y >= top && y < side - bottom ? (byte)225 : (byte)8;
+      }
+      return pixels;
+    }
+    Require(WallpaperBorders.Detect(new byte[side * side * 4]) is null &&
+      WallpaperBorders.Detect(Frame(0, 0, 0, 0)) == new WallpaperBorders() &&
+      WallpaperBorders.Detect(Frame(20, 0, 0, 0)) == new WallpaperBorders() &&
+      WallpaperBorders.Detect(Frame(0, 0, 10, 35)) == new WallpaperBorders(),
+      "An empty fade, borderless image or asymmetric artwork was cropped.");
+    Require(WallpaperBorders.Detect(Frame(19, 20, 12, 12)) == new WallpaperBorders(21, 13),
+      "Near-black paired bars on both axes went undetected.");
+    using var surface = new WallpaperPreviewSurface();
+    var image = WpfImaging.BitmapSource.Create(side, side, 96, 96, WpfMedia.PixelFormats.Pbgra32, null,
+      Frame(0, 0, 32, 32), side * 4);
+    Require(surface.TrySetStaticPreview(image), "Could not load the letterbox fixture.");
+    surface.ReferencePixelSize = new Size(1024, 1024);
+    int Green(int y) => ManagerA7PresentationSelfTest.RenderPixel(surface, 64, 64, 32, y).G;
+    Require(Green(3) < 20, "Default Fill cropped embedded artwork without opting in.");
+    foreach (var mode in new[] { WallpaperFitMode.SmartFill, WallpaperFitMode.MirrorFit })
+    {
+      surface.SetPresentation(new WallpaperPresentation(25, mode));
+      Require(Green(3) > 180 && Green(32) > 180 && Green(60) > 180, $"{mode} left a black band.");
+      surface.CanvasRegion = new System.Windows.Rect(0, .75, .25, .25);
+      Require(Green(32) > 180, "Expanded canvas lost the effective artwork bounds.");
+      surface.CanvasRegion = System.Windows.Rect.Empty;
+    }
+    surface.SetPresentation(WallpaperPresentation.Default);
+    Require(Green(3) < 20 && surface.SourcePixelSize == new Size(side, side),
+      "Leaving smart framing modified the original source or retained a crop.");
+  }
+
   private static void Preferences()
   {
     foreach (var mode in Enum.GetValues<WallpaperFitMode>())
     {
       using var json = JsonDocument.Parse(JsonSerializer.Serialize(new { schemaVersion = 1, fit = mode.ToString() }));
       Require(WallpaperPresentation.ReadStoredFit(json.RootElement) == mode, "A valid persisted mode was lost on restart.");
+      var draft = new WallpaperPresentation(30, mode) { ZoomPercent = 54, OffsetXPercent = -88, OffsetYPercent = 90 };
+      using var stored = JsonDocument.Parse(WallpaperPresentationStorage.Serialize(draft));
+      Require(WallpaperPresentationStorage.Read(stored.RootElement) == draft, "Layout limits overwrote saved composition.");
     }
     foreach (var invalid in new[]
     {
@@ -142,8 +217,9 @@ internal static class ManagerA5PresentationSelfTest
         Close(videoPixels[0], Color.Black, "Video Fit did not retain its upper margin.");
       }
     }
-    Require(imageFingerprints.Count == 5 && videoBrushFingerprints.Count == 5,
-      "Two fit options render identically rather than implementing separate modes.");
+    // Only SmartFill and Fill coincide on an unpadded source.
+    Require(imageFingerprints.Count == 6 && videoBrushFingerprints.Count == 6,
+      "A fit option lost its distinct image or video layout.");
 
     foreach (var scale in new[] { 1.25, 1.5, 2d, 3d })
     {
