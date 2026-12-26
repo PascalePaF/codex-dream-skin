@@ -2,13 +2,13 @@
 
 # codex dream skin
 
-[本版变化与配色恢复说明](docs/releases/V1.0.1.A33.md) · 高级面板跟随、会话列表滑块、桌面配色与轮播修复
+[本版变化](docs/releases/V1.0.1.A34.md) · 原生滚动、轮播故障隔离和窗口重连
 
 为 Windows 上正常启动的官方 Codex 桌面窗口添加图片与视频壁纸。选择壁纸、调整预览，再点击「应用」；切换壁纸不需要重启官方客户端。
 
 [English](README.en.md) · [下载安装包](https://github.com/PascalePaF/codex-dream-skin/releases) · [版本记录](CUSTOM_CHANGELOG.md) · [问题反馈](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.1.A33**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
+这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.1.A34**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
 
 ## 效果图
 
@@ -131,7 +131,7 @@
 - 「高级」与「播放」随主管理器移动。右侧空间不足时，面板贴在主窗右侧内沿，可拖开并保留相对位置，不会压窄壁纸库。
 - 在「壁纸库 → 批量」可为全部壁纸自动调色或统一设置 0–100% 的壁纸透出。全库操作包含筛选外和其他分组的壁纸。保存前核对数量并确认，保留其他参数，不切换当前画面。本次运行内可撤销最近一次全库操作，跳过之后手动修改的壁纸。
 - 「填充」限制会露底的缩小和偏移，保留原参数。「智能铺满」尝试识别素材自带的对称黑边并等比裁切。「镜像延展」用画面边缘的反射填满空余区域。过暗、单侧黑边或开场黑屏较长的视频可能仍需手动缩放。
-- 「设置 → 管理器」新增实验选项「会话列表滚动条跟随壁纸色」，默认关闭。开启后，在前台可识别的官方会话列表上用壁纸画面显示轨道、从壁纸取色绘制滑块。仅查询滚动范围、位置和界面结构，不读取会话正文，不接管滚动。客户端没有提供足够信息时保留原样。
+- 会话列表使用官方桌面端的原生滚动条。壁纸管理器不叠加滑块，也不采样会话列表的滚动位置。
 - 壁纸透出 0–100%，支持整数吸附、直接输入、键盘和滚轮。
 - 针对官方深色、浅色界面提供壁纸优先和阅读优先显示优化，按壁纸独立保存。
 - 「设置 → 性能控制」可开启智能调节。管理器结合持续 GPU 负载、窗口、前后台与供电情况选择解码尺寸。关闭后恢复手动偏好。
