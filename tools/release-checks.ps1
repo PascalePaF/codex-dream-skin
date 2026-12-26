@@ -155,3 +155,47 @@ function Assert-SkinReleaseAssets($Release, $Files, [string]$Tag, [string]$Commi
     $seen[$asset.name] = $true
   }
 }
+
+function Assert-SkinRegistrationValues($Record, [System.Collections.IDictionary]$Values, [string]$View) {
+  if ($Values['ProductId'] -cne $Record.Product -or $Values['InstallationId'] -cne $Record.InstallationId -or
+      $Values['DisplayName'] -cne 'codex dream skin' -or $Values['InstallLocation'] -ne $Record.Root -or
+      $Values['DisplayVersion'] -cne $Record.Version -or
+      $Values['UninstallString'] -ne ('"' + (Join-Path $Record.Root 'codex-dream-skin.setup.exe') + '" --uninstall')) {
+    throw "Installation identity, version or uninstall command mismatch in $View."
+  }
+}
+
+# Verify the OS view independently. A terminal launched by another application
+# can see a different HKCU value even when both refer to the same Windows SID.
+function Assert-SkinWindowsRegistration([string]$Root, [string]$Version) {
+  $folder = Assert-SkinLocalPath $Root
+  $record = Get-Content -Raw -LiteralPath (Assert-SkinLocalPath (Join-Path $folder 'codex-dream-skin.install.json')) | ConvertFrom-Json
+  if ($record.Root -ne $folder -or $record.Version -cne $Version -or $record.Product -cne 'PascalePaF.codex-dream-skin.native') {
+    throw 'Unexpected install record during registry verification.'
+  }
+  $base = 'Software\Microsoft\Windows\CurrentVersion\Uninstall'
+  $sub = "$base\PascalePaF.codex-dream-skin"
+  $old = "$base\{DCCDAF1A-9ACD-4AAB-B55B-DF17EB2CDA2E}_is1"
+  $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $os = @{}; $session = @{}
+  $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($sub)
+  if (!$key) { throw 'Missing current-user registration.' }
+  try {
+    foreach ($field in 'DisplayName','ProductId','InstallationId','InstallLocation','DisplayVersion','UninstallString') {
+      $session[$field] = $key.GetValue($field,$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+      $result = Invoke-CimMethod -Namespace root/default -ClassName StdRegProv -MethodName GetStringValue -Arguments @{
+        hDefKey=[uint32]2147483651; sSubKeyName="$sid\$sub"; sValueName=$field
+      }
+      if ($result.ReturnValue -ne 0) { throw "Could not verify system registration for $field." }
+      $os[$field] = $result.sValue
+    }
+  } finally { $key.Dispose() }
+  Assert-SkinRegistrationValues $record $os 'Windows'
+  Assert-SkinRegistrationValues $record $session 'the current process registry view'
+  $prior = Invoke-CimMethod -Namespace root/default -ClassName StdRegProv -MethodName GetStringValue -Arguments @{
+    hDefKey=[uint32]2147483651; sSubKeyName="$sid\$old"; sValueName='InstallLocation'
+  }
+  if ($prior.ReturnValue -notin 0,2) { throw 'Could not verify the legacy registration.' }
+  if ($prior.ReturnValue -eq 0 -and $prior.sValue.TrimEnd('\') -eq $folder) { throw 'Stale Inno uninstall entry for this installation.' }
+  Write-Host "Verified $Version in Windows and current process, including uninstall command"
+}

@@ -19,6 +19,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Page Include="..\CodexDreamSkin.Manager\ManagerStyles.xaml" Link="ManagerStyles.xaml" />
+    <Compile Include="..\CodexDreamSkin.Manager\CacheFileHandles.Native.cs" Link="Shared\CacheFileHandles.Native.cs" />
+    <Compile Include="..\CodexDreamSkin.Manager\LocalStoragePath.cs" Link="Shared\LocalStoragePath.cs" />
     <Compile Include="..\CodexDreamSkin.Manager\ManagerTheme.cs" Link="Shared\ManagerTheme.cs" />
     <Compile Include="..\CodexDreamSkin.Manager\ModernWindowChrome.cs" Link="Shared\ModernWindowChrome.cs" />
     <Compile Include="..\CodexDreamSkin.Manager\BrandResources.cs" Link="Shared\BrandResources.cs" />

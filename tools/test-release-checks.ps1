@@ -97,6 +97,13 @@ try {
   $manifestPath = "$install\codex-dream-skin.install.json"
   $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifestPath
   Assert-SkinInstalledBuild $install $package
+  $registration = @{ProductId=$manifest.Product; InstallationId=$manifest.InstallationId; DisplayName='codex dream skin'
+    InstallLocation=$install; DisplayVersion=$tag; UninstallString=('"'+(Join-Path $install 'codex-dream-skin.setup.exe')+'" --uninstall')}
+  Assert-SkinRegistrationValues $manifest $registration 'fixture'
+  foreach ($field in 'DisplayVersion','UninstallString','InstallLocation','InstallationId','ProductId','DisplayName') {
+    $bad = $registration.Clone(); $bad[$field] = 'stale'
+    Assert-Refused "stale registration $field" { Assert-SkinRegistrationValues $manifest $bad 'fixture' } 'Installation identity*'
+  }
   Write-Output 'PASS installed manager, setup and manifest correspond to tagged build'
   $wrongContent = $package.Clone()
   $wrongContent.Content = $package.Content.Replace($hashes[0],$hashes[1])

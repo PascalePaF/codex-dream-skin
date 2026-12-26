@@ -24,3 +24,4 @@ $release = ($releaseJson -join [Environment]::NewLine) | ConvertFrom-Json
 if ($release.draft -or !$release.published_at) { throw 'Expected a public release.' }
 Assert-SkinReleaseAssets $release @(Get-SkinPackageAssets $package) $Version $commit
 Assert-SkinInstalledBuild $InstallRoot $package
+Assert-SkinWindowsRegistration $InstallRoot $Version

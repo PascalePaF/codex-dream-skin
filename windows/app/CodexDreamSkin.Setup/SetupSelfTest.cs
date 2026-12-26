@@ -23,6 +23,7 @@ internal static class SetupSelfTest
     void Pass(string name) => File.AppendAllText(log, "PASS " + name + Environment.NewLine);
     var one = Payload(root, "one"); var two = Payload(root, "two");
     UpdateCommandSelfTest.Run(Path.Combine(root, "update-command")); Pass("automatic update command uses private atomic-install and restart fixtures");
+    RegistrationFixture.Run(Path.Combine(root, "registration"), one, two, new FakeExit(), Pass);
     CheckHeadless(root, one); Pass("headless install parsing / shared mutex contention / JSON receipts / errors create no GUI");
     var registration = new FakeRegistration(); var exit = new FakeExit(); var engine = new InstallEngine(registration, exit);
     var install = Path.Combine(root, "normal", "App");
@@ -342,7 +343,7 @@ internal static class SetupSelfTest
     var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap));
     using var stream = File.Create(Path.Combine(directory, compact ? "setup-install-150dpi-compact.png" : uninstall ? "setup-uninstall.png" : "setup-install.png")); encoder.Save(stream);
   }
-  private static void CreateJunction(string path, string target)
+  internal static void CreateJunction(string path, string target)
   {
     Directory.CreateDirectory(path);
     using var handle = CreateFile(path, 0x40000000, 0, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);

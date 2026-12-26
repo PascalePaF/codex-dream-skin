@@ -28,9 +28,15 @@ internal static class UpdateCommandSelfTest
       catch (InvalidDataException) { }
       Pass("restart carries only the update ID and digest / legacy and invalid handoff arguments");
       var processes = new FakeProcesses(); var exit = new FakeExit(processes);
-      var code = Run(fixture, () => new InstallEngine(new FakeRegistration(), exit), () => SetupOperationLease.TryAcquire(mutex), processes);
+      var shell = new RegistrationFixture(Path.Combine(root, "upgrade-shell"));
+      shell.Seed(fixture.Ticket.Root);
+      var code = Run(fixture, () => new InstallEngine(shell.RegistrationForTest, exit), () => SetupOperationLease.TryAcquire(mutex), processes);
       Require(code == 0 && processes.ValidateCalls == 1 && processes.Launches == 1 && exit.Calls == 1 &&
         InstallFiles.ReadManifest(fixture.Ticket.Root)?.Version == "V1.0.1.A1" && File.ReadAllText(fixture.UserFile) == "retain-media-and-settings", "Safe update did not use normal install flow.");
+      Require(shell.Version == fixture.Ticket.Version && !File.Exists(shell.OldDesktop) && !File.Exists(shell.OldMenu) &&
+        File.Exists(shell.EnglishDesktop) && File.Exists(shell.EnglishMenu) && shell.Read(WindowsRegistration.LegacyPath) is null,
+        "Updater left a stale Windows version or legacy launch entries.");
+      Pass("automatic update uses the same shell migration and new registered version");
       Require(ManagerUpdateProtocol.Read<ManagerUpdateReceipt>(ManagerUpdateProtocol.ReceiptPath(fixture.Ticket)).Ok, "Success receipt missing.");
       Require(Run(fixture, () => throw new InvalidOperationException("replay reached engine"), () => SetupOperationLease.TryAcquire(mutex), processes) != 0 && processes.Launches == 1, "Completed update replayed.");
       Pass("validated update / existing graceful exit / atomic install / only exact manager restart / immutable success receipt and replay rejection");

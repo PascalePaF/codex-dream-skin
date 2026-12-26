@@ -96,6 +96,9 @@ if ($definition.Contains('Root: HKLM') -or
 if (-not $definition.Contains('#define PersistentPowerShellPath "{win}\System32\WindowsPowerShell\v1.0\powershell.exe"')) {
   throw 'Persistent shortcuts and URL handlers must use a System32 PowerShell path that 64-bit launchers can access.'
 }
+if ($definition -match '(?im)^\s*Name:\s*"\{(?:user|common|auto)desktop\}\\') {
+  throw 'Installers must not create additional desktop shortcuts.'
+}
 $persistentCommandEntries = @(
   'Name: "{group}\Codex 动态壁纸"',
   'Name: "{userstartup}\Codex 动态壁纸"',
