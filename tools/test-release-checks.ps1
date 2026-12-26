@@ -65,6 +65,19 @@ try {
     Set-Content -LiteralPath "$root\setup\$name" -Value $name
     (Get-FileHash -LiteralPath "$root\setup\$name").Hash.ToLowerInvariant()
   }
+  $managerFile = "$root\setup\$($names[0])"
+  $setupFile = "$root\setup\$($names[1])"
+  Assert-SkinReviewedExecutables $managerFile $setupFile @{Manager=$hashes[0]; Setup=$hashes[1]}
+  Write-Output 'PASS reviewed executable pair'
+  Assert-Refused 'missing Setup review' {
+    Assert-SkinReviewedExecutables $managerFile $setupFile @{Manager=$hashes[0]}
+  } 'Missing or invalid reviewed Setup*'
+  Assert-Refused 'changed manager before testing' {
+    Assert-SkinReviewedExecutables $managerFile $setupFile @{Manager=$hashes[1]; Setup=$hashes[1]}
+  } 'Manager differs*'
+  Assert-Refused 'changed Setup before testing' {
+    Assert-SkinReviewedExecutables $managerFile $setupFile @{Manager=$hashes[0]; Setup=$hashes[0]}
+  } 'Setup differs*'
   Copy-Item -LiteralPath "$root\setup\$($names[0])" -Destination "$root\manager\CodexDreamSkinManager.exe"
   $package = @{Names=$names; Content=($hashes -join '/')}
   $files = @(Get-SkinReleaseFiles $package $root)

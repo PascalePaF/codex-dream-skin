@@ -1,11 +1,13 @@
 #requires -Version 7.2
 # Build a local Windows package from committed sources. This command never
 # pushes tags, uploads assets, changes the installation or starts the manager.
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='Standard')]
 param(
   [string]$StorageRoot = 'D:\EnglishDownloadInstallPath\Codex-Dynamic-Skin',
   [ValidateRange(2,10)][int]$Keep = 2,
-  [switch]$RunTests,
+  [Parameter(ParameterSetName='Standard')][switch]$RunTests,
+  [Parameter(Mandatory,ParameterSetName='Reviewed')][ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ReviewedManagerSha256,
+  [Parameter(Mandatory,ParameterSetName='Reviewed')][ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ReviewedSetupSha256,
   [switch]$Recheck
 )
 Set-StrictMode -Version Latest
@@ -28,6 +30,10 @@ if ($version -cnotmatch '^V\d+\.\d+\.\d+(\.[AB]\d+)?$' -or $inputs.nodeVersion -
 }
 $toolchain = Assert-SkinLocalPath (Join-Path $cache 'toolchain')
 $nodeZip = Assert-SkinLocalPath (Join-Path $toolchain "node-v$($inputs.nodeVersion)-win-x64.zip")
+$reviewArgs = @{}
+if ($PSCmdlet.ParameterSetName -eq 'Reviewed') {
+  $reviewArgs.Review = @{ Manager=$ReviewedManagerSha256; Setup=$ReviewedSetupSha256 }
+}
 $destination = Join-Path $packages $commit
 $null = [IO.Directory]::CreateDirectory($packages)
 $null = [IO.Directory]::CreateDirectory($toolchain)
@@ -41,6 +47,9 @@ try {
   if ($exists) {
     $existing = Get-SkinLocalPackage $packages $commit
     if ($existing.Version -cne $version) { throw 'Package version differs from the source commit.' }
+    if ($reviewArgs.Count) {
+      Assert-SkinReviewedExecutables (Join-Path $destination $existing.Names[0]) (Join-Path $destination $existing.Names[1]) $reviewArgs.Review
+    }
   }
   if (!$exists -or $Recheck -or $RunTests) {
     $stage = New-SkinBuildStage (Join-Path $cache 'scratch')
@@ -90,7 +99,7 @@ try {
         powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File windows/tests/run-tests.ps1
         if ($LASTEXITCODE) { throw 'Windows tests failed.' }
       }
-      & .\windows\installer\build-local-release.ps1 -ManagerExe $manager -OutputDirectory $output -WorkingDirectory "$work\setup" -LegacyManagerSha256 $inputs.legacyManagerSha256
+      & .\windows\installer\build-local-release.ps1 -ManagerExe $manager -OutputDirectory $output -WorkingDirectory "$work\setup" -LegacyManagerSha256 $inputs.legacyManagerSha256 @reviewArgs
     } finally { Pop-Location }
     $proof = Get-Content -LiteralPath "$output\build-inputs.json" -Raw | ConvertFrom-Json
     $sums = Get-Content -LiteralPath "$output\SHA256SUMS.txt"
@@ -104,6 +113,9 @@ try {
     }
     foreach ($name in "codex-dream-skin-$version-win-x64.exe","codex-dream-skin-setup-$version-win-x64.exe") {
       if ($sums -cnotcontains "$($hashes[$name])  $name") { throw 'Checksum mismatch.' }
+    }
+    if ($reviewArgs.Count) {
+      Assert-SkinReviewedExecutables "$output\codex-dream-skin-$version-win-x64.exe" "$output\codex-dream-skin-setup-$version-win-x64.exe" $reviewArgs.Review
     }
     if ($exists) {
       foreach ($name in $hashes.Keys) {

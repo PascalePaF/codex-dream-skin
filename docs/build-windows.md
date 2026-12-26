@@ -46,6 +46,16 @@ A9 manager self-tests keep automatic monitoring disabled and exercise the queue 
 
 `--a9-video-codec-self-test <private-absolute-output>` verifies system H.264 encode/decode using synthetic images; it never starts Wallpaper Engine. `--a9-render-video <scene.pkg> <private-absolute-output> <seconds> [cancel-after-ms]` verifies a real scene recording, including decoded dimensions, duration, motion, a silent track layout, output reuse and recording wall-clock timing. Low source playback rates repeat the most recent captured frame rather than speeding up the animation. The final product recording canvas is always landscape or portrait 4K.
 
+## Local builds after external review
+
+When a workstation requires review before execution, scan the committed build inputs first. Push the reviewed source to main without a product tag. Wait for the Windows job and verify its commit and artifact digest. Have both executables in the tested artifact reviewed. Use the two SHA-256 values from the completed reviews.
+
+```powershell
+pwsh -NoProfile -File tools/build-windows-local.ps1 -ReviewedManagerSha256 $managerHash -ReviewedSetupSha256 $setupHash
+```
+
+This mode checks both files before Setup self-tests, when accepting the package and when reusing a cached build. It does not upload files or validate a scanner's verdict. Run the full manager tests on the isolated Windows worker. The local `-RunTests` option is intentionally separate because it can start additional executables. Stop on any mismatch. Once both builds agree and all tests pass, push the new product tag for the tested commit and use the resume flow below.
+
 ## Release
 
 Finish each Windows product version by publishing its source, tag and installer together. Review every outgoing commit, licensing and local-data exclusions. Update VERSION, CUSTOM_CHANGELOG.md and both release notes. Commit the reviewed changes. Use the build prerequisites above, a GitHub CLI login with repository write access and the HTTPS origin for this project. Fetch main before the review.

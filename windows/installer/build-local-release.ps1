@@ -7,6 +7,7 @@ param(
   [string]$LicenseFile,
   [string[]]$LegacyManagerSha256 = @(),
   [string]$WorkingDirectory = 'D:\EnglishDownloadInstallPath\Codex-Dynamic-Skin\BuildCache\setup-release',
+  [hashtable]$Review,
   [switch]$SkipSelfTests
 )
 Set-StrictMode -Version Latest
@@ -74,6 +75,10 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Modern Setup build failed.' }
   $setup = Join-Path $publish 'CodexDreamSkinSetup.exe'
   if (-not (Test-Path -LiteralPath $setup -PathType Leaf) -or (Get-Item -LiteralPath $setup).Length -lt 1000000) { throw 'Missing self-contained Setup executable.' }
+  if ($PSBoundParameters.ContainsKey('Review')) {
+    . (Join-Path $repository 'tools\build-storage.ps1')
+    Assert-SkinReviewedExecutables $ManagerExe $setup $Review
+  }
   if (-not $SkipSelfTests) {
     $fixtures = Join-Path $build 'self-test'
     & (Join-Path $repository 'windows\tests\modern-installer.tests.ps1') -SetupExe $setup -FixtureDirectory $fixtures

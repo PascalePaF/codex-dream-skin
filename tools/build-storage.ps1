@@ -11,6 +11,21 @@ function Exit-SkinDotNetBuild([AllowNull()]$Previous) {
   $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = $Previous
 }
 
+# Compare both executables with an independently reviewed pair before running
+# Setup. Never read the expected hashes from the binaries being built.
+function Assert-SkinReviewedExecutables([string]$Manager, [string]$Setup, [hashtable]$Review) {
+  foreach ($kind in 'Manager','Setup') {
+    $expected = $Review[$kind]
+    if ($expected -isnot [string] -or $expected -notmatch '\A[0-9A-Fa-f]{64}\z') {
+      throw "Missing or invalid reviewed $kind SHA-256."
+    }
+    $path = if ($kind -eq 'Manager') { $Manager } else { $Setup }
+    if ((Get-FileHash -LiteralPath (Assert-SkinLocalPath $path) -Algorithm SHA256 -ErrorAction Stop).Hash -ne $expected) {
+      throw "$kind differs from the reviewed SHA-256."
+    }
+  }
+}
+
 # Per-invocation build scratch only. Never adopt an existing folder based on its age or name.
 function Assert-SkinLocalPath([string]$Path) {
   if ($Path -notmatch '^[a-zA-Z]:[\\/]' -or $Path.Substring(2).Contains(':')) { throw 'Use an absolute local build path.' }
