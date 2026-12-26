@@ -301,7 +301,8 @@ internal sealed partial class DreamSkinService : IDisposable
       }
       else if (item.Source == WallpaperSource.WallpaperEngine || (item.Kind == WallpaperKind.Video && presentation.MediaMode == WallpaperMediaMode.Still))
       {
-        var media = await ResolveWorkshopMediaAsync(item, presentation.MediaMode, forApply: true, applying.Token);
+        var media = await WallpaperItemException.ResolveAsync(
+          ResolveWorkshopMediaAsync(item, presentation.MediaMode, forApply: true, applying.Token));
         if (media.OriginalStream is { } original)
         {
           var clients = await ReadOfficialClientsAsync(applying.Token);
@@ -310,7 +311,8 @@ internal sealed partial class DreamSkinService : IDisposable
         }
         else if (media.Source == WallpaperSource.RenderedScene)
         {
-          var scene = await Task.Run(() => RenderedSceneFiles.Read(media.WallpaperEngineReference!, applying.Token), applying.Token);
+          var scene = await Task.Run(() => WallpaperItemException.Read(() =>
+            RenderedSceneFiles.Read(media.WallpaperEngineReference!, applying.Token)), applying.Token);
           await ApplyRenderedSceneAsync(scene, item.Name, applying.Token, presentation);
         }
         else if (media.Source == WallpaperSource.WallpaperEngine && media.Path == item.Path)
@@ -319,8 +321,8 @@ internal sealed partial class DreamSkinService : IDisposable
       }
       else if (item.Source == WallpaperSource.RenderedScene)
       {
-        var rendered = await Task.Run(() => RenderedSceneFiles.Read(item.WallpaperEngineReference
-          ?? throw new InvalidDataException("本地场景图片缺少来源记录。"), applying.Token), applying.Token);
+        var rendered = await Task.Run(() => WallpaperItemException.Read(() => RenderedSceneFiles.Read(item.WallpaperEngineReference
+          ?? throw new InvalidDataException("本地场景图片缺少来源记录。"), applying.Token)), applying.Token);
         await ApplyRenderedSceneAsync(rendered, item.Name, applying.Token, presentation);
       }
       else await ApplyWallpaperAsync(item.Path, applying.Token, presentation);
@@ -369,11 +371,11 @@ internal sealed partial class DreamSkinService : IDisposable
     WallpaperPresentation? presentation = null)
   {
     if (!File.Exists(path) || !WallpaperCatalog.IsSupported(path))
-      throw new InvalidOperationException("请选择有效的 PNG、JPEG、WebP、MP4 或 WebM 文件。");
+      throw new WallpaperItemException("请选择有效的 PNG、JPEG、WebP、MP4 或 WebM 文件。");
     var clients = await ReadOfficialClientsAsync(cancellationToken);
     _storeGeneration = null;
     var result = await RunManagerCommandAsync(new[] { "-Action", "SetWallpaper", "-Path", path }, cancellationToken);
-    result.ThrowIfFailed("读取壁纸");
+    await WallpaperItemException.CheckCommandAsync(result, "读取壁纸", path, cancellationToken);
     await ApplyPreparedThemeAsync(result.StandardOutput, clients, cancellationToken, presentation);
   }
 
@@ -402,8 +404,8 @@ internal sealed partial class DreamSkinService : IDisposable
     CancellationToken cancellationToken, WallpaperPresentation? presentation, WallpaperRenderedScene? rendered = null,
     WorkshopOriginalStream? original = null)
   {
-    if (!Path.IsPathFullyQualified(mediaPath) || !File.Exists(mediaPath))
-      throw new InvalidOperationException("壁纸文件已经移动或不可读取。");
+    if (!Path.IsPathFullyQualified(mediaPath)) throw new InvalidOperationException("壁纸媒体路径无效。");
+    if (!File.Exists(mediaPath)) throw new WallpaperItemException("壁纸文件已经移动或不可读取。");
     ReportApplyProgress(48, "正在准备画面…");
     // Retire a previous renderer skin without closing its client. Native
     // wallpaper uses the ordinary window and never resumes that watcher.
@@ -549,7 +551,7 @@ internal sealed partial class DreamSkinService : IDisposable
     }
     _storeGeneration = null;
     var result = await RunManagerCommandAsync(new[] { "-Action", "UseWallpaperEngine", "-Path", mediaPath }, cancellationToken);
-    result.ThrowIfFailed("读取 Wallpaper Engine 壁纸");
+    await WallpaperItemException.CheckCommandAsync(result, "读取 Wallpaper Engine 壁纸", mediaPath, cancellationToken);
     return await ApplyPreparedThemeAsync(result.StandardOutput, clients, cancellationToken, presentation);
   }
 

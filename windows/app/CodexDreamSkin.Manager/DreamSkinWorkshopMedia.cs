@@ -34,7 +34,7 @@ internal sealed partial class DreamSkinService
             WorkshopProjectedCover.ReadSavedMovie(source, _nativeDataRoot, cancellation) is { } movie)
           return AsLocalMovie(movie, item.Name);
         if (mode == WallpaperMediaMode.Motion)
-          throw new InvalidOperationException(type == WorkshopProjectType.Web
+          throw new WallpaperItemException(type == WorkshopProjectType.Web
             ? "网页视频尚未生成。请打开 Wallpaper Engine，并在设置中启用网页录制。" : "程序壁纸仅支持显示工坊封面。");
         var savedCover = WorkshopProjectedCover.ReadSavedCover(source, _nativeDataRoot, cancellation);
         if (type == WorkshopProjectType.Web)
@@ -43,7 +43,7 @@ internal sealed partial class DreamSkinService
           return RenderedSceneFiles.AsWallpaper(savedCover, item.Name, RenderedSceneFiles.Attach(source, savedCover));
         var project = ReadWorkshopProject(source.WorkshopRoot, source.WorkshopId);
         if (project.CoverPath is not { } coverPath)
-          throw new InvalidOperationException("此工坊项目没有可用的静态封面。");
+          throw new WallpaperItemException("此工坊项目没有可用的静态封面。");
         if (!forApply)
         {
           var file = new FileInfo(coverPath);
@@ -69,7 +69,7 @@ internal sealed partial class DreamSkinService
           return AsLocalMovie(movie.Path, item.Name);
       }
       if (mode == WallpaperMediaMode.Motion && forApply)
-        throw new InvalidOperationException("动态视频尚未生成。请打开 Wallpaper Engine 并在设置中启用视频生成。");
+        throw new WallpaperItemException("动态视频尚未生成。请打开 Wallpaper Engine 并在设置中启用视频生成。");
       WallpaperRenderedScene? still = null;
       if (RenderedSceneFiles.HasReference(reference))
       {
@@ -93,7 +93,7 @@ internal sealed partial class DreamSkinService
         still = SaveFrame(ReadCover(cover, cancellation), cancellation);
         return RenderedSceneFiles.AsWallpaper(still, item.Name, RenderedSceneFiles.Attach(reference, still));
       }
-      throw new InvalidOperationException("完整场景尚未生成。打开 Wallpaper Engine 后会自动渲染，也可选择静态图片临时使用工坊封面。");
+      throw new WallpaperItemException("完整场景尚未生成。打开 Wallpaper Engine 后会自动渲染，也可选择静态图片临时使用工坊封面。");
     }, cancellation), token);
 
   private WallpaperItem ResolveVideo(WallpaperItem item, WallpaperMediaMode mode, CancellationToken token)

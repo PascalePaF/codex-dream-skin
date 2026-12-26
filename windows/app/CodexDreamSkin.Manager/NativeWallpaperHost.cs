@@ -156,11 +156,12 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       throw new InvalidOperationException("壁纸媒体类型无效。");
 
     var path = Path.GetFullPath(mediaPath);
-    if (!File.Exists(path)) throw new FileNotFoundException("壁纸文件不存在。", path);
+    if (!File.Exists(path)) throw new WallpaperItemException("壁纸文件不存在。");
     var limit = original is not null ? WorkshopOriginalStream.MaximumBytes :
       kind == WallpaperKind.Video ? WallpaperOriginalVideoStore.MaximumBytes : RenderedSceneFiles.MaximumBytes;
-    if (new FileInfo(path).Length is < 1 || new FileInfo(path).Length > limit)
-      throw new InvalidOperationException(kind == WallpaperKind.Video
+    var length = WallpaperItemException.Read(() => new FileInfo(path).Length);
+    if (length < 1 || length > limit)
+      throw new WallpaperItemException(kind == WallpaperKind.Video
         ? "整窗视频壁纸不能超过 128 MB。" : "整窗图片壁纸不能超过 64 MB。");
 
     var target = DiagnosticTarget ?? NativeWallpaperTarget.Find(officialExecutables);
@@ -174,7 +175,12 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       candidate = new WallpaperWindow(rectangle.Size, requested);
       candidate.SetPlaybackPolicy(EffectiveLowGpu, _adaptivePlayback);
       candidate.PlaybackFailed += OnPlaybackFailed;
-      await candidate.PrepareAsync(path, kind, _cacheRoot, cancellationToken, original);
+      try { await candidate.PrepareAsync(path, kind, _cacheRoot, cancellationToken, original); }
+      catch (IOException error) when (!File.Exists(path) && error is FileNotFoundException or DirectoryNotFoundException)
+      {
+        cancellationToken.ThrowIfCancellationRequested();
+        throw new WallpaperItemException("准备期间壁纸文件已移走。", error);
+      }
       if (kind == WallpaperKind.Video && requested.IsMuted != Presentation.IsMuted && _target?.Same(target) == true &&
           SharePlayingVideo() is { } previous)
         await candidate.FollowPreviousPlaybackAsync(previous, cancellationToken);

@@ -249,7 +249,12 @@ internal static class ManagerPlaylistOrderSelfTest
         "The window-loss fixture did not reach its intended remaining interval.");
       model.Brightness = -27;
       host.Remove();
+      host.WindowPending = true;
       clock.Advance(5); Pump(model.TickPlaylistAsync());
+      Require(model.PlaylistRunning && !host.IsActive && model.ActivePlaylistRemaining == remaining,
+        "Pending reconnect changed the remaining interval.");
+      host.WindowPending = false;
+      clock.Advance(2); Pump(model.TickPlaylistAsync());
       Require(model.PlaylistRunning && host.IsActive && host.Played.SequenceEqual(new[] { names[1], names[1] }) &&
         host.Presentation == submitted && model.Brightness == -27 && model.ActivePlaylistRemaining == remaining,
         "Losing the host consumed time, skipped the active card or applied the newer preview draft.");
@@ -304,6 +309,7 @@ internal static class ManagerPlaylistOrderSelfTest
         "An explicit subset unexpectedly expanded to include a new item.");
       Pump(model.ThumbnailsReady);
       report.Add("PASS removed group member does not block follow-all, saved group grows, running queue and explicit subsets stay fixed");
+      CheckImageFailures(runtime, root, report);
       CheckVideoFailures(runtime, root, report);
       ManagerPlaylistWarmupSelfTest.Run(runtime);
       report.Add("PASS read-only order, bounded playlist warm-up, verified audio-safe cache hit, preemption and fallback");
@@ -321,6 +327,123 @@ internal static class ManagerPlaylistOrderSelfTest
       Directory.Delete(root, recursive: true);
     }
   }
+  private static void CheckImageFailures(RuntimeProvisioner runtime, string root, List<string> report)
+  {
+    var library = Directory.CreateDirectory(Path.Combine(root, "pictures")).FullName;
+    var paths = "ABCD".Select(letter => Path.Combine(library, letter + ".png")).ToArray();
+    foreach (var path in paths) WriteImage(path, 0);
+    var store = new SettingsStore(Path.Combine(root, "picture-settings.json"));
+    store.Save(new AppSettings { LibraryPath = library });
+    var host = new FixtureHost();
+    var clock = new FixtureClock();
+    var commands = new List<string>();
+    string? removeAtRead = null;
+    string? brokenStore = null;
+    Task<ProcessResult> Execute(string _, IReadOnlyList<string> args, CancellationToken token)
+    {
+      token.ThrowIfCancellationRequested();
+      var list = args.ToList();
+      var action = list[list.IndexOf("-Action") + 1];
+      var path = action == "SetWallpaper" ? list[list.IndexOf("-Path") + 1] : "";
+      if (action == "SetWallpaper")
+      {
+        commands.Add(path);
+        if (path == removeAtRead) { File.Move(path, path + ".offline"); removeAtRead = null; }
+        if (path == brokenStore || (File.Exists(path) && new FileInfo(path).Length < 8))
+          return Task.FromResult(new ProcessResult(1, "", "fixture rejected"));
+      }
+      object response = action switch
+      {
+        "NativeClientInfo" => new { codexRunning = true, executables = new[] { Path.Combine(root, "fixture-client.exe") } },
+        "SetWallpaper" => new { themeId = "fixture", name = "Picture", mediaType = "image", mediaPath = path },
+        "Pause" => new { paused = true },
+        _ => throw new InvalidOperationException("Unexpected image test command")
+      };
+      return Task.FromResult(new ProcessResult(0, JsonSerializer.Serialize(response), ""));
+    }
+    using var service = new DreamSkinService(runtime, Execute, host, Path.Combine(root, "picture-native"), () => true);
+    using var model = new ManagerViewModel(service, store, false);
+    model.PlaylistClock = clock;
+    Pump(model.InitializeAsync());
+    model.SortOrder = LibrarySortOrder.Name;
+    model.PreviewPlaybackGroupId = WallpaperLibraryState.AllGroupId;
+    Pump(model.ReloadLibraryAsync()); Pump(model.PlaylistListingReady); Pump(model.ThumbnailsReady);
+    void Tick(int seconds = 1) { clock.Advance(seconds); Pump(model.TickPlaylistAsync()); }
+    void Begin(PlaylistMode mode)
+    {
+      model.StopPlaylist();
+      commands.Clear(); host.Played.Clear();
+      model.SelectedWallpaper = model.Wallpapers.Single(c => c.Key == paths[0]);
+      model.PlaylistMode = mode;
+      Require(model.CommitPlaylistInterval("30") && model.CanApplyPreview, "Invalid picture fixture.");
+      Pump(model.ApplyPreviewAsync());
+      Require(model.PlaylistRunning && host.Played.SequenceEqual(paths.Take(1)), "Picture fixture did not start on A.");
+    }
+
+    Begin(PlaylistMode.Sequential);
+    File.WriteAllBytes(paths[1], [1, 2, 3]);
+    try
+    {
+      _ = WallpaperItemException.Read(() => WallpaperImageSource.Read(paths[1]));
+      throw new InvalidOperationException("A damaged image was decoded.");
+    }
+    catch (WallpaperItemException error) when (error.InnerException is not null) { }
+    removeAtRead = paths[2];
+    Tick(30); Tick(); Tick();
+    Require(commands.SequenceEqual(paths) && host.Played.SequenceEqual(new[] { paths[0], paths[3] }) &&
+      model.PlaylistRunning && !model.WallpaperHasError && model.SelectedWallpaper?.Key == paths[0],
+      "Invalid PNG and disappeared file must consume exactly their own slots.");
+    Tick(30);
+    Require(!model.PlaylistRunning && commands.Count == 4, "Sequential must stop after the last good picture.");
+    File.Move(paths[2] + ".offline", paths[2]);
+    report.Add("PASS corrupt PNG and disappearance between scan and commit skip once without changing the draft");
+
+    Begin(PlaylistMode.Loop);
+    Tick(30);
+    File.Move(paths[2], paths[2] + ".offline");
+    File.Move(paths[3], paths[3] + ".offline");
+    Tick(); Tick(29);
+    Require(model.PlaylistRunning && host.Played.Count == 1 && commands.Count == 2 &&
+      model.ActivePlaylistRemaining == TimeSpan.FromSeconds(1), "Disappearing candidates dropped the only good frame.");
+    WriteImage(paths[1], 1);
+    Tick();
+    Require(host.Played.SequenceEqual(paths.Take(2)), "Loop failed to resume after repairing the missing candidate.");
+    File.Move(paths[2] + ".offline", paths[2]);
+    File.Move(paths[3] + ".offline", paths[3]);
+    report.Add("PASS membership change during recovery retains A and retries B after a full interval");
+
+    foreach (var mode in new[] { PlaylistMode.Loop, PlaylistMode.Shuffle })
+    {
+      Begin(mode);
+      foreach (var path in paths.Skip(1)) File.WriteAllBytes(path, [3, 2, 1]);
+      Tick(30); Tick(); Tick(); Tick(29);
+      Require(model.PlaylistRunning && host.Played.Count == 1 && commands.Count == 4 &&
+        commands.Distinct().Count() == 4 && model.ActivePlaylistRemaining == TimeSpan.FromSeconds(1),
+        "A failing lap must try each other file once and retain the good frame.");
+      foreach (var path in paths.Skip(1)) WriteImage(path, 2);
+      Tick();
+      Require(host.Played.Count == 2 && host.Played[1] != paths[0] && (mode != PlaylistMode.Loop || host.Played[1] == paths[1]),
+        "The visible picture was needlessly replayed after the other files recovered.");
+    }
+    report.Add("PASS loop and shuffle retry immediately after the survivor interval without repeating the visible image");
+
+    Begin(PlaylistMode.Loop);
+    Tick(8);
+    File.WriteAllBytes(paths[2], [1, 2, 3]);
+    model.SelectedWallpaper = model.Wallpapers.Single(c => c.Key == paths[2]);
+    Pump(model.ApplyPreviewAsync());
+    Require(model.PlaylistRunning && host.Played.Count == 1 && commands.SequenceEqual(new[] { paths[0], paths[2] }) &&
+      model.ActivePlaylistRemaining == TimeSpan.FromSeconds(22), "Failed manual start replaced the previous playlist.");
+    Tick(22);
+    Require(host.Played.SequenceEqual(paths.Take(2)), "Previous queue did not resume from its own cursor.");
+    WriteImage(paths[2], 1);
+    brokenStore = paths[2];
+    Tick(30); Tick();
+    Require(!model.PlaylistRunning && model.WallpaperHasError && host.Played.Count == 2 && commands.Count == 4,
+      "A command failure with valid media must not be mistaken for a bad file.");
+    report.Add("PASS manual failure preserves prior queue and duration, generic theme-store failure stops safely");
+  }
+
   private static void CheckVideoFailures(RuntimeProvisioner runtime, string root, List<string> report)
   {
     string[] ids = ["A", "B", "C", "D"];

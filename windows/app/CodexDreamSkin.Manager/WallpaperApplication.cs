@@ -1,7 +1,7 @@
 namespace CodexDreamSkin.Manager;
 
 internal enum ApplySource { Manual, Upgrade, Schedule, Playlist, PlaybackCover, Return }
-internal enum ApplyResult { Succeeded, WindowPending, Cancelled, Failed, VideoFailed }
+internal enum ApplyResult { Succeeded, WindowPending, Cancelled, Failed, VideoFailed, ItemFailed }
 
 internal delegate Task SubmitWallpaper(WallpaperItem item, WallpaperPresentation presentation,
   CancellationToken token, IProgress<WallpaperApplyProgress> progress, bool usePlaybackCover);
@@ -68,7 +68,13 @@ internal sealed class WallpaperApplication(SubmitWallpaper submit, Func<bool> di
     catch (OperationCanceledException) { return new(ApplyResult.Cancelled); }
     catch (Exception error)
     {
-      return new(error is WallpaperVideoException ? ApplyResult.VideoFailed : ApplyResult.Failed, Error: error);
+      if (token.IsCancellationRequested) return new(ApplyResult.Cancelled);
+      return new(error switch
+      {
+        WallpaperVideoException => ApplyResult.VideoFailed,
+        WallpaperItemException => ApplyResult.ItemFailed,
+        _ => ApplyResult.Failed
+      }, Error: error);
     }
   }
 }

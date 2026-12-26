@@ -183,7 +183,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
       if (kind == WallpaperKind.Image)
       {
         var bounds = CompactImageBounds;
-        var image = await Task.Run(() => WallpaperImageSource.Read(full, bounds, cover: true), cancellation);
+        var image = await Task.Run(() => WallpaperItemException.Read(() => WallpaperImageSource.Read(full, bounds, cover: true)), cancellation);
         candidate = MediaContent.FromImage(image.Pixels, image.OriginalSize);
       }
       else
@@ -194,7 +194,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
         else
         {
           if (!string.Equals(original.MediaPath, full, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("工坊视频预览路径无效。");
-          candidate.OriginalLease = await Task.Run(() => original.OpenRead(cancellation), cancellation);
+          candidate.OriginalLease = await Task.Run(() => WallpaperItemException.Read(() => original.OpenRead(cancellation)), cancellation);
           playbackPath = full;
         }
         candidate.ValidatedVideoPath = playbackPath;

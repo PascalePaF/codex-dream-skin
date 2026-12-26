@@ -380,16 +380,21 @@ internal sealed partial class ManagerViewModel
     // A failed start keeps the current frame. A decoder that fails later can
     // restore a completely different generation, including its presentation.
     // Re-anchor to that frame without overwriting the user's editor draft.
-    internal bool HoldSurvivor(WallpaperItem item, WallpaperPresentation presentation, string failed, long now)
+    internal bool HoldSurvivor(WallpaperItem item, WallpaperPresentation presentation, IReadOnlyList<string> available, long now)
     {
       var key = WallpaperLibraryState.KeyFor(item);
       if (Options.Mode is not (PlaylistMode.Loop or PlaylistMode.Shuffle) ||
-          FailedKeys.Contains(key) || !Members.Contains(key, StringComparer.OrdinalIgnoreCase) ||
+          FailedKeys.Contains(key) || !available.Contains(key, StringComparer.OrdinalIgnoreCase) ||
           (RecoveryGeneration is null && !StringComparer.OrdinalIgnoreCase.Equals(key, CurrentKey))) return false;
       CurrentKey = key;
       CurrentParameters = presentation;
       Name = item.Name;
-      Retry = Members.Length == 2 ? failed : null;
+      // Re-anchor the next lap at the surviving image. A failed candidate
+      // is not the visible member and must never become the shuffle anchor.
+      Retry = null;
+      Order.Resume(key, Options.Mode == PlaylistMode.Loop
+        ? Members.SkipWhile(k => !StringComparer.OrdinalIgnoreCase.Equals(k, key)).Skip(1)
+        : Array.Empty<string>());
       FailedKeys.Clear();
       Remaining = DurationFor(key);
       Stamp = now;
@@ -585,7 +590,7 @@ internal sealed partial class ManagerViewModel
         PlaylistStatus = "视频中断 · 正在恢复同一壁纸";
         NotifyPlaybackSummary();
       }
-      else SkipFailedVideo(session, key, session.Name);
+      else SkipFailedItem(session, key, session.Name, session.Members);
       return true;
     }
     if (_service.PlaybackRollbackError is not { } rollback) return false;
@@ -594,7 +599,7 @@ internal sealed partial class ManagerViewModel
     return true;
   }
 
-  private void SkipFailedVideo(PlaybackSession session, string key, string? name)
+  private void SkipFailedItem(PlaybackSession session, string key, string? name, IReadOnlyList<string> available)
   {
     var current = _service.CurrentSelection;
     var visible = current is null ? null : WallpaperLibraryState.KeyFor(current);
@@ -602,26 +607,32 @@ internal sealed partial class ManagerViewModel
     session.Remaining = TimeSpan.Zero;
     session.FailedKeys.Add(key);
     if (session.Options.Mode == PlaylistMode.RepeatOne ||
-        !session.Members.Any(k => !session.FailedKeys.Contains(k) && !StringComparer.OrdinalIgnoreCase.Equals(visible, k)))
+        !available.Any(k => !session.FailedKeys.Contains(k) && !StringComparer.OrdinalIgnoreCase.Equals(visible, k)))
     {
-      if (current is not null && session.HoldSurvivor(current, _service.GetPresentation(), key, PlaylistClock.GetTimestamp()))
-      {
-        if (session.RecoveryGeneration is not null) session.HandledRollbackError = _service.PlaybackRollbackError;
-        ApplyState = WallpaperApplyState.Succeeded;
-        ApplyProgress = 100;
-        ApplyStatusText = "已保留当前壁纸 · 下个间隔重试";
-        SetMessage($"「{name}」视频暂不可用，继续显示「{session.Name}」。", false);
-        PlaylistStatus = "正在播放 · " + session.Name;
-        NotifyPlaybackSummary();
-        return;
-      }
-      const string stopped = "轮播已停止 · 没有其他可播放的壁纸";
-      EndPlaylistSession(session, stopped);
-      SetMessage(stopped, true);
+      FinishFailedPass(session, available);
       return;
     }
-    PlaylistStatus = $"已跳过无法播放的视频 · {name}";
+    PlaylistStatus = $"已跳过不可用的壁纸 · {name}";
     NotifyPlaybackSummary();
+  }
+
+  private void FinishFailedPass(PlaybackSession session, IReadOnlyList<string> available)
+  {
+    if (_service.CurrentSelection is { } current &&
+        session.HoldSurvivor(current, _service.GetPresentation(), available, PlaylistClock.GetTimestamp()))
+    {
+      if (session.RecoveryGeneration is not null) session.HandledRollbackError = _service.PlaybackRollbackError;
+      ApplyState = WallpaperApplyState.Succeeded;
+      ApplyProgress = 100;
+      ApplyStatusText = "已保留当前壁纸 · 下个间隔重试";
+      SetMessage($"暂时没有其他可用壁纸，继续显示「{session.Name}」。", false);
+      PlaylistStatus = "正在播放 · " + session.Name;
+      NotifyPlaybackSummary();
+      return;
+    }
+    const string stopped = "轮播已停止 · 没有其他可播放的壁纸";
+    EndPlaylistSession(session, stopped);
+    SetMessage(stopped, true);
   }
   private async Task<bool> TryExtendRepeatAsync(PlaybackSession session, long now, CancellationToken token)
   {
@@ -700,10 +711,13 @@ internal sealed partial class ManagerViewModel
       var next = cover ? session.CoverKey : reconnect ? session.CurrentKey :
         session.Retry is { } retry && eligible.ContainsKey(retry) ? retry :
         session.FailedKeys.Count > 0 ? session.Order.NextAfterFailure(keys, session.FailedKeys, visible) : session.Order.Next(keys);
-      if (!reconnect) session.Retry = null;
+      if (!reconnect && !cover) session.Retry = null;
       if (next is null)
       {
-        EndPlaylistSession(session, keys.Length == 0 ? "分组没有可播放的壁纸" : "播放已结束"); return;
+        // A member may have disappeared between a failed attempt and this scan.
+        if (session.FailedKeys.Count > 0) FinishFailedPass(session, keys);
+        else EndPlaylistSession(session, keys.Length == 0 ? "分组没有可播放的壁纸" : "播放已结束");
+        return;
       }
       var item = eligible[next];
       PlaylistRepeatSnapshot? snapshot = null;
@@ -731,17 +745,20 @@ internal sealed partial class ManagerViewModel
       if (result != ApplyResult.Succeeded)
       {
         var reason = PlaylistHoldReason(session);
-        if (result == ApplyResult.WindowPending || ((result is ApplyResult.Cancelled or ApplyResult.VideoFailed) && reason is not null))
+        var badItem = result is ApplyResult.VideoFailed or ApplyResult.ItemFailed;
+        if (result == ApplyResult.WindowPending || ((result == ApplyResult.Cancelled || badItem) && reason is not null))
         {
           session.WasSuspended = true;
-          session.Retry = next;
+          // Both recovery paths already have a key. Only ordinary Next()
+          // consumed the cursor and needs a pending candidate.
+          if (!reconnect && !cover) session.Retry = next;
           PlaylistStatus = reason ?? "等待 Codex 窗口恢复";
           return;
         }
         // Never replace an explicitly selected start or an existing queue
         // on a failed manual submission. Only an active rotation can skip.
-        if (result == ApplyResult.VideoFailed && ReferenceEquals(session, _playback))
-          SkipFailedVideo(session, next, item.Name);
+        if (badItem && ReferenceEquals(session, _playback))
+          SkipFailedItem(session, next, item.Name, keys);
         else EndPlaylistSession(session, string.IsNullOrWhiteSpace(Message) ? item.Name : Message);
         return;
       }
