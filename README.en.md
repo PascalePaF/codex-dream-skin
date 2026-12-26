@@ -6,7 +6,7 @@ Image and video wallpapers for a normally launched official Codex desktop window
 
 [简体中文](README.md) · [Downloads](https://github.com/PascalePaF/codex-dream-skin/releases) · [Changes](CUSTOM_CHANGELOG.md) · [Issues](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.1.A31**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
+This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.1.A32**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
 
 ## Features
 
@@ -47,7 +47,11 @@ This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-D
 - Wallpaper Engine imports have uncropped previews, multiple selection and search. Scene projects are rendered at their original canvas size and saved as local PNGs, with progress, cancellation and individual failure reports.
 - Background monitoring prepares original-size images and 4K MP4s after downloaded files stabilize. Persistent output records prevent duplicate work; pause, image-only processing and 5/10/15/30-second clips are available.
 - Drop media files into the library; Ctrl+F searches, Esc leaves editing or expanded preview.
-- Resizable three-pane layout, uncropped thumbnails and five fitting modes.
+- Resizable three-pane layout, uncropped thumbnails and seven fitting modes.
+- Advanced and Playback follow the main window. If the monitor runs out of room, the panels dock along the inside right edge without shrinking the library. Dragging a panel sets its offset relative to the manager.
+- In Library → Batch, you can auto-correct colors or set the wallpaper reveal to 0–100% for the entire library, including other groups and filtered-out items. Review the count before saving. Other settings and the current picture stay intact. You can undo the most recent library-wide edit during the current session. Items you have since edited are preserved.
+- Fill limits zoom and pan during rendering to avoid exposed edges. Smart Fill detects matching black bars and crops proportionally. Mirror Fit reflects the edges into empty space. Dark footage, asymmetric bars or long black intros may still require manual adjustment.
+- Settings → Manager includes an optional experimental conversation scrollbar. When the foreground client exposes the required sidebar geometry, it shows a strip of the wallpaper with a color-matched thumb. It does not read conversation text or handle mouse input. If measurements are unavailable, the original scrollbar remains. The option is off by default.
 - 0–100% wallpaper reveal, integer snapping, inline numbers, keyboard and focused mouse-wheel adjustments.
 - Per-wallpaper display modes compensate dark/light official backgrounds or reduce visual interference for reading.
 - Opt into adaptive video playback based on sustained GPU readings, viewport size, foreground activity and power. Disable it to restore your manual preference.

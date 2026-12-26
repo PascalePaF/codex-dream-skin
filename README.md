@@ -6,7 +6,7 @@
 
 [English](README.en.md) · [下载安装包](https://github.com/PascalePaF/codex-dream-skin/releases) · [版本记录](CUSTOM_CHANGELOG.md) · [问题反馈](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.1.A31**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
+这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.1.A32**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
 
 ## 效果图
 
@@ -125,7 +125,11 @@
 - Wallpaper Engine 导入提供完整比例预览、多选与搜索；场景项目自动渲染原画布并保存本地 PNG，支持进度、取消及逐项失败说明。
 - 后台监测 Wallpaper Engine 下载，文件稳定后逐项生成原尺寸静态图与 4K MP4；持久缓存避免重复处理，支持暂停、仅生成图片和 5/10/15/30 秒视频。
 - 将本地媒体拖进壁纸库即可导入引用；Ctrl+F 快速搜索，Esc 退出编辑或大预览。
-- 可拖动三栏布局、完整比例缩略图、五种适配方式。
+- 可拖动三栏布局、完整比例缩略图、七种适配方式。
+- 「高级」与「播放」随主管理器移动。右侧空间不足时，面板贴在主窗右侧内沿，可拖开并保留相对位置，不会压窄壁纸库。
+- 在「壁纸库 → 批量」可为全部壁纸自动调色或统一设置 0–100% 的壁纸透出。全库操作包含筛选外和其他分组的壁纸。保存前核对数量并确认，保留其他参数，不切换当前画面。本次运行内可撤销最近一次全库操作，跳过之后手动修改的壁纸。
+- 「填充」限制会露底的缩小和偏移，保留原参数。「智能铺满」尝试识别素材自带的对称黑边并等比裁切。「镜像延展」用画面边缘的反射填满空余区域。过暗、单侧黑边或开场黑屏较长的视频可能仍需手动缩放。
+- 「设置 → 管理器」新增实验选项「会话列表滚动条跟随壁纸色」，默认关闭。开启后，在前台可识别的官方会话列表上用壁纸画面显示轨道、从壁纸取色绘制滑块。仅查询滚动范围、位置和界面结构，不读取会话正文，不接管滚动。客户端没有提供足够信息时保留原样。
 - 壁纸透出 0–100%，支持整数吸附、直接输入、键盘和滚轮。
 - 针对官方深色、浅色界面提供壁纸优先和阅读优先显示优化，按壁纸独立保存。
 - 「设置 → 性能控制」可开启智能调节。管理器结合持续 GPU 负载、窗口、前后台与供电情况选择解码尺寸。关闭后恢复手动偏好。
