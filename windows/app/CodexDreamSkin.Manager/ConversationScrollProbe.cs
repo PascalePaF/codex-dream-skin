@@ -26,6 +26,7 @@ internal readonly record struct ConversationScrollLayout(Rectangle Track, int St
 internal sealed class ConversationScrollProbe
 {
   private AutomationElement? _last;
+  private CacheRequest? _position;
   private IntPtr _owner;
   private Rectangle _bounds;
   private long _expires;
@@ -100,15 +101,31 @@ internal sealed class ConversationScrollProbe
       c.StartsWith("sidebar-item", StringComparison.Ordinal) || c.StartsWith("sidebar-scroll", StringComparison.Ordinal) ||
       c.StartsWith("app-shell-sidebar", StringComparison.Ordinal) || c == "group/sidebar-item");
 
-  private static ConversationScrollLayout? ReadPosition(AutomationElement element, Rectangle client, double scale)
+  // A single element-only refresh per sample, rather than five separate
+  // cross-process property reads. Missing properties must never imply 0%.
+  private static CacheRequest PositionRequest()
   {
-    var info = element.Current;
-    if (info.IsOffscreen || !element.TryGetCurrentPattern(ScrollPattern.Pattern, out var raw) ||
-        raw is not ScrollPattern scroll) return null;
-    var rect = info.BoundingRectangle;
+    var request = new CacheRequest { TreeScope = TreeScope.Element };
+    request.Add(AutomationElement.IsOffscreenProperty);
+    request.Add(AutomationElement.BoundingRectangleProperty);
+    request.Add(ScrollPattern.VerticalViewSizeProperty);
+    request.Add(ScrollPattern.VerticalScrollPercentProperty);
+    return request;
+  }
+
+  private ConversationScrollLayout? ReadPosition(AutomationElement element, Rectangle client, double scale)
+  {
+    var current = element.GetUpdatedCache(_position ??= PositionRequest());
+    if (current.Cached.IsOffscreen) return null;
+    var rect = current.Cached.BoundingRectangle;
     if (rect.IsEmpty || !double.IsFinite(rect.Width + rect.Height + rect.X + rect.Y)) return null;
     var list = Rectangle.FromLTRB((int)Math.Round(rect.Left), (int)Math.Round(rect.Top),
       (int)Math.Round(rect.Right), (int)Math.Round(rect.Bottom));
+    if (current.GetCachedPropertyValue(ScrollPattern.VerticalViewSizeProperty, true) is double view &&
+        current.GetCachedPropertyValue(ScrollPattern.VerticalScrollPercentProperty, true) is double position)
+      return ConversationScrollLayout.Measure(client, list, scale, view, position);
+    // Some providers expose ScrollPattern but not its individual cached properties.
+    if (!element.TryGetCurrentPattern(ScrollPattern.Pattern, out var raw) || raw is not ScrollPattern scroll) return null;
     return ConversationScrollLayout.Measure(client, list, scale, scroll.Current.VerticalViewSize,
       scroll.Current.VerticalScrollPercent);
   }
