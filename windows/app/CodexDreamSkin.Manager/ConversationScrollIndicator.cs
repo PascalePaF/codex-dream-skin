@@ -1,0 +1,173 @@
+using System.Windows.Interop;
+using Wpf = System.Windows;
+using Controls = System.Windows.Controls;
+using Media = System.Windows.Media;
+using Imaging = System.Windows.Media.Imaging;
+
+namespace CodexDreamSkin.Manager;
+
+// One optional, non-activating strip. It mirrors just the wallpaper's own visual
+// in the track area, never a screenshot or the official window's content.
+internal sealed class ConversationScrollIndicator : IDisposable
+{
+  private readonly ConversationScrollProbe _probe = new();
+  private Task<ConversationScrollLayout?>? _pending;
+  private Rectangle _client;
+  private IntPtr _target;
+  private long _next, _lastSample, _requested;
+  private HwndSource? _source;
+  private ConversationScrollVisual? _visual;
+  private ConversationScrollLayout? _last;
+  private bool _seen;
+  internal string Status { get; private set; } = "应用壁纸后，在前台展开左侧会话列表。";
+
+  internal void Tick(IntPtr target, Rectangle client, WallpaperPreviewSurface surface)
+  {
+    try
+    {
+      var now = Environment.TickCount64;
+      if (_target != target || _client != client)
+      {
+        Hide(); _client = client; _target = target; _next = 0;
+      }
+      if (NativeWallpaperWindows.GetForegroundWindow() != target || client.IsEmpty || !surface.IsVisible)
+      {
+        Hide(); return;
+      }
+      if (_pending is { IsCompleted: true } task)
+      {
+        _pending = null;
+        if (_requested > 0 && now - _requested < 750 && task.Status == TaskStatus.RanToCompletion &&
+            task.Result is { } sample)
+        {
+          Show(sample, surface);
+          _lastSample = now; _seen = true;
+          Status = "已识别会话列表。回到对话窗口即可查看。";
+        }
+        else if (_requested > 0)
+        {
+          Hide(); _next = now + 1800;
+          Status = "未检测到可滚动的会话列表，已保留原样。";
+        }
+      }
+      if (_source != null && now - _lastSample > 750) Hide();
+      if (_pending != null || now < _next) return;
+      var scale = NativeWallpaperWindows.GetDpiForWindow(target) / 96d;
+      _requested = now;
+      _pending = Task.Run(() =>
+      {
+        try { return _probe.Read(target, client, scale); }
+        catch (Exception) { return null; } // This optional layer must never take down the player.
+      });
+    }
+    catch (Exception) { Hide(); _next = Environment.TickCount64 + 5000; Status = "暂时无法显示会话滚动条，已保留原样。"; }
+  }
+
+  private void Show(ConversationScrollLayout value, WallpaperPreviewSurface wallpaper)
+  {
+    if (_source != null && _last == value) return;
+    var track = value.Track;
+    if (_source == null)
+    {
+      var options = new HwndSourceParameters("codex dream skin · 会话滚动条")
+      {
+        WindowStyle = unchecked((int)0x88000000), // WS_POPUP | WS_DISABLED
+        ExtendedWindowStyle = 0x08000000 | 0x80 | 0x20, // NOACTIVATE | TOOLWINDOW | TRANSPARENT
+        UsesPerPixelOpacity = true, PositionX = track.X, PositionY = track.Y,
+        Width = track.Width, Height = track.Height
+      };
+      _source = new HwndSource(options) { SizeToContent = Wpf.SizeToContent.Manual };
+      _visual = new ConversationScrollVisual(wallpaper, ConversationScrollVisual.AccentFor(wallpaper));
+      _source.RootVisual = _visual;
+    }
+    _visual!.Update(_client, value);
+    if (_last?.Track != track && (NativeWallpaperWindows.GetForegroundWindow() != _target ||
+        !NativeWallpaperWindows.SetWindowPos(_source.Handle, IntPtr.Zero, track.X, track.Y, track.Width,
+          track.Height, 0x0010 | 0x0040 | 0x0200))) { Hide(); return; }
+    _last = value;
+  }
+
+  private void Hide()
+  {
+    _requested = 0; _last = null;
+    var source = _source; _source = null; _visual = null;
+    if (source != null) { source.RootVisual = null; source.Dispose(); }
+    if (!_seen) Status = "应用壁纸后，在前台展开左侧会话列表。";
+  }
+
+  public void Dispose() => Hide();
+}
+
+internal sealed class ConversationScrollVisual : Wpf.FrameworkElement
+{
+  private readonly Media.VisualBrush _wallpaper;
+  private readonly Media.SolidColorBrush _color;
+  private ConversationScrollLayout _layout;
+
+  internal ConversationScrollVisual(Media.Visual source, Media.Color accent)
+  {
+    IsHitTestVisible = false; Focusable = false;
+    _wallpaper = new Media.VisualBrush(source) { ViewboxUnits = Media.BrushMappingMode.RelativeToBoundingBox,
+      Stretch = Media.Stretch.Fill, AutoLayoutContent = false };
+    _color = new Media.SolidColorBrush(accent); _color.Freeze();
+  }
+
+  internal void Update(Rectangle client, ConversationScrollLayout layout)
+  {
+    _layout = layout;
+    var track = layout.Track;
+    _wallpaper.Viewbox = new Wpf.Rect((track.X - client.X) / (double)client.Width, (track.Y - client.Y) / (double)client.Height,
+      track.Width / (double)client.Width, track.Height / (double)client.Height);
+    InvalidateVisual();
+  }
+
+  protected override void OnRender(Media.DrawingContext dc)
+  {
+    if (_layout.Track.Height == 0) return;
+    dc.DrawRectangle(_wallpaper, null, new Wpf.Rect(RenderSize));
+    var scale = ActualHeight / _layout.Track.Height;
+    var width = ActualWidth * .66;
+    var thumb = new Wpf.Rect((ActualWidth - width) / 2, _layout.Start * scale, width, _layout.Length * scale);
+    dc.DrawRoundedRectangle(_color, null, thumb, width / 2, width / 2);
+  }
+
+  // A tiny color swatch from our own ready media, once per attachment. No
+  // second player, full-frame bitmap, desktop capture, history or file writes.
+  internal static Media.Color AccentFor(Media.Visual media)
+  {
+    const int edge = 16;
+    var drawing = new Media.DrawingVisual();
+    using (var dc = drawing.RenderOpen())
+      dc.DrawRectangle(new Media.VisualBrush(media) { AutoLayoutContent = false, Stretch = Media.Stretch.Fill }, null,
+        new Wpf.Rect(0, 0, edge, edge));
+    var bitmap = new Imaging.RenderTargetBitmap(edge, edge, 96, 96, Media.PixelFormats.Pbgra32);
+    bitmap.Render(drawing);
+    var pixels = new byte[edge * edge * 4];
+    bitmap.CopyPixels(pixels, edge * 4, 0);
+    return Swatch(pixels);
+  }
+
+  internal static Media.Color Swatch(ReadOnlySpan<byte> pixels)
+  {
+    Span<double> weight = stackalloc double[12];
+    Span<double> red = stackalloc double[12], green = stackalloc double[12], blue = stackalloc double[12];
+    weight.Clear(); red.Clear(); green.Clear(); blue.Clear();
+    var best = 0;
+    for (int i = 0; i + 3 < pixels.Length; i += 4)
+    {
+      if (pixels[i + 3] < 200) continue;
+      var c = Color.FromArgb(pixels[i + 2], pixels[i + 1], pixels[i]);
+      double brightness = c.GetBrightness(), saturation = c.GetSaturation();
+      if (brightness is < .08 or > .93 || saturation < .14) continue;
+      var bin = (int)((c.GetHue() + 15) / 30) % 12;
+      var score = saturation * (.5 + Math.Min(brightness, 1 - brightness));
+      weight[bin] += score;
+      red[bin] += score * c.R; green[bin] += score * c.G; blue[bin] += score * c.B;
+      if (weight[bin] > weight[best]) best = bin;
+    }
+    if (weight[best] <= 0) return Media.Color.FromRgb(102, 202, 190);
+    var divider = weight[best];
+    byte Channel(double sum) => (byte)Math.Clamp(Math.Round(68 + sum / divider * .7), 0, 255);
+    return Media.Color.FromRgb(Channel(red[best]), Channel(green[best]), Channel(blue[best]));
+  }
+}

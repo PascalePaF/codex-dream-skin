@@ -19,6 +19,7 @@ internal static class ManagerAdaptivePlaybackSelfTest
     SettingsStore.EnsureNoReparsePoints(root);
     try
     {
+      ConversationScrollSelfTest.Run();
       TestPressure();
       TestEnvironment();
       TestSettings(runtime, root);
@@ -136,6 +137,11 @@ internal static class ManagerAdaptivePlaybackSelfTest
       host, root, () => false, engineRunningProbe: () => throw new InvalidOperationException("Unexpected engine query."));
     using var model = new ManagerViewModel(service, store, enableStartupIntegration: false);
     model.InitializePlaybackPolicy();
+    Require(!model.ThemedConversationScroll && !host.Decorated, "Sidebar overlay must be opt-in.");
+    model.ThemedConversationScroll = true;
+    Require(store.Load().ThemedConversationScroll && host.Decorated, "Sidebar opt-in was not saved or applied.");
+    model.ThemedConversationScroll = false;
+    Require(!store.Load().ThemedConversationScroll && !host.Decorated, "Sidebar preference could not be disabled.");
     Require(!model.AdaptivePlayback && model.LowGpuPlayback && model.EffectiveLowGpuPlayback && host.Low && !host.Adaptive,
       "A legacy low-GPU preference changed behavior.");
     model.AdaptivePlayback = true;
@@ -364,6 +370,8 @@ internal static class ManagerAdaptivePlaybackSelfTest
     internal double? Gpu;
     internal WallpaperAdaptiveStatus? Status;
     public WallpaperAdaptiveStatus? PlaybackStatus => Status;
+    public bool Decorated { get; private set; }
+    public void SetConversationScroll(bool enabled) => Decorated = enabled;
     public void SetPlaybackPolicy(bool lowGpu, bool adaptive) { Low = lowGpu; Adaptive = adaptive; }
     public void ObservePlaybackGpu(double? percentage) => Gpu = percentage;
     public bool IsActive => false;

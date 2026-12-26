@@ -1036,6 +1036,11 @@
               <Grid Margin="0,22,0,0"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="144" /></Grid.ColumnDefinitions>
                 <TextBlock Text="关闭主窗口时" /><ComboBox x:Name="CloseBehaviorSelector" Grid.Column="1" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedValue="{Binding CloseToTray, Mode=TwoWay}" />
               </Grid>
+              <CheckBox x:Name="ConversationScrollCheck" Content="会话列表滚动条跟随壁纸色（实验）"
+                        IsChecked="{Binding ThemedConversationScroll, Mode=TwoWay}" Margin="0,16,0,0"
+                        ToolTip="仅使用列表的范围和滚动比例，滑块下显示壁纸。不会读取会话内容，也不接管滚动。" />
+              <TextBlock Text="{Binding ConversationScrollStatus}" Foreground="{DynamicResource MutedBrush}"
+                         TextWrapping="Wrap" FontSize="12" Margin="23,5,0,0" />
               <CheckBox x:Name="SaveParametersCheck" Content="自动保存每张壁纸的调整"
                         IsChecked="{Binding SaveParametersOnApply, Mode=TwoWay}" Margin="0,16,0,0" />
               <TextBlock Text="退出后保留预览草稿，点击应用才改变壁纸。关闭后保留原有记录。"

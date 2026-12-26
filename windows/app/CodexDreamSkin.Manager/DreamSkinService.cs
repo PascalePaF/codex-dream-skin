@@ -55,6 +55,8 @@ internal sealed partial class DreamSkinService : IDisposable
   internal WallpaperDisplaySession DisplaySession { get; } = new();
   internal void SetLowGpuPlayback(bool enabled) => _wallpaperHost.SetLowGpuPlayback(enabled);
   internal void SetPlaybackPolicy(bool lowGpu, bool adaptive) => _wallpaperHost.SetPlaybackPolicy(lowGpu, adaptive);
+  internal void SetConversationScroll(bool enabled) => _wallpaperHost.SetConversationScroll(enabled);
+  internal string? ConversationScrollStatus => _wallpaperHost.ConversationScrollStatus;
   internal void ObservePlaybackGpu(double? percentage) => _wallpaperHost.ObservePlaybackGpu(percentage);
   internal WallpaperAdaptiveStatus? PlaybackStatus => _wallpaperHost.PlaybackStatus;
 
