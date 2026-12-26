@@ -14,7 +14,18 @@ if ($FixtureDirectory.Contains('"') -or (Test-Path -LiteralPath $FixtureDirector
 $run = Start-Process -FilePath $SetupExe -ArgumentList @('--self-test',('"' + $FixtureDirectory + '"')) -WindowStyle Hidden -PassThru
 try {
   if (-not $run.WaitForExit(120000)) { throw 'Installer self-test timed out; no process was force-terminated.' }
-  if ($run.ExitCode -ne 0) { throw "Installer self-test failed. Inspect $(Join-Path $FixtureDirectory 'setup-self-test.log')" }
+  if ($run.ExitCode -ne 0) {
+    $journal = Join-Path $FixtureDirectory 'setup-self-test.log'
+    # CI discards the staging directory even on failure. Keep only bounded
+    # diagnostics from the private test fixture on the hosted runner.
+    if ($env:GITHUB_ACTIONS -eq 'true' -and (Test-Path -LiteralPath $journal -PathType Leaf)) {
+      Get-Content -LiteralPath $journal -Encoding UTF8 -Tail 16 | ForEach-Object {
+        $line = $_.Replace($FixtureDirectory, '<fixture>')
+        Write-Host ('Setup test | ' + $line.Substring(0, [Math]::Min(480, $line.Length)))
+      }
+    }
+    throw "Installer self-test failed. Inspect $journal"
+  }
 } finally { $run.Dispose() }
 $log = Join-Path $FixtureDirectory 'setup-self-test.log'
 if (-not (Test-Path -LiteralPath $log) -or -not (Select-String -LiteralPath $log -SimpleMatch 'PASS all isolated installer checks complete' -Quiet)) { throw 'Installer checks did not complete.' }

@@ -15,7 +15,7 @@ internal sealed class LegacyShortcuts
   internal static string Arguments(string root) =>
     "-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File \"" +
     Path.Combine(root, "setup-bootstrap.ps1") + "\" -LaunchTray -ShowWindow";
-  internal static string Icon(string root) => Path.Combine(root, @"payload\assets\codex-dream-skin.ico") + ",0";
+  internal static string Icon(string root) => Path.Combine(root, @"payload\assets\codex-dream-skin.ico");
 
   private sealed record Candidate(string Path, Handles.FileFacts Facts, byte[] Bytes);
   private readonly List<Candidate> pending = new(2), retired = new(2);
@@ -46,17 +46,11 @@ internal sealed class LegacyShortcuts
 
   private static bool Owned(string path, string root)
   {
-    object? shell = null, link = null;
-    try
-    {
-      shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!);
-      dynamic com = shell!; link = com.CreateShortcut(path); dynamic item = link;
-      static bool Equal(string? x, string y) => string.Equals(x, y, StringComparison.OrdinalIgnoreCase);
-      return Equal((string)item.TargetPath, PowerShell) && Equal((string)item.Arguments, Arguments(root)) &&
-        Equal((string)item.WorkingDirectory, root) && Equal((string)item.IconLocation, Icon(root)) &&
-        string.IsNullOrEmpty((string)item.Hotkey) && string.IsNullOrEmpty((string)item.Description) && (int)item.WindowStyle == 1;
-    }
-    finally { if (link is not null) Marshal.FinalReleaseComObject(link); if (shell is not null) Marshal.FinalReleaseComObject(shell); }
+    var item = ShellShortcut.Read(path);
+    static bool Equal(string x, string y) => string.Equals(x, y, StringComparison.OrdinalIgnoreCase);
+    return Equal(item.Target, PowerShell) && Equal(item.Arguments, Arguments(root)) &&
+      Equal(item.Directory, root) && Equal(item.Icon, Icon(root)) && item.IconIndex == 0 &&
+      item.Hotkey == 0 && item.Description.Length == 0 && item.ShowCommand == 1;
   }
 
   internal void Retire()

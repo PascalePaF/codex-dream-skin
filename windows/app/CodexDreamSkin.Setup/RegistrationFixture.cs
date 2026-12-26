@@ -1,5 +1,4 @@
 using Microsoft.Win32;
-using System.Runtime.InteropServices;
 using System.Text.Json;
 using Registration = CodexDreamSkin.Setup.WindowsRegistration;
 
@@ -56,20 +55,13 @@ internal sealed class RegistrationFixture : Registration.IStore
   private static void WriteLink(string path, string root, string? target = null, string suffix = "", string description = "")
   {
     Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-    object? shell = null, link = null;
-    try
-    {
-      shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!);
-      dynamic com = shell!; link = com.CreateShortcut(path); dynamic item = link;
-      item.TargetPath = target ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
-        @"System32\WindowsPowerShell\v1.0\powershell.exe");
-      item.WorkingDirectory = root;
-      item.Arguments = "-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File \"" +
-        Path.Combine(root, "setup-bootstrap.ps1") + "\" -LaunchTray -ShowWindow" + suffix;
-      item.IconLocation = Path.Combine(root, @"payload\assets\codex-dream-skin.ico") + ",0";
-      item.Description = description; item.Save();
-    }
-    finally { if (link is not null) Marshal.FinalReleaseComObject(link); if (shell is not null) Marshal.FinalReleaseComObject(shell); }
+    var item = new ShellShortcut(target ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+      @"System32\WindowsPowerShell\v1.0\powershell.exe"),
+      "-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File \"" +
+        Path.Combine(root, "setup-bootstrap.ps1") + "\" -LaunchTray -ShowWindow" + suffix,
+      root, Path.Combine(root, @"payload\assets\codex-dream-skin.ico"), Description: description);
+    item.Save(path);
+    Require(File.Exists(path) && ShellShortcut.Read(path) == item, "Unicode shortcut did not round-trip.");
   }
   private static void Require(bool ok, string message) { if (!ok) throw new InvalidOperationException(message); }
   private static void Reject(Action action)
@@ -77,6 +69,16 @@ internal sealed class RegistrationFixture : Registration.IStore
 
   internal static void Run(string directory, SetupPayload one, SetupPayload two, IManagerExit exit, Action<string> pass)
   {
+    var unicode = Path.Combine(directory, "桌面 – Δοκιμή");
+    var samplePath = Path.Combine(unicode, "旧快捷方式.lnk");
+    var location = Path.Combine(unicode, "安装 目录");
+    Directory.CreateDirectory(location);
+    WriteLink(samplePath, location, description: "用户定制 – Καλημέρα");
+    var saved = ShellShortcut.Read(samplePath);
+    Require(saved.Directory == location && saved.Arguments == LegacyShortcuts.Arguments(location) &&
+      saved.Description == "用户定制 – Καλημέρα", "Shell link fields changed with the system code page.");
+    pass("Unicode shell link path, arguments and description survive the system code page");
+
     var data = new RegistrationFixture(Path.Combine(directory, "shell"));
     var engine = new InstallEngine(data.RegistrationForTest, exit);
     var root = Path.Combine(directory, "App");

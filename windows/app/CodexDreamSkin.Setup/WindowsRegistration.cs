@@ -1,5 +1,4 @@
 using Microsoft.Win32;
-using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace CodexDreamSkin.Setup;
@@ -51,28 +50,12 @@ internal sealed partial class WindowsRegistration : ISetupRegistration
     InstallFiles.Safe(path);
     if (!File.Exists(path)) return;
     if (new FileInfo(path).Length > 65536) throw new IOException("开始菜单已有无法识别的同名快捷方式。");
-    object? shell = null, link = null;
-    try
-    {
-      shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell") ?? throw new IOException("无法访问 Windows 快捷方式服务。"));
-      dynamic com = shell!; link = com.CreateShortcut(path); dynamic shortcut = link;
-      if (!string.Equals(Path.GetFullPath((string)shortcut.TargetPath), target, StringComparison.OrdinalIgnoreCase) ||
-          !string.IsNullOrEmpty((string)shortcut.Arguments)) throw new IOException("开始菜单的同名快捷方式不属于此安装。");
-    }
-    finally { if (link is not null) Marshal.FinalReleaseComObject(link); if (shell is not null) Marshal.FinalReleaseComObject(shell); }
+    var shortcut = ShellShortcut.Read(path);
+    if (!string.Equals(shortcut.Target, target, StringComparison.OrdinalIgnoreCase) || shortcut.Arguments.Length != 0)
+      throw new IOException("开始菜单的同名快捷方式不属于此安装。");
   }
-  private static void WriteShortcut(string path, string manager, string icon)
-  {
-    object? shell = null, link = null;
-    try
-    {
-      shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!);
-      dynamic com = shell!; link = com.CreateShortcut(path); dynamic shortcut = link;
-      shortcut.TargetPath = manager; shortcut.Arguments = ""; shortcut.WorkingDirectory = Path.GetDirectoryName(manager)!;
-      shortcut.IconLocation = icon + ",0"; shortcut.Description = "codex dream skin"; shortcut.Save();
-    }
-    finally { if (link is not null) Marshal.FinalReleaseComObject(link); if (shell is not null) Marshal.FinalReleaseComObject(shell); }
-  }
+  private static void WriteShortcut(string path, string manager, string icon) =>
+    new ShellShortcut(manager, "", Path.GetDirectoryName(manager)!, icon, Description: "codex dream skin").Save(path);
 
   private static bool KnownInnoEntry(Snapshot data, string root)
   {

@@ -150,6 +150,10 @@ internal static class SetupSelfTest
     Install(changing);
     Require(File.ReadAllText(temporary) == "keep", "A persistent .tmp file was changed on reinstall.");
     Uninstall(changing);
+    using (var held = new FileStream(temporary, FileMode.Open, FileAccess.Read, FileShare.None))
+      Reject(() => Snapshot(changing));
+    Require(Snapshot(changing).ContainsKey(Path.GetRelativePath(changing, temporary)), "Snapshot dropped a locked file.");
+    pass("persistent sharing violations fail the snapshot and released files are included");
     pass("transient files settle before uninstall commits / persistent .tmp data survives reinstall");
 
     var old = Path.Combine(root, "reinstall-a2", "App");
@@ -296,6 +300,10 @@ internal static class SetupSelfTest
         previous = files;
       }
       catch (FileNotFoundException) { previous = null; }
+      // A temporary sharing/lock violation also invalidates the entire sample.
+      // Never skip a locked file, extend the retry budget or accept a partial tree.
+      catch (IOException error) when (error.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021))
+      { previous = null; }
     }
     throw new IOException("Installation files did not stabilize for snapshot verification.");
   }
