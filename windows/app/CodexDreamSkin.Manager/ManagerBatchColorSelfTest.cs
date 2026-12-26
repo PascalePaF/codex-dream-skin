@@ -24,6 +24,12 @@ internal static class ManagerBatchColorSelfTest
       report.Add("PASS a cancelled file check cannot finish a newer review, deleted and replaced files preserve all saved profiles and undo");
       CheckApplyAndExit(runtime, Path.Combine(root, "apply"), Path.Combine(root, "exit"));
       report.Add("PASS delayed Apply keeps its submitted parameters, later batch drafts survive reopen, exit during progress cancels without partial drafts");
+      CheckLibraryEdits(runtime, Path.Combine(root, "library"));
+      report.Add("PASS independent full catalog, guarded confirmation, separate saved/draft/preview fields, reveal bounds, undo and reopen");
+      CheckLibraryPlayback(runtime, Path.Combine(root, "playback"));
+      report.Add("PASS hidden and excluded items, stale source, later edits, current playback and next playlist entry");
+      CheckLibraryPages(runtime, Path.Combine(root, "pages"));
+      report.Add("PASS second-page selection, full-library cancellation, 100% reveal and reversal of newly created profiles");
       CheckControls(runtime, Path.Combine(root, "controls"));
       report.Add("PASS batch toolbar, inline confirmation, undo, narrow and wide views");
     }
@@ -225,6 +231,118 @@ internal static class ManagerBatchColorSelfTest
     last.Model.SelectedWallpaper = last.B; Check(last.Model.DraftPresentation == WallpaperPresentation.Default);
   }
 
+  private static void CheckLibraryEdits(RuntimeProvisioner runtime, string root)
+  {
+    WallpaperPresentation finalSaved, finalDraft;
+    using (var f = new Fixture(runtime, root))
+    {
+      Pump(f.Initialize()); var vm = f.Model;
+      var a = f.A; var b = f.B; var c = f.C;
+      vm.SelectedWallpaper = a; vm.RevealPercent = 32; vm.ZoomPercent = 138; vm.Temperature = 24; vm.PlaybackSpeed = 1.4;
+      Pump(vm.ApplyAsync()); var applied = f.ReadProfiles()[a.Key];
+      vm.ZoomPercent = 174; vm.Tint = -11; vm.RevealPercent = 46; var before = vm.DraftPresentation;
+      Pump(vm.CreateGroupAsync("Single", a)); vm.SearchText = "A"; Pump(vm.ReloadLibraryAsync());
+      vm.MarkWallpaper(vm.Wallpapers.Single(), true); var group = vm.SelectedGroup;
+      Pump(vm.RequestLibraryColorsAsync());
+      Check(vm.IsColorSavePending && !vm.CanReserveUpdate && vm.BatchColorTotal == 3 && vm.BatchSelectionCount == 1);
+      Check(vm.SelectedGroup == group && vm.SearchText == "A" && vm.SelectedWallpaper == a &&
+        vm.Wallpapers.Count == 1 && vm.DraftPresentation == before && f.ReadProfiles().Count == 1);
+      vm.ClearBatchSelection();
+      Check(vm.IsColorSavePending && !vm.HasBatchSelection);
+      vm.CancelColorSave(); Check(vm.DraftPresentation == before && !vm.HasLibraryEditUndo);
+      Pump(vm.RequestLibraryColorsAsync()); Pump(vm.ConfirmColorSaveAsync());
+      var colors = f.ReadProfiles(); var preview = vm.DraftPresentation;
+      Check(colors.Count == 3 && colors[a.Key] == WallpaperColorPresets.WithColors(applied, preview));
+      Check(preview != before && WallpaperColorPresets.WithColors(preview, before) == before &&
+        colors[b.Key] != WallpaperPresentation.Default && colors[c.Key] == colors[b.Key]);
+      vm.UndoSettings(); Check(vm.DraftPresentation == before); vm.RedoSettings(); Check(vm.DraftPresentation == preview);
+      foreach (var text in new[] { "-1", "101", "12.5", "" })
+      {
+        vm.LibraryRevealText = text; Pump(vm.RequestLibraryRevealAsync());
+        Check(vm.IsErrorMessage && !vm.IsColorSavePending && vm.DraftPresentation == preview);
+      }
+      vm.LibraryRevealText = "100"; Pump(vm.RequestLibraryRevealAsync());
+      Check(vm.IsColorSavePending && vm.ColorSavePrompt.Contains("点击穿透")); vm.CancelColorSave();
+      vm.LibraryRevealText = "0"; Pump(vm.RequestLibraryRevealAsync());
+      vm.Tint = 13; Pump(vm.ConfirmColorSaveAsync());
+      Check(vm.IsErrorMessage && vm.Tint == 13 && f.ReadProfiles()[b.Key] == colors[b.Key]); vm.UndoSettings();
+      Pump(vm.RequestLibraryRevealAsync());
+      using (File.Open(f.ProfilesPath, FileMode.Open, FileAccess.Read, FileShare.None)) Pump(vm.ConfirmColorSaveAsync());
+      Check(vm.IsErrorMessage && vm.DraftPresentation == preview && f.ReadProfiles()[a.Key] == colors[a.Key]);
+      Pump(vm.RequestLibraryRevealAsync()); Pump(vm.ConfirmColorSaveAsync());
+      var zero = f.ReadProfiles();
+      Check(vm.HasLibraryEditUndo && vm.DraftPresentation == (preview with { RevealPercent = 0 }) &&
+        colors.All(pair => zero[pair.Key] == (pair.Value with { RevealPercent = 0 })));
+      vm.RequestUndoLibraryEdit(); vm.CancelColorSave(); Check(vm.HasLibraryEditUndo && vm.RevealPercent == 0);
+      vm.RequestUndoLibraryEdit(); Pump(vm.ConfirmColorSaveAsync());
+      var undone = f.ReadProfiles();
+      Check(!vm.HasLibraryEditUndo && colors.All(pair => undone[pair.Key] == pair.Value) && vm.DraftPresentation == preview);
+      vm.SaveParametersOnApply = false; vm.ZoomPercent = 208;
+      vm.LibraryRevealText = "68"; Pump(vm.RequestLibraryRevealAsync()); Pump(vm.ConfirmColorSaveAsync());
+      finalSaved = colors[a.Key] with { RevealPercent = 68 }; finalDraft = preview with { RevealPercent = 68 };
+      Check(f.ReadProfiles()[a.Key] == finalSaved && vm.DraftPresentation == (finalDraft with { ZoomPercent = 208 }));
+      Check(f.Host.Requests == 1 && f.Host.Presentation == applied);
+    }
+    using var reopened = new Fixture(runtime, root); Pump(reopened.Initialize());
+    reopened.Model.SelectedWallpaper = reopened.A;
+    Check(reopened.Model.DraftPresentation == finalDraft && reopened.ReadProfiles()[reopened.A.Key] == finalSaved);
+  }
+
+  private static void CheckLibraryPlayback(RuntimeProvisioner runtime, string root)
+  {
+    using var f = new Fixture(runtime, root); Pump(f.Initialize()); var vm = f.Model;
+    var a = f.A; var b = f.B; var c = f.C;
+    Pump(vm.RemoveLibraryItemAsync(c));
+    var clock = new FixtureClock(); vm.PlaylistClock = clock;
+    vm.SortOrder = LibrarySortOrder.Name; Pump(vm.ReloadLibraryAsync());
+    vm.SetPlaylistPanelOpen(true); Pump(vm.PlaylistListingReady);
+    vm.PlaylistMode = PlaylistMode.Loop; Check(vm.CommitPlaylistInterval("30 秒"));
+    Pump(vm.ApplyPlaylistAsync()); Check(vm.PlaylistRunning && f.Host.Requests == 1);
+    var active = f.Host.Presentation;
+    vm.IsBatchMode = true; vm.FavoritesOnly = true; Pump(vm.ReloadLibraryAsync());
+    Check(vm.Wallpapers.Count == 0 && !vm.HasBatchSelection);
+    vm.LibraryRevealText = "73"; Pump(vm.RequestLibraryRevealAsync());
+    Check(vm.BatchColorTotal == 2 && vm.IsColorSavePending);
+    File.SetLastWriteTimeUtc(b.Item.Path, b.ThumbnailSource.LastWriteTimeUtc.AddMinutes(1));
+    Pump(vm.ConfirmColorSaveAsync());
+    Check(vm.IsErrorMessage && !vm.HasLibraryEditUndo && !File.Exists(f.ProfilesPath));
+    Pump(vm.RequestLibraryRevealAsync()); Pump(vm.ConfirmColorSaveAsync());
+    Check(f.ReadProfiles().Count == 2 && !f.ReadProfiles().ContainsKey(c.Key) &&
+      vm.PlaylistRunning && f.Host.Requests == 1 && f.Host.Presentation == active);
+    clock.Advance(30); Pump(vm.TickPlaylistAsync());
+    Check(vm.PlaylistRunning && f.Host.Requests == 2 && f.Host.Presentation.RevealPercent == 73);
+    vm.SelectedWallpaper = a; vm.RevealPercent = 25;
+    vm.RequestUndoLibraryEdit(); Check(vm.IsColorSavePending && vm.ColorSavePrompt.Contains("保留 1 张"));
+    Pump(vm.ConfirmColorSaveAsync());
+    var restored = f.ReadProfiles();
+    Check(restored.Count == 1 && restored[a.Key].RevealPercent == 73 && vm.RevealPercent == 25 &&
+      vm.PlaylistRunning && f.Host.Requests == 2 && f.Host.Presentation.RevealPercent == 73);
+  }
+
+  private static void CheckLibraryPages(RuntimeProvisioner runtime, string root)
+  {
+    using var f = new Fixture(runtime, root);
+    var media = Path.Combine(root, "media");
+    for (var i = 3; i <= ManagerViewModel.LibraryPageSize; i++)
+      File.Copy(Path.Combine(media, "A.png"), Path.Combine(media, $"extra-{i}.png"));
+    Pump(f.Initialize()); var vm = f.Model;
+    vm.MoveLibraryPage(2); vm.SelectCurrentPageForBatch();
+    Check(vm.CurrentLibraryPage == 2 && vm.BatchSelectionCount == 1);
+    void Cancel(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+    {
+      if (args.PropertyName == nameof(vm.BatchColorProgress) && vm.BatchColorProgress == 1) vm.CancelBatchColor();
+    }
+    vm.PropertyChanged += Cancel;
+    try { Pump(vm.RequestLibraryColorsAsync()); }
+    finally { vm.PropertyChanged -= Cancel; }
+    Check(vm.BatchColorProgress == 1 && !vm.IsColorSavePending && !vm.HasLibraryEditUndo && !File.Exists(f.ProfilesPath));
+    vm.LibraryRevealText = "100"; Pump(vm.RequestLibraryRevealAsync()); Pump(vm.ConfirmColorSaveAsync());
+    var saved = f.ReadProfiles();
+    Check(saved.Count == ManagerViewModel.LibraryPageSize + 1 && saved.Values.All(item => item.RevealPercent == 100));
+    vm.RequestUndoLibraryEdit(); Pump(vm.ConfirmColorSaveAsync());
+    Check(vm.CurrentLibraryPage == 2 && vm.BatchSelectionCount == 1 && f.ReadProfiles().Count == 0 && f.Host.Requests == 0);
+  }
+
   private static void CheckControls(RuntimeProvisioner runtime, string root)
   {
     using var f = new Fixture(runtime, root); Pump(f.Initialize()); var vm = f.Model;
@@ -243,6 +361,30 @@ internal static class ManagerBatchColorSelfTest
     Layout(1440, window.ConfirmColorSaveButton, window.CancelColorSaveButton);
     Click(window.CancelColorSaveButton); Drain(); Click(window.UndoBatchColorsButton); Drain();
     Check(!vm.HasBatchColors && !vm.IsColorSavePending && !File.Exists(f.ProfilesPath));
+    vm.ClearBatchSelection(); Drain();
+    Layout(1040, window.LibraryColorsButton, window.LibraryRevealButton);
+    window.LibraryRevealInput.SetCurrentValue(System.Windows.Controls.TextBox.TextProperty, "71"); Drain();
+    Click(window.LibraryRevealButton); AwaitUi();
+    Check(vm.IsColorSavePending && vm.ColorSavePrompt.Contains("71%"));
+    Click(window.ConfirmColorSaveButton); AwaitUi();
+    Check(vm.HasLibraryEditUndo && vm.RevealPercent == 71 && f.Host.Requests == 0);
+    Layout(1440, window.UndoLibraryEditButton);
+    Click(window.UndoLibraryEditButton); Drain(); Check(vm.IsColorSavePending);
+    Click(window.CancelColorSaveButton); Drain(); Click(window.LibraryColorsButton); AwaitUi();
+    Check(vm.IsColorSavePending && vm.BatchColorTotal == 3); Click(window.CancelColorSaveButton);
+    vm.MarkWallpaper(f.A, true); Pump(vm.BatchAutoColorAsync()); Check(vm.HasBatchColorUndo);
+    vm.LibraryRevealText = "52"; Pump(vm.RequestLibraryRevealAsync()); Pump(vm.ConfirmColorSaveAsync());
+    vm.UndoBatchColors();
+    Check(vm.DraftPresentation == (WallpaperPresentation.Default with { RevealPercent = 52 }) &&
+      f.ReadProfiles()[f.A.Key] == vm.DraftPresentation);
+
+    void AwaitUi()
+    {
+      elapsed.Restart();
+      while ((vm.IsBatchColoring || !vm.CanManageCache) && elapsed.Elapsed < TimeSpan.FromSeconds(8))
+      { Drain(); Thread.Sleep(10); }
+      Drain();
+    }
 
     void Layout(int width, params System.Windows.Controls.Button[] buttons)
     {

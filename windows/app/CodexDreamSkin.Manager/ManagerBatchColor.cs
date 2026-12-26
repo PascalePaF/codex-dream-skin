@@ -13,16 +13,29 @@ internal sealed partial class ManagerViewModel
   public bool IsBatchColoring => _colorJob is not null;
   public bool HasBatchColors => _lastColors.Count > 0;
   public bool HasBatchColorUndo => _lastColors.Any(edit => edit.Before != edit.After);
-  public bool IsColorSavePending => _colorSave is not null;
+  public bool IsColorSavePending => _colorSave is not null || _libraryReview is not null;
   public string ColorSavePrompt { get; private set; } = "";
   public int BatchColorTotal { get; private set; }
   public int BatchColorProgress { get; private set; }
-  public string BatchColorProgressLabel => $"自动调色  {BatchColorProgress} / {BatchColorTotal}";
+  private string _batchAction = "自动调色";
+  public string BatchColorProgressLabel => BatchColorTotal == 0 ? "正在读取全部壁纸…" :
+    $"{_batchAction}  {BatchColorProgress} / {BatchColorTotal}";
 
   private WallpaperPresentation PreviewFor(string key) =>
     _presentationHistories.TryGetValue(key, out var history) ? history.Current : InitialParametersFor(key);
 
   internal void CancelBatchColor() => _colorJob?.Cancel();
+
+  private async Task<WallpaperPresentation> AnalyzeColorsAsync(WallpaperThumbnailSource source,
+    WallpaperPresentation before, CancellationToken token)
+  {
+    var image = await _thumbnailCache.GetAsync(source, token);
+    return await Task.Run(() =>
+    {
+      if (!source.MatchesFile()) throw new IOException("壁纸预览已变化。");
+      return WallpaperColorPresets.Build(before, WallpaperColorPreset.Auto, image);
+    }, token);
+  }
 
   internal async Task BatchAutoColorAsync()
   {
@@ -33,6 +46,7 @@ internal sealed partial class ManagerViewModel
     var remember = SaveParametersOnApply;
     BeginLibraryOperation();
     _colorJob = job;
+    _batchAction = "自动调色";
     BatchColorTotal = targets.Length;
     BatchColorProgress = 0;
     Changed(nameof(BatchColorTotal)); Changed(nameof(BatchColorProgress)); Changed(nameof(BatchColorProgressLabel));
@@ -48,12 +62,7 @@ internal sealed partial class ManagerViewModel
         job.Token.ThrowIfCancellationRequested();
         try
         {
-          var image = await _thumbnailCache.GetAsync(target.ThumbnailSource, job.Token);
-          var after = await Task.Run(() =>
-          {
-            if (!target.ThumbnailSource.MatchesFile()) throw new IOException("壁纸预览已变化。");
-            return WallpaperColorPresets.Build(target.Before, WallpaperColorPreset.Auto, image);
-          }, job.Token);
+          var after = await AnalyzeColorsAsync(target.ThumbnailSource, target.Before, job.Token);
           results.Add(new(target.Key, target.ThumbnailSource, target.Before, after));
         }
         catch (Exception error) when (WallpaperStill.Unavailable(error) || error is ArgumentException or InvalidOperationException ||
@@ -158,18 +167,39 @@ internal sealed partial class ManagerViewModel
 
   internal void CancelColorSave()
   {
-    if (_colorSave is null) return;
+    if (!IsColorSavePending) return;
     _colorSaveCheck?.Cancel();
     _colorSaveCheck = null;
     _colorSave = null;
+    _libraryReview = null;
     Changed(nameof(IsColorSavePending));
   }
 
-  private bool CanCommitColors => CanEditLibrary && HasBatchSelection && !IsApplying &&
+  private bool CanCommitBatch => CanEditLibrary && !IsBatchEditing && !IsApplying &&
     _requestedPlayback is null && !_playlistSwitching && !IsBatchColoring;
+
+  private bool CanCommitColors => CanCommitBatch && HasBatchSelection;
+
+  // Publish exactly the reviewed changes in one guarded file replace. A
+  // conflict or an occupied file leaves the drafts and undo records intact.
+  private void CommitBatchProfiles(Action<Dictionary<string, WallpaperPresentation>> update)
+  {
+    lock (_presentationStorageGate)
+    lock (_presentationGate)
+    {
+      if (_presentationLoadError is not null || _savedPresentationRevision != _presentationRevision)
+        throw new IOException("已有壁纸参数读写异常，未覆盖原文件。");
+      var profiles = new Dictionary<string, WallpaperPresentation>(_presentations, StringComparer.OrdinalIgnoreCase);
+      update(profiles);
+      _presentationStore.Save(profiles);
+      _presentations = profiles;
+      _savedPresentationRevision = ++_presentationRevision;
+    }
+  }
 
   internal async Task ConfirmColorSaveAsync()
   {
+    if (_libraryReview is { } review) { await ConfirmLibraryEditAsync(review); return; }
     if (_disposed || _colorSave is not { } changes || _colorSaveCheck is not null) return;
     if (!CanCommitColors)
     { CancelColorSave(); SetMessage("请等当前操作结束后再保存调色结果。", true); return; }
@@ -195,21 +225,12 @@ internal sealed partial class ManagerViewModel
       if (!CanCommitColors) throw new InvalidOperationException("请等当前操作结束后再保存调色结果。");
       if (!sourcesMatch) throw new IOException("壁纸文件已更改或无法读取。本批调色未保存，请刷新壁纸库后重新调色。");
 
-      // Publish exactly the reviewed color deltas in one guarded file replace.
-      // An occupied or stale profile file leaves memory and the undo action intact.
-      lock (_presentationStorageGate)
-      lock (_presentationGate)
+      CommitBatchProfiles(profiles =>
       {
-        if (_presentationLoadError is not null || _savedPresentationRevision != _presentationRevision)
-          throw new IOException("已有壁纸参数读写异常，未覆盖原文件。");
         if (!changes.SequenceEqual(PendingColorChanges()))
           throw new InvalidOperationException("预览或已存参数已变化，请重新确认保存。");
-        var profiles = new Dictionary<string, WallpaperPresentation>(_presentations, StringComparer.OrdinalIgnoreCase);
         foreach (var change in changes) profiles[change.Edit.Key] = change.Next;
-        _presentationStore.Save(profiles);
-        _presentations = profiles;
-        _savedPresentationRevision = ++_presentationRevision;
-      }
+      });
 
       // A saved color should also appear after reopening a local draft. Keep
       // its previously remembered framing and playback edits, even on opt-out.

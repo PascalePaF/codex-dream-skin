@@ -26,7 +26,11 @@ internal sealed partial class ManagerViewModel
   public bool IsBatchMode
   {
     get => _batchMode;
-    set { if (!Set(ref _batchMode, value)) return; if (!value) ClearBatchSelection(); }
+    set
+    {
+      if (!Set(ref _batchMode, value)) return;
+      if (!value) { CancelBatchColor(); CancelColorSave(); ClearBatchSelection(); }
+    }
   }
   public bool IsBatchEditing { get => _batchEditing; private set { if (Set(ref _batchEditing, value)) { NotifyMaintenanceAvailability(); NotifyLookActions(); Changed(nameof(BatchCanRemoveFromGroup)); } } }
   public int BatchSelectionCount => _markedKeys.Count;
@@ -58,8 +62,7 @@ internal sealed partial class ManagerViewModel
   public void MarkWallpaper(WallpaperCard card, bool marked, bool extend = false)
   {
     if (!CanSelectLibraryItems || IsBatchEditing || !Wallpapers.Contains(card)) return;
-    CancelBatchColor();
-    CancelColorSave();
+    CancelSelectionReview();
     IsBatchMode = true;
     var first = -1;
     if (extend && _markAnchor is { } anchor)
@@ -83,8 +86,7 @@ internal sealed partial class ManagerViewModel
   private void MarkBatch(IEnumerable<WallpaperCard> cards)
   {
     if (!CanSelectLibraryItems || IsBatchEditing) return;
-    CancelBatchColor();
-    CancelColorSave();
+    CancelSelectionReview();
     IsBatchMode = true;
     _markAnchor = null;
     foreach (var card in cards) _markedKeys.Add(card.Key);
@@ -92,8 +94,15 @@ internal sealed partial class ManagerViewModel
   }
   public void ClearBatchSelection()
   {
-    CancelBatchColor(); CancelColorSave();
+    CancelSelectionReview();
     _markedKeys.Clear(); _markAnchor = null; ReconcileBatchSelection();
+  }
+  private void CancelSelectionReview()
+  {
+    // Changing filters or marks must never turn a library-wide job into a
+    // selection operation. Leaving batch mode still cancels both scopes.
+    if (_wholeLibraryJob || _libraryReview is not null) return;
+    CancelBatchColor(); CancelColorSave();
   }
   private void ReconcileBatchSelection()
   {
