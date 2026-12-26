@@ -11,6 +11,7 @@ internal static class ManagerEditorWindowSelfTest
 {
   internal static void Verify(ManagerWindow window)
   {
+    VerifyVerticalBounds();
     foreach (var scale in new[] { 1, 1.25, 1.5, 2.0 })
     {
       var monitor = new Rectangle(-3840, -90, 3840, 2070);
@@ -98,6 +99,44 @@ internal static class ManagerEditorWindowSelfTest
     finally { window.Dispose(); window.Close(); }
   }
 
+  private static void VerifyVerticalBounds()
+  {
+    // Full-height regression: the owner moved down 217 px but the editor
+    // stayed at zero. Also exercise a negative origin, an inset taskbar,
+    // a manually positioned tool and a right edge too narrow for playback.
+    foreach (var scale in new[] { 1, 1.25, 1.5, 2.0 })
+    foreach (var playlist in new[] { false, true })
+    {
+      int Px(int value) => (int)Math.Round(value * scale);
+      var work = new Rectangle(-Px(3440), -Px(166), Px(3440), Px(1161));
+      foreach (var inside in new[] { false, true })
+      {
+        var owner = new Rectangle(work.Left, work.Top, inside ? work.Width - Px(10) : Px(2178), work.Height);
+        var start = ManagerWindow.EditorBounds(owner, work, scale, playlist);
+        var inset = inside ? Px(48) : 0;
+        Check(start.Top == owner.Top + inset && start.Bottom == work.Bottom, "Initial full-height alignment");
+        foreach (var shift in new[] { 1, 32, 217, 405, 217, 1, 0, -80, 0 })
+        {
+          var moved = owner;
+          moved.Offset(0, Px(shift));
+          var actual = ManagerWindow.EditorBounds(moved, work, scale, playlist);
+          Check(actual.Top == Math.Max(work.Top, moved.Top + inset) &&
+            actual.Bottom == Math.Min(work.Bottom, moved.Bottom) &&
+            actual.Left == start.Left && actual.Width == start.Width && work.Contains(actual),
+            $"Vertical alignment at {scale}x, shift {shift}, playlist {playlist}, inset {inside}: {actual}");
+          if (shift == 0) Check(actual == start, "Editor height did not recover");
+          var manual = ManagerWindow.EditorBounds(moved, work, scale, playlist, new Point(work.Left + Px(22), moved.Top + Px(60)));
+          Check(manual.Top == Math.Max(work.Top, moved.Top + Px(60)) && work.Contains(manual),
+            "Manual vertical offset was pinned to the display");
+        }
+        var almostHidden = owner;
+        almostHidden.Offset(0, work.Height - 1);
+        var reachable = ManagerWindow.EditorBounds(almostHidden, work, scale, playlist);
+        Check(reachable.Height >= Px(180) && work.Contains(reachable), "Tool caption is unreachable at the lower edge");
+      }
+    }
+  }
+
   private static void VerifyFollow(ManagerWindow window, Wpf.Window tool)
   {
     var owner = new WindowInteropHelper(window).Handle;
@@ -124,6 +163,34 @@ internal static class ManagerEditorWindowSelfTest
     Move(owner, left - 30, work.Top);
     Check(Bounds(editor).Left == before.Left - 30, "The editor did not follow a native move");
     SendMessage(owner, 0x0232, IntPtr.Zero, IntPtr.Zero);
+    // Repeat the regression with both native HWNDs. Assert the intermediate
+    // position before ending the drag as well as the restored height.
+    var original = Bounds(owner);
+    const uint sizeAndMove = 0x0004 | 0x0010 | 0x0200;
+    Check(NativeWallpaperWindows.SetWindowPos(owner, IntPtr.Zero, left, work.Top,
+      original.Width, work.Height, sizeAndMove), "Cannot size the full-height fixture");
+    Drain();
+    foreach (var playlist in new[] { false, true })
+    {
+      window.SetPlaylistOpen(playlist);
+      if (playlist) Pump(window.ViewModel.PlaylistListingReady);
+      Drain();
+      var top = Bounds(editor);
+      var delta = Math.Min(217, work.Height / 4);
+      SendMessage(owner, 0x0231, IntPtr.Zero, IntPtr.Zero);
+      Move(owner, left, work.Top + delta);
+      var down = Bounds(editor);
+      Check(down.Top == top.Top + delta && down.Bottom == work.Bottom && down.Width == top.Width,
+        $"Vertical drag lost its anchor: {top} to {down}, expected shift {delta}");
+      Move(owner, left, work.Top);
+      SendMessage(owner, 0x0232, IntPtr.Zero, IntPtr.Zero);
+      Drain();
+      Check(Bounds(editor) == top, "A reverse drag did not restore the full editor");
+    }
+    window.SetPlaylistOpen(false);
+    Check(NativeWallpaperWindows.SetWindowPos(owner, IntPtr.Zero, left - 30, work.Top,
+      original.Width, original.Height, sizeAndMove), "Cannot restore the fixture size");
+    Drain();
     SendMessage(editor, 0x0231, IntPtr.Zero, IntPtr.Zero);
     Move(editor, work.Left + 16, work.Top);
     SendMessage(editor, 0x0232, IntPtr.Zero, IntPtr.Zero);

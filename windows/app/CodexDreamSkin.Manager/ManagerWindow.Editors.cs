@@ -89,7 +89,7 @@ public partial class ManagerWindow
     double scale, bool playlist, Drawing.Point? dragged = null)
   {
     var width = Math.Min(work.Width, (int)Math.Round((EditorWidth + (playlist ? PlaylistExtent : 0) + 2) * scale));
-    var height = Math.Min(work.Height, owner.Height);
+    var height = owner.Height;
     var x = dragged?.X ?? owner.Right + (int)Math.Round(6 * scale);
     var y = dragged?.Y ?? owner.Top;
     // Clamping the outside position pins the tool to the monitor for the
@@ -102,7 +102,15 @@ public partial class ManagerWindow
       y += inset;
       height -= inset;
     }
-    return new(Math.Clamp(x, work.Left, work.Right - width), Math.Clamp(y, work.Top, work.Bottom - height), width, height);
+    // A nearly full-height tool cannot follow a downward drag if we clamp
+    // the *whole* rectangle. Intersect its vertical span with the work area
+    // instead. Keep the title and a usable slice of the editor accessible
+    // when the owner is almost entirely off screen. Calculate from the
+    // owner on every move so no clipped height or offset becomes permanent.
+    var minimum = Math.Min(Math.Min(height, work.Height), (int)Math.Ceiling(180 * scale));
+    var top = Math.Clamp(y, work.Top, work.Bottom - minimum);
+    var bottom = Math.Clamp(y + height, top + minimum, work.Bottom);
+    return new(Math.Clamp(x, work.Left, work.Right - width), top, width, bottom - top);
   }
 
   private void UpdateEditorWindow()
