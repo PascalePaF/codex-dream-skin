@@ -19,16 +19,19 @@ internal sealed class ConversationScrollIndicator : IDisposable
   private ConversationScrollVisual? _visual;
   private ConversationScrollLayout? _last;
   private bool _seen;
+  private byte _shade;
+  private bool _light;
   internal string Status { get; private set; } = "应用壁纸后，在前台展开左侧会话列表。";
 
-  internal void Tick(IntPtr target, Rectangle client, WallpaperPreviewSurface surface)
+  internal void Tick(IntPtr target, Rectangle client, WallpaperPreviewSurface surface, byte shade)
   {
     try
     {
       var now = Environment.TickCount64;
-      if (_target != target || _client != client)
+      if (SystemInformation.HighContrast) { Hide(); return; }
+      if (_target != target || _client != client || _shade != shade)
       {
-        Hide(); _client = client; _target = target; _next = 0;
+        Hide(); _client = client; _target = target; _shade = shade; _next = 0;
       }
       if (NativeWallpaperWindows.GetForegroundWindow() != target || client.IsEmpty || !surface.IsVisible)
       {
@@ -65,6 +68,8 @@ internal sealed class ConversationScrollIndicator : IDisposable
 
   private void Show(ConversationScrollLayout value, WallpaperPreviewSurface wallpaper)
   {
+    var light = StatusbarPalette.ForWindow(_target) == StatusbarPalette.Light;
+    if (_source != null && _light != light) Hide();
     if (_source != null && _last == value) return;
     var track = value.Track;
     if (_source == null)
@@ -77,7 +82,8 @@ internal sealed class ConversationScrollIndicator : IDisposable
         Width = track.Width, Height = track.Height
       };
       _source = new HwndSource(options) { SizeToContent = Wpf.SizeToContent.Manual };
-      _visual = new ConversationScrollVisual(wallpaper, ConversationScrollVisual.AccentFor(wallpaper));
+      _light = light;
+      _visual = new ConversationScrollVisual(wallpaper, ConversationScrollVisual.AccentFor(wallpaper), _shade, light);
       _source.RootVisual = _visual;
     }
     _visual!.Update(_client, value);
@@ -101,14 +107,20 @@ internal sealed class ConversationScrollIndicator : IDisposable
 internal sealed class ConversationScrollVisual : Wpf.FrameworkElement
 {
   private readonly Media.VisualBrush _wallpaper;
-  private readonly Media.SolidColorBrush _color;
+  private readonly Media.SolidColorBrush _color, _tint;
   private ConversationScrollLayout _layout;
 
-  internal ConversationScrollVisual(Media.Visual source, Media.Color accent)
+  internal ConversationScrollVisual(Media.Visual source, Media.Color accent, byte shade = 0, bool light = false)
   {
     IsHitTestVisible = false; Focusable = false;
     _wallpaper = new Media.VisualBrush(source) { ViewboxUnits = Media.BrushMappingMode.RelativeToBoundingBox,
       Stretch = Media.Stretch.Fill, AutoLayoutContent = false };
+    // Approximate the client's base color at the same opacity as the leased
+    // window. Avoid sampling pixels from other applications.
+    byte channel = light ? (byte)249 : (byte)34;
+    _tint = new Media.SolidColorBrush(Media.Color.FromArgb(shade, channel, channel, channel));
+    _tint.Freeze();
+    if (light) accent = Media.Color.FromRgb((byte)(accent.R * .55), (byte)(accent.G * .55), (byte)(accent.B * .55));
     _color = new Media.SolidColorBrush(accent); _color.Freeze();
   }
 
@@ -125,6 +137,7 @@ internal sealed class ConversationScrollVisual : Wpf.FrameworkElement
   {
     if (_layout.Track.Height == 0) return;
     dc.DrawRectangle(_wallpaper, null, new Wpf.Rect(RenderSize));
+    dc.DrawRectangle(_tint, null, new Wpf.Rect(RenderSize));
     var scale = ActualHeight / _layout.Track.Height;
     var width = ActualWidth * .66;
     var thumb = new Wpf.Rect((ActualWidth - width) / 2, _layout.Start * scale, width, _layout.Length * scale);
@@ -166,8 +179,9 @@ internal sealed class ConversationScrollVisual : Wpf.FrameworkElement
       if (weight[bin] > weight[best]) best = bin;
     }
     if (weight[best] <= 0) return Media.Color.FromRgb(102, 202, 190);
-    var divider = weight[best];
-    byte Channel(double sum) => (byte)Math.Clamp(Math.Round(68 + sum / divider * .7), 0, 255);
+    var low = Math.Min(red[best], Math.Min(green[best], blue[best]));
+    var high = Math.Max(red[best], Math.Max(green[best], blue[best]));
+    byte Channel(double sum) => (byte)Math.Clamp(Math.Round(84 + 154 * (sum - low) / Math.Max(.001, high - low)), 0, 255);
     return Media.Color.FromRgb(Channel(red[best]), Channel(green[best]), Channel(blue[best]));
   }
 }

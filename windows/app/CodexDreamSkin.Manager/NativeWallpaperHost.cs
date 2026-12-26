@@ -484,7 +484,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       _suspended = false;
       if (_themedScroll && DiagnosticTarget is null && RevealPercent is > 0 and < 100 && _window.Surface is { } surface)
       {
-        try { (_scroll ??= new()).Tick(_target.Handle, _window.Bounds, surface); }
+        try { (_scroll ??= new()).Tick(_target.Handle, _window.Bounds, surface, AlphaForReveal(RevealPercent)); }
         catch (Exception) { ClearScroll(); }
       }
       else ClearScroll();
