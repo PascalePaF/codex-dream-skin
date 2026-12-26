@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
+using System.Text.Json;
 using System.Windows.Threading;
 
 namespace CodexDreamSkin.Manager;
@@ -19,7 +20,7 @@ internal static class ManagerAdaptivePlaybackSelfTest
     SettingsStore.EnsureNoReparsePoints(root);
     try
     {
-      ConversationScrollSelfTest.Run();
+      TestNativeSidebarMigration(root);
       DesktopThemeSelfTest.Run(root);
       TestPressure();
       TestEnvironment();
@@ -129,6 +130,43 @@ internal static class ManagerAdaptivePlaybackSelfTest
     }
   }
 
+  private static void TestNativeSidebarMigration(string root)
+  {
+    const string key = "ThemedConversationScroll";
+    foreach (var overlay in new bool?[] { true, false, null })
+    foreach (var match in new[] { true, false })
+    {
+      var store = new SettingsStore(Path.Combine(root, $"sidebar-{overlay}-{match}.json"));
+      var fields = new Dictionary<string, object>
+      {
+        ["MatchDesktopColors"] = match, ["LowGpuPlayback"] = true, ["futureSetting"] = "keep"
+      };
+      if (overlay.HasValue) fields[key] = overlay.Value;
+      var original = JsonSerializer.SerializeToUtf8Bytes(fields);
+      File.WriteAllBytes(store.SettingsPath, original);
+      var session = new ManagerSettingsSession(store, null);
+      Require(File.ReadAllBytes(store.SettingsPath).SequenceEqual(original) &&
+        session.Current.ExtensionData?.ContainsKey(key) == false && session.Current.MatchDesktopColors == match,
+        "Reading legacy settings rewrote the file, retained the overlay or changed desktop color consent.");
+      foreach (var low in new[] { false, true })
+      {
+        session.Save(s => s.LowGpuPlayback = low);
+        session.Reload();
+        using var saved = JsonDocument.Parse(File.ReadAllBytes(store.SettingsPath));
+        Require(!saved.RootElement.TryGetProperty(key, out _) && session.Current.LowGpuPlayback == low &&
+          session.Current.MatchDesktopColors == match && session.Current.ExtensionData?["futureSetting"].GetString() == "keep",
+          "An ordinary settings update revived the overlay or lost an unrelated preference.");
+      }
+    }
+
+    var invalid = new SettingsStore(Path.Combine(root, "invalid-sidebar.json"));
+    const string malformed = "{\"ThemedConversationScroll\":\"false\"}";
+    File.WriteAllText(invalid.SettingsPath, malformed);
+    try { invalid.Load(); throw new InvalidOperationException("Accepted a malformed legacy preference."); }
+    catch (InvalidDataException) { }
+    Require(File.ReadAllText(invalid.SettingsPath) == malformed, "Migration overwrote invalid settings.");
+  }
+
   private static void TestSettings(RuntimeProvisioner runtime, string root)
   {
     var store = new SettingsStore(Path.Combine(root, "settings.json"));
@@ -143,11 +181,6 @@ internal static class ManagerAdaptivePlaybackSelfTest
     Require(store.Load().MatchDesktopColors && model.DesktopColorExport(false) == null, "Do not color a draft.");
     model.MatchDesktopColors = false;
     Require(!store.Load().MatchDesktopColors, "Desktop color opt-out was not persisted.");
-    Require(!model.ThemedConversationScroll && !host.Decorated, "Sidebar overlay must be opt-in.");
-    model.ThemedConversationScroll = true;
-    Require(store.Load().ThemedConversationScroll && host.Decorated, "Sidebar opt-in was not saved or applied.");
-    model.ThemedConversationScroll = false;
-    Require(!store.Load().ThemedConversationScroll && !host.Decorated, "Sidebar preference could not be disabled.");
     Require(!model.AdaptivePlayback && model.LowGpuPlayback && model.EffectiveLowGpuPlayback && host.Low && !host.Adaptive,
       "A legacy low-GPU preference changed behavior.");
     model.AdaptivePlayback = true;
@@ -376,8 +409,6 @@ internal static class ManagerAdaptivePlaybackSelfTest
     internal double? Gpu;
     internal WallpaperAdaptiveStatus? Status;
     public WallpaperAdaptiveStatus? PlaybackStatus => Status;
-    public bool Decorated { get; private set; }
-    public void SetConversationScroll(bool enabled) => Decorated = enabled;
     public void SetPlaybackPolicy(bool lowGpu, bool adaptive) { Low = lowGpu; Adaptive = adaptive; }
     public void ObservePlaybackGpu(double? percentage) => Gpu = percentage;
     public bool IsActive => false;

@@ -130,6 +130,14 @@ internal static class ManagerA13SettingsSelfTest
         var bounds = Bounds(heading, viewport);
         Require(window.SettingsSectionIndex == index && outline.SelectedIndex == index && bounds.Top >= -.6 && bounds.Top <= 15 &&
           bounds.Bottom <= viewport.ActualHeight + .6, $"Section {index} did not arrive at the reading position: {bounds}, viewport {viewport.ActualHeight}.");
+        if (heading == window.SettingsManagerHeading)
+        {
+          var note = window.NativeSidebarNote;
+          Require(window.FindName("ConversationScrollCheck") is null && note.ActualHeight > 0 &&
+            Bounds(note, viewport).Bottom <= viewport.ActualHeight + .6 && note.Text.Contains("原生滚动条") &&
+            note.Text.Contains("颜色") && note.Text.Contains("桌面端") && window.DesktopColorsCheck.IsChecked == model.MatchDesktopColors,
+            "Manager settings must explain native sidebar colors and retain the independent desktop theme choice.");
+        }
         Require(Bounds(Named<Wpf.FrameworkElement>(fixture, "SettingsOutlinePanel"), fixture.View) == panelBounds &&
           Bounds(Named<Controls.Button>(fixture, "BackToLibraryButton"), fixture.View) == backBounds,
           "Scrolling moved the outline or top navigation.");

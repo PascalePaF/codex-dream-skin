@@ -15,22 +15,6 @@ internal sealed partial class ManagerViewModel
   public bool CanEditLibrary => !_cacheBusy && !IsUpdateReserved && !_stoppingGeneration;
   public string CacheDirectory => _service.NativeDataRoot;
   internal WallpaperDisplaySession DisplaySession => _service.DisplaySession;
-  public bool ThemedConversationScroll
-  {
-    get => _settings.ThemedConversationScroll;
-    set
-    {
-      if (_disposed || value == ThemedConversationScroll) return;
-      ChangeSettings(s => s.ThemedConversationScroll = value, nameof(ThemedConversationScroll));
-      _service.SetConversationScroll(ThemedConversationScroll);
-      UpdateScrollStatus();
-    }
-  }
-  private string _scrollStatus = "";
-  public string ConversationScrollStatus => _scrollStatus;
-  private void UpdateScrollStatus() => Set(ref _scrollStatus, ThemedConversationScroll
-    ? _service.ConversationScrollStatus ?? "应用壁纸后，在前台展开左侧会话列表。"
-    : "仅装饰可定位的会话列表。关闭后恢复原样。", nameof(ConversationScrollStatus));
   public bool LowGpuPlayback
   {
     get => _settings.LowGpuPlayback;
@@ -59,7 +43,6 @@ internal sealed partial class ManagerViewModel
   public string PlaybackDecision => _playbackDecision;
   internal void InitializePlaybackPolicy()
   {
-    _service.SetConversationScroll(ThemedConversationScroll);
     _service.SetPlaybackPolicy(LowGpuPlayback, AdaptivePlayback);
     RefreshPlaybackDecision();
   }
@@ -74,7 +57,6 @@ internal sealed partial class ManagerViewModel
   internal void RefreshPlaybackDecision()
   {
     if (_disposed) return;
-    UpdateScrollStatus();
     var status = _service.PlaybackStatus;
     Set(ref _adaptiveVideoPlaying, AdaptivePlayback && status is { IsPlaying: true, Video: not null },
       nameof(AdaptiveVideoPlaying));

@@ -163,7 +163,6 @@ internal sealed class AppSettings
   public bool PauseGenerationWhenFullscreen { get; set; }
   public bool ShowManagerResourceUsage { get; set; } = true;
   public bool LowGpuPlayback { get; set; }
-  public bool ThemedConversationScroll { get; set; }
   public bool MatchDesktopColors { get; set; }
   public bool AdaptivePlayback { get; set; }
   public int GenerationIdleSeconds { get; set; } = 60;
@@ -339,6 +338,11 @@ internal sealed class SettingsStore
       ValidateUniqueProperties(document.RootElement);
       var settings = JsonSerializer.Deserialize<AppSettings>(jsonBytes.Span, JsonOptions)
         ?? throw new JsonException("Expected a settings object.");
+      // A32/A33 stored the optional overlay as a boolean. Consume either choice
+      // here so PreserveUnknownFields cannot bring it back on the next save.
+      if (settings.ExtensionData is { } extra && extra.Remove("ThemedConversationScroll", out var legacyScroll) &&
+          legacyScroll.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        throw new JsonException("Expected a boolean for the legacy sidebar preference.");
       WallpaperLibraryState.Normalize(settings);
       settings.WallpaperSchedule?.Validate();
       return settings;

@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using Media = System.Windows.Media;
+using Wpf = System.Windows;
 
 namespace CodexDreamSkin.Manager;
 
@@ -13,7 +14,19 @@ internal static class DesktopThemeSelfTest
       if (!ok) throw new InvalidOperationException("Desktop colors: " + rule);
     }
     static Color Parse(string hex) => StatusbarMetricStyle.ResolveColor(hex, Color.Empty);
-    foreach (var seed in new[] { Media.Colors.Black, Media.Colors.White, Media.Colors.Blue, Media.Colors.Yellow, Media.Colors.HotPink })
+    var wallpaper = new Media.DrawingVisual();
+    using (var dc = wallpaper.RenderOpen())
+    {
+      dc.DrawRectangle(Media.Brushes.IndianRed, null, new Wpf.Rect(0, 0, 96, 100));
+      dc.DrawRectangle(Media.Brushes.RoyalBlue, null, new Wpf.Rect(48, 0, 8, 100));
+    }
+    var accent = WallpaperSwatch.AccentFor(wallpaper);
+    Check(accent.R > accent.B && accent.R > accent.G, "lost dominant wallpaper color");
+    using (var dc = wallpaper.RenderOpen())
+      dc.DrawRectangle(Media.Brushes.Gray, null, new Wpf.Rect(0, 0, 96, 100));
+    Check(WallpaperSwatch.AccentFor(wallpaper) == Media.Color.FromRgb(102, 202, 190), "neutral wallpaper fallback");
+
+    foreach (var seed in new[] { accent, Media.Colors.Black, Media.Colors.White, Media.Colors.Blue, Media.Colors.Yellow, Media.Colors.HotPink })
     foreach (var light in new[] { false, true })
     {
       var palette = WallpaperDesktopColors.From(seed, light);

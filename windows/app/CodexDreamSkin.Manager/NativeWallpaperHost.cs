@@ -26,8 +26,6 @@ internal interface IWallpaperHost : IDisposable
     WallpaperPresentation? presentation) => ApplyAsync(source.MediaPath, WallpaperKind.Video, clients, token, presentation);
   void SetReveal(int percent);
   void SetLowGpuPlayback(bool enabled) { }
-  void SetConversationScroll(bool enabled) { }
-  string? ConversationScrollStatus => null;
   void SetPlaybackPolicy(bool lowGpu, bool adaptive) => SetLowGpuPlayback(lowGpu);
   void ObservePlaybackGpu(double? percentage) { }
   WallpaperAdaptiveStatus? PlaybackStatus => null;
@@ -57,9 +55,6 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
   private bool _handlingPlaybackFailure;
   private bool _lowGpuPlayback;
   private bool _adaptivePlayback;
-  private bool _themedScroll;
-  private ConversationScrollIndicator? _scroll;
-  public string? ConversationScrollStatus => _scroll?.Status;
   private long _swatchGeneration;
   private WpfMedia.Color _swatch;
   internal WpfMedia.Color? CurrentSwatch()
@@ -67,19 +62,9 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     if (DiagnosticTarget != null || _applying || ActiveGeneration <= 0 || _window?.Surface is not { } surface) return null;
     if (_swatchGeneration == ActiveGeneration) return _swatch;
     if (!surface.IsVisible || surface.ActualWidth < 1 || surface.ActualHeight < 1) return null;
-    _swatch = ConversationScrollVisual.AccentFor(surface);
+    _swatch = WallpaperSwatch.AccentFor(surface);
     _swatchGeneration = ActiveGeneration;
     return _swatch;
-  }
-  public void SetConversationScroll(bool enabled)
-  {
-    _themedScroll = enabled;
-    if (!enabled) ClearScroll();
-  }
-  private void ClearScroll()
-  {
-    var previous = _scroll; _scroll = null;
-    try { previous?.Dispose(); } catch (Exception) { /* Decoration cannot block playback or restoration. */ }
   }
   private readonly WallpaperAdaptivePlayback _policy = new();
   private long _nextDecision;
@@ -242,7 +227,6 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       var previousPresentation = Presentation;
       var olderFallback = _fallback;
       _target = target;
-      ClearScroll();
       _window = candidate;
       _lease = candidateLease;
       ActiveGeneration = ++_nextGeneration;
@@ -439,7 +423,6 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
   private void StopTracking()
   {
     _timer.Stop();
-    ClearScroll();
     _windowEvents?.Dispose();
     _windowEvents = null;
   }
@@ -447,7 +430,6 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
   private void SuspendForVisibility()
   {
     if (_suspended || _window is null) return;
-    ClearScroll();
     _window.Park();
     _window.Pause();
     _policy.Hold("窗口不可见，已暂停");
@@ -499,12 +481,6 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       }
       if (!_window.TryPositionBehind(_target)) { SuspendForVisibility(); return; }
       _suspended = false;
-      if (_themedScroll && DiagnosticTarget is null && RevealPercent is > 0 and < 100 && _window.Surface is { } surface)
-      {
-        try { (_scroll ??= new()).Tick(_target.Handle, _window.Bounds, surface, AlphaForReveal(RevealPercent), CurrentSwatch()); }
-        catch (Exception) { ClearScroll(); }
-      }
-      else ClearScroll();
       // Keep adapting while the manager is in the tray. Reuse the native
       // tracking pass and, when enabled, the per-wallpaper power/window check.
       var now = Environment.TickCount64;
@@ -617,7 +593,6 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
         _lease?.SetAlpha(AlphaForReveal(fallback.Presentation.RevealPercent));
       }
 
-      ClearScroll();
       _window = fallback.Window;
       _target = fallback.Target;
       ActiveGeneration = fallback.Generation;
