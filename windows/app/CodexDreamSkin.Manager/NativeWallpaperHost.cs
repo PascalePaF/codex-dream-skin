@@ -60,6 +60,17 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
   private bool _themedScroll;
   private ConversationScrollIndicator? _scroll;
   public string? ConversationScrollStatus => _scroll?.Status;
+  private long _swatchGeneration;
+  private WpfMedia.Color _swatch;
+  internal WpfMedia.Color? CurrentSwatch()
+  {
+    if (DiagnosticTarget != null || _applying || ActiveGeneration <= 0 || _window?.Surface is not { } surface) return null;
+    if (_swatchGeneration == ActiveGeneration) return _swatch;
+    if (!surface.IsVisible || surface.ActualWidth < 1 || surface.ActualHeight < 1) return null;
+    _swatch = ConversationScrollVisual.AccentFor(surface);
+    _swatchGeneration = ActiveGeneration;
+    return _swatch;
+  }
   public void SetConversationScroll(bool enabled)
   {
     _themedScroll = enabled;
@@ -484,7 +495,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       _suspended = false;
       if (_themedScroll && DiagnosticTarget is null && RevealPercent is > 0 and < 100 && _window.Surface is { } surface)
       {
-        try { (_scroll ??= new()).Tick(_target.Handle, _window.Bounds, surface, AlphaForReveal(RevealPercent)); }
+        try { (_scroll ??= new()).Tick(_target.Handle, _window.Bounds, surface, AlphaForReveal(RevealPercent), CurrentSwatch()); }
         catch (Exception) { ClearScroll(); }
       }
       else ClearScroll();

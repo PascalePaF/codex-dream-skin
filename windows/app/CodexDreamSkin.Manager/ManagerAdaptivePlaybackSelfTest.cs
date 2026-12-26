@@ -20,6 +20,7 @@ internal static class ManagerAdaptivePlaybackSelfTest
     try
     {
       ConversationScrollSelfTest.Run();
+      DesktopThemeSelfTest.Run(root);
       TestPressure();
       TestEnvironment();
       TestSettings(runtime, root);
@@ -137,6 +138,11 @@ internal static class ManagerAdaptivePlaybackSelfTest
       host, root, () => false, engineRunningProbe: () => throw new InvalidOperationException("Unexpected engine query."));
     using var model = new ManagerViewModel(service, store, enableStartupIntegration: false);
     model.InitializePlaybackPolicy();
+    Require(!model.MatchDesktopColors, "Desktop colors must be opt-in.");
+    model.MatchDesktopColors = true;
+    Require(store.Load().MatchDesktopColors && model.DesktopColorExport(false) == null, "Do not color a draft.");
+    model.MatchDesktopColors = false;
+    Require(!store.Load().MatchDesktopColors, "Desktop color opt-out was not persisted.");
     Require(!model.ThemedConversationScroll && !host.Decorated, "Sidebar overlay must be opt-in.");
     model.ThemedConversationScroll = true;
     Require(store.Load().ThemedConversationScroll && host.Decorated, "Sidebar opt-in was not saved or applied.");

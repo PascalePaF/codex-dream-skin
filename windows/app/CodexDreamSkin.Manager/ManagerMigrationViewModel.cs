@@ -125,7 +125,8 @@ internal sealed partial class ManagerViewModel
         if (plan.Parameters > 0) AdoptMigratedParameters(plan.Profiles);
         if (style)
         {
-          _codexStatusbar?.Update(StatusbarOptions);
+          _codexStatusbar?.Update(LiveStatusbarOptions);
+          Changed(nameof(LiveStatusbarAppearance));
           foreach (var property in new[] { nameof(StatusbarAppearance), nameof(StatusbarTransparentBackground),
             nameof(StatusbarFirstToken), nameof(StatusbarFirstText), nameof(StatusbarTotal), nameof(StatusbarCache) })
             Changed(property);

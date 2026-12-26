@@ -959,7 +959,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     NotifyManualWallpaperAction();
     _playbackIntent++;
     StopPlaylist();
-    return RunOperationAsync(() => _service.RemoveWallpaperAsync(_lifetime.Token), "已移除壁纸。", clearApplyFailure: true);
+    return RunOperationAsync(() => _service.RemoveWallpaperAsync(_lifetime.Token), "已移除壁纸。", clearApplyFailure: true, restoreColors: true);
   }
   public Task RestoreAsync()
   {
@@ -968,10 +968,10 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     StopPlaylist();
     var profileFailure = ClearDraft(resetPresentation: true);
     return RunOperationAsync(() => _service.RestoreOriginalAsync(_lifetime.Token), "已恢复原样。", clearApplyFailure: true,
-      profileFailure: profileFailure);
+      profileFailure: profileFailure, restoreColors: true);
   }
   private async Task RunOperationAsync(Func<Task> operation, string success, bool clearApplyFailure = false,
-    PresentationSaveFailure? profileFailure = null)
+    PresentationSaveFailure? profileFailure = null, bool restoreColors = false)
   {
     try
     {
@@ -983,6 +983,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
         if (clearApplyFailure && !IsApplying && ApplyState == WallpaperApplyState.Failed)
         { ApplyState = WallpaperApplyState.Idle; ApplyProgress = 0; ApplyStatusText = ""; }
         SetOperationMessage(success, profileFailure);
+        if (restoreColors && MatchDesktopColors) SyncDesktopColors(restore: true);
       }
     }
     catch (OperationCanceledException) { }
@@ -1010,6 +1011,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     if ((_workshopGridDirty || _pendingGeneratedScenes.Count > 0) && _sceneReferenceSync.IsCompleted && DateTime.UtcNow >= _nextSceneReferenceSyncUtc)
       _ = RetryGeneratedSceneSyncAsync();
     RefreshPlaybackDecision();
+    if (MatchDesktopColors) SyncDesktopColors();
     var status = _service.GetStatus();
     var previousError = WallpaperHasError;
     var previousKey = _currentWallpaperKey;

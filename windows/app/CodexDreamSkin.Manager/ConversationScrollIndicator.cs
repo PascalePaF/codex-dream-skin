@@ -21,17 +21,18 @@ internal sealed class ConversationScrollIndicator : IDisposable
   private ConversationScrollVisual? _visual;
   private ConversationScrollLayout? _last;
   private byte _shade;
+  private Media.Color? _accent;
   private bool _light, _pending, _disposed;
   internal string Status { get; private set; } = "应用壁纸后，在前台展开左侧会话列表。";
 
   internal ConversationScrollIndicator() => _pulse.Tick += (_, _) => Pump();
 
-  internal void Tick(IntPtr target, Rectangle client, WallpaperPreviewSurface surface, byte shade)
+  internal void Tick(IntPtr target, Rectangle client, WallpaperPreviewSurface surface, byte shade, Media.Color? accent)
   {
     if (_disposed) return;
-    if (_target != target || _client != client || _shade != shade || !ReferenceEquals(_surface, surface))
+    if (_target != target || _client != client || _shade != shade || _accent != accent || !ReferenceEquals(_surface, surface))
     {
-      Hide(); _client = client; _target = target; _surface = surface; _shade = shade; _next = 0;
+      Hide(); _client = client; _target = target; _surface = surface; _shade = shade; _accent = accent; _next = 0;
     }
     Pump();
   }
@@ -147,7 +148,7 @@ internal sealed class ConversationScrollIndicator : IDisposable
       };
       _source = new HwndSource(options) { SizeToContent = Wpf.SizeToContent.Manual };
       _light = light;
-      _visual = new ConversationScrollVisual(wallpaper, ConversationScrollVisual.AccentFor(wallpaper), _shade, light);
+      _visual = new ConversationScrollVisual(wallpaper, _accent ?? ConversationScrollVisual.AccentFor(wallpaper), _shade, light);
       _source.RootVisual = _visual;
     }
     _visual!.Update(_client, value, smooth);

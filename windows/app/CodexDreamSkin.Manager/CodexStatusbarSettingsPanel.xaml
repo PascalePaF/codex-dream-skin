@@ -221,7 +221,7 @@
           </TextBlock>
         </DockPanel>
         <local:StatusbarSettingsPreview x:Name="PreviewPills" Reading="{Binding StatusbarPreview}"
-                     Appearance="{Binding StatusbarAppearance}" Height="44"
+                     Appearance="{Binding LiveStatusbarAppearance}" Height="44"
                      TransparentBackground="{Binding StatusbarTransparentBackground}" LightTheme="{Binding IsLightTheme}"
                      Margin="0,7,0,7" SnapsToDevicePixels="True" UseLayoutRounding="True" AutomationProperties.Name="会话指标胶囊预览" />
         <WrapPanel>

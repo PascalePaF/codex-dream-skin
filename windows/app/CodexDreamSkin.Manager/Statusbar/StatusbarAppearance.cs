@@ -53,8 +53,25 @@ internal sealed record StatusbarAppearance
 
   internal StatusbarMetricStyle For(StatusbarChip chip) => chip == StatusbarChip.Session ? Session : Context;
 
-  internal StatusbarPalette ApplyTo(StatusbarPalette palette) =>
-    this == palette.Appearance ? palette : palette with { Appearance = this };
+  // This override lives only in the rendering options, never in saved styles.
+  internal System.Windows.Media.Color? WallpaperAccent { get; init; }
+
+  internal StatusbarPalette ApplyTo(StatusbarPalette palette)
+  {
+    if (WallpaperAccent is not { } seed || SystemInformation.HighContrast)
+      return this == palette.Appearance ? palette : palette with { Appearance = this };
+    var colors = WallpaperDesktopColors.From(seed, palette.Surface.GetBrightness() >= .5);
+    var accent = StatusbarMetricStyle.ResolveColor(colors.Accent, palette.Green);
+    StatusbarMetricStyle Tint(StatusbarMetricStyle item) => item with
+    {
+      IconColor = colors.Accent, TextColor = colors.Accent, DetailAccentColor = colors.Accent
+    };
+    return palette with
+    {
+      Green = accent,
+      Appearance = this with { Session = Tint(Session), Context = Tint(Context) }
+    };
+  }
 
   internal StatusbarAppearance With(StatusbarChip chip, StatusbarMetricStyle style) =>
     chip == StatusbarChip.Session ? this with { Session = style } : this with { Context = style };

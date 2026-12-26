@@ -63,7 +63,7 @@ internal sealed partial class ManagerViewModel
       changed => new CodexStatusbarRuntime(Dispatcher.CurrentDispatcher, changed),
       changed => new StatusbarPriceSync(new StatusbarPriceFeed(Path.Combine(_service.NativeDataRoot, "statusbar-pricing.json")), changed),
       UpdateStatusbarDisplay);
-    _codexStatusbar.Update(StatusbarOptions);
+    _codexStatusbar.Update(LiveStatusbarOptions);
   }
 
   private void UpdateStatusbarDisplay(StatusbarDisplay display)
@@ -91,7 +91,8 @@ internal sealed partial class ManagerViewModel
       }, invalidatePlaylist: false);
       Changed(property);
       if (decision) Changed(nameof(ShowStatusbarOffer));
-      _codexStatusbar?.Update(next);
+      _codexStatusbar?.Update(LiveStatusbarOptions);
+      Changed(nameof(LiveStatusbarAppearance));
       if (_codexStatusbar is null && property == nameof(StatusbarEnabled)) Changed(nameof(StatusbarState));
     }
     catch (Exception error) { Changed(property); ReportError(error); }
