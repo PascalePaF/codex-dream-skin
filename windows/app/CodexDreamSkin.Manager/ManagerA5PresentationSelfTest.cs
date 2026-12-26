@@ -178,7 +178,9 @@ internal static class ManagerA5PresentationSelfTest
             null, new System.Windows.Rect(x, y, 1, 1));
         }
     }
-    var target = new Size(12, 10);
+    // Include one whole reflection on either side of the 12x6 fitted image.
+    // A narrow margin repeats only the edge row, which also looks like Stretch.
+    var target = new Size(12, 18);
     var imageFingerprints = new HashSet<string>();
     var videoBrushFingerprints = new HashSet<string>();
     foreach (var mode in Enum.GetValues<WallpaperFitMode>())
@@ -207,9 +209,20 @@ internal static class ManagerA5PresentationSelfTest
         for (var y = 0; y < 2; y++)
           for (var x = 0; x < 4; x++)
           {
-            Close(imagePixels[(y + 4) * 12 + x + 4], pattern.GetPixel(x, y), "Centered image pixels were scaled.");
-            Close(videoPixels[(y + 4) * 12 + x + 4], pattern.GetPixel(x, y), "Centered video pixels were scaled.");
+            var index = (y + (target.Height - pattern.Height) / 2) * target.Width + x + (target.Width - pattern.Width) / 2;
+            Close(imagePixels[index], pattern.GetPixel(x, y), "Centered image pixels were scaled.");
+            Close(videoPixels[index], pattern.GetPixel(x, y), "Centered video pixels were scaled.");
           }
+      }
+      if (mode == WallpaperFitMode.MirrorFit)
+      {
+        foreach (var rendered in new[] { imagePixels, videoPixels })
+        {
+          // Sample the centres of the yellow and red blocks in the first column.
+          int Green(int row) => rendered[row * target.Width + 1].G;
+          Require(Green(1) > 160 && Green(7) < 90 && Green(10) > 160 && Green(16) < 90,
+            $"Unexpected mirror rows: {Green(1)}, {Green(7)}, {Green(10)}, {Green(16)}.");
+        }
       }
       if (mode == WallpaperFitMode.Fit)
       {
@@ -219,7 +232,7 @@ internal static class ManagerA5PresentationSelfTest
     }
     // Only SmartFill and Fill coincide on an unpadded source.
     Require(imageFingerprints.Count == 6 && videoBrushFingerprints.Count == 6,
-      "A fit option lost its distinct image or video layout.");
+      $"Expected six distinct layouts. Image: {imageFingerprints.Count}, video: {videoBrushFingerprints.Count}.");
 
     foreach (var scale in new[] { 1.25, 1.5, 2d, 3d })
     {
