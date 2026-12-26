@@ -12,7 +12,19 @@ public partial class ManagerWindow
   internal const double PlaylistExtent = 284;
   private Window? _editorWindow;
   private bool _editorsAttached, _placingEditor;
-  private Drawing.Point? _draggedEditor;
+  private Drawing.Point? _editorDragStart;
+  private EditorOffset? _editorOffset;
+
+  // Only an explicit move of the tool changes its anchor. Native positions
+  // are screen pixels, but the offset belongs to the owner's logical layout.
+  internal readonly record struct EditorOffset(double X, double Y)
+  {
+    internal static EditorOffset Capture(Drawing.Rectangle owner, Drawing.Point tool, double scale) =>
+      new((tool.X - owner.Right) / scale, (tool.Y - owner.Top) / scale);
+
+    internal Drawing.Point Resolve(Drawing.Rectangle owner, double scale) =>
+      new(owner.Right + (int)Math.Round(X * scale), owner.Top + (int)Math.Round(Y * scale));
+  }
 
   // Move the existing controls before the owner's first layout. Both keep
   // the same view model, history, scroll offsets and pending edits.
@@ -22,6 +34,7 @@ public partial class ManagerWindow
     EditorPanels.DataContext = _viewModel;
     EditorPanels.Resources.MergedDictionaries.Add(RootGrid.Resources);
     _editorsAttached = true;
+    DpiChanged += (_, _) => Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(UpdateEditorWindow));
     ArrangePlaylistPane();
   }
 
@@ -45,21 +58,32 @@ public partial class ManagerWindow
       Dispatcher.BeginInvoke(new Action(() => SetAdvancedOpen(false)));
     };
     tool.Closed += (_, _) => _editorWindow = null;
-    tool.LocationChanged += (_, _) =>
-    {
-      if (!_placingEditor && tool.IsVisible && GetWindowRect(new WindowInteropHelper(tool).Handle, out var rect))
-        _draggedEditor = new Drawing.Point(rect.Left, rect.Top);
-    };
+    tool.SourceInitialized += (_, _) =>
+      HwndSource.FromHwnd(new WindowInteropHelper(tool).Handle)?.AddHook(OnEditorMessage);
     tool.DpiChanged += (_, _) => Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(UpdateEditorWindow));
     return tool;
   }
 
-  private void OnEditorOwnerVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args) => UpdateEditorWindow();
-  private void FollowEditorOwner(object? sender, EventArgs args)
+  private IntPtr OnEditorMessage(IntPtr handle, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
   {
-    _draggedEditor = null;
-    UpdateEditorWindow();
+    if (message == 0x0231 && GetWindowRect(handle, out var start)) // WM_ENTERSIZEMOVE
+      _editorDragStart = new Drawing.Point(start.Left, start.Top);
+    else if (message == 0x0232 && _editorDragStart is { } origin) // WM_EXITSIZEMOVE
+    {
+      _editorDragStart = null;
+      var owner = new WindowInteropHelper(this).Handle;
+      if (_advancedOpen && owner != 0 && !NativeWallpaperWindows.IsIconic(owner) &&
+          GetWindowRect(owner, out var rect) && GetWindowRect(handle, out var tool) &&
+          (origin.X != tool.Left || origin.Y != tool.Top))
+        _editorOffset = EditorOffset.Capture(Drawing.Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom),
+          new Drawing.Point(tool.Left, tool.Top), WindowScale(owner));
+      UpdateEditorWindow();
+    }
+    return IntPtr.Zero;
   }
+
+  private void OnEditorOwnerVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args) => UpdateEditorWindow();
+  private void FollowEditorOwner(object? sender, EventArgs args) => UpdateEditorWindow();
 
   internal static Drawing.Rectangle EditorBounds(Drawing.Rectangle owner, Drawing.Rectangle work,
     double scale, bool playlist, Drawing.Point? dragged = null)
@@ -68,6 +92,16 @@ public partial class ManagerWindow
     var height = Math.Min(work.Height, owner.Height);
     var x = dragged?.X ?? owner.Right + (int)Math.Round(6 * scale);
     var y = dragged?.Y ?? owner.Top;
+    // Clamping the outside position pins the tool to the monitor for the
+    // entire drag on a typical wide manager. Dock inside its right edge
+    // instead, keeping the owner's caption accessible.
+    if (dragged is null && x + width > work.Right && owner.Right > work.Left)
+    {
+      x = owner.Right - width;
+      var inset = Math.Min(height - 1, (int)Math.Round(ModernWindowChrome.TitleBarHeight * scale));
+      y += inset;
+      height -= inset;
+    }
     return new(Math.Clamp(x, work.Left, work.Right - width), Math.Clamp(y, work.Top, work.Bottom - height), width, height);
   }
 
@@ -76,21 +110,23 @@ public partial class ManagerWindow
     if (!_editorsAttached || _disposed || _placingEditor || _exitReady) return;
     if (!_advancedOpen || _viewModel.IsSettingsPage || !IsVisible || WindowState == WindowState.Minimized)
     {
-      if (!_advancedOpen) _draggedEditor = null;
+      if (!_advancedOpen) _editorOffset = null;
       if (_editorWindow?.IsVisible == true) _editorWindow.Hide();
       return;
     }
     var owner = new WindowInteropHelper(this).Handle;
-    if (owner == 0 || !GetWindowRect(owner, out var rect) || rect.Right <= rect.Left || rect.Bottom <= rect.Top) return;
+    if (_editorDragStart is not null || owner == 0 || NativeWallpaperWindows.IsIconic(owner) ||
+        !GetWindowRect(owner, out var rect) || rect.Right <= rect.Left || rect.Bottom <= rect.Top) return;
     _placingEditor = true;
     try
     {
       var tool = _editorWindow ??= CreateEditorWindow();
       var handle = new WindowInteropHelper(tool).EnsureHandle();
       var bounds = Drawing.Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
-      var screen = _draggedEditor is { } point ? Screen.FromPoint(point) : Screen.FromHandle(owner);
+      var dragged = _editorOffset?.Resolve(bounds, WindowScale(owner));
+      var screen = dragged is { } point ? Screen.FromPoint(point) : Screen.FromHandle(owner);
       // A maximized window can extend a few pixels beyond the monitor.
-      if (_draggedEditor is null && bounds.Right >= screen.Bounds.Right - 1)
+      if (dragged is null && bounds.Right >= screen.Bounds.Right - 1)
       {
         var right = Screen.FromPoint(new Drawing.Point(screen.Bounds.Right, bounds.Top + bounds.Height / 2));
         if (right.Bounds.Left == screen.Bounds.Right) screen = right;
@@ -99,16 +135,19 @@ public partial class ManagerWindow
       if (work.Width < 1 || work.Height < 1) return;
       void Position(double dpi)
       {
-        var target = EditorBounds(bounds, work, dpi, _playlistOpen, _draggedEditor);
+        var target = EditorBounds(bounds, work, dpi, _playlistOpen, dragged);
         if (GetWindowRect(handle, out var actual) && actual.Left == target.Left && actual.Top == target.Top &&
             actual.Right == target.Right && actual.Bottom == target.Bottom) return;
         const uint keepOrderAndFocus = 0x0004 | 0x0010 | 0x0200;
         NativeWallpaperWindows.SetWindowPos(handle, IntPtr.Zero, target.Left, target.Top, target.Width, target.Height, keepOrderAndFocus);
       }
-      Position(WindowScale(handle));
-      if (!tool.IsVisible) tool.Show();
+      var scale = WindowScale(handle);
+      Position(scale);
+      var showing = !tool.IsVisible;
+      if (showing) tool.Show();
       // A move to another monitor can change the tool's DPI during SetWindowPos.
-      Position(WindowScale(handle));
+      var actualScale = WindowScale(handle);
+      if (showing || actualScale != scale) Position(actualScale);
     }
     finally { _placingEditor = false; }
   }

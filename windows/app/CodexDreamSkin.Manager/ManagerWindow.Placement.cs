@@ -32,6 +32,8 @@ public partial class ManagerWindow
   {
     if (message == 0x0231) // WM_ENTERSIZEMOVE
     { _movingWindow = true; _placementTimer.Stop(); }
+    else if (message == 0x0047 && _movingWindow && _advancedOpen) // WM_WINDOWPOSCHANGED
+      UpdateEditorWindow(); // Use the actual HWND bounds even before WPF finishes its resize layout.
     else if (message == 0x0232) // WM_EXITSIZEMOVE
     {
       _movingWindow = false;
@@ -41,9 +43,14 @@ public partial class ManagerWindow
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(FitVisibleWindowToWorkArea));
       }
       RememberWindowPlacement();
+      UpdateEditorWindow();
     }
     else if (message == 0x007E || (message == 0x001A && wParam.ToInt64() == 0x002F)) // display or work area changed
-      Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(FitVisibleWindowToWorkArea));
+      Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+      {
+        FitVisibleWindowToWorkArea();
+        UpdateEditorWindow();
+      }));
     return IntPtr.Zero;
   }
 

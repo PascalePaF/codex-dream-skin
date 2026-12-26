@@ -1,3 +1,6 @@
+using System.Runtime.InteropServices;
+using System.Windows.Interop;
+using Screen = System.Windows.Forms.Screen;
 using Wpf = System.Windows;
 using System.Windows.Input;
 using static CodexDreamSkin.Manager.ManagerA14PlaylistSelfTest;
@@ -20,6 +23,29 @@ internal static class ManagerEditorWindowSelfTest
       Check(maximized.Right == monitor.Right && monitor.Contains(maximized), "Overflow while maximized");
       Check(ManagerWindow.EditorBounds(owner, monitor, scale, true, new Point(-1700, 40)).Location ==
         new Point(-1700, 40), "Lost the dragged position");
+
+      // Both widths overflow on the right, even after moving the manager.
+      // The old screen-edge clamp left the tool stationary in this case.
+      var wide = new Rectangle(-3600, 20, 3450, 1080);
+      var moved = new Rectangle(wide.Left - 45, wide.Top + 32, wide.Width, wide.Height);
+      foreach (var playlist in new[] { false, true })
+      {
+        var before = ManagerWindow.EditorBounds(wide, monitor, scale, playlist);
+        var after = ManagerWindow.EditorBounds(moved, monitor, scale, playlist);
+        Check(before.Right == wide.Right && before.Top > wide.Top && before.Bottom == wide.Bottom &&
+          after.X == before.X - 45 && after.Y == before.Y + 32 && after.Size == before.Size,
+          "A wide manager left the editor pinned to the monitor");
+        var resized = new Rectangle(moved.Left, moved.Top, moved.Width + 40, moved.Height - 60);
+        var changed = ManagerWindow.EditorBounds(resized, monitor, scale, playlist);
+        Check(changed.Right == resized.Right && changed.Bottom == resized.Bottom && changed.Width == after.Width,
+          "Resizing lost the editor's right or bottom edge");
+      }
+      var offset = ManagerWindow.EditorOffset.Capture(wide, new Point(wide.Right - 1000, wide.Top + 80), 1);
+      var other = new Rectangle(40, 10, 2200, 1350);
+      var anchor = offset.Resolve(other, scale);
+      Check(anchor == new Point(other.Right - (int)(1000 * scale), other.Top + (int)(80 * scale)) &&
+        ManagerWindow.EditorBounds(other, new Rectangle(0, 0, 2560, 1600), scale, true, anchor).Location == anchor,
+        "A manual offset did not follow across monitors and DPI changes");
     }
 
     // Use real, non-activating windows with an isolated settings store and a
@@ -66,9 +92,56 @@ internal static class ManagerEditorWindowSelfTest
       Check(tool.IsVisible && window.PlaylistPanel.IsVisible && Widths() == original, "The editor did not return with its owner");
       tool.Close(); Drain();
       Check(!tool.IsVisible && !window.IsAdvancedOpen && window.IsVisible && Widths() == original, "Close affected the main window");
+      window.SetAdvancedOpen(true); Drain();
+      VerifyFollow(window, tool);
     }
     finally { window.Dispose(); window.Close(); }
   }
+
+  private static void VerifyFollow(ManagerWindow window, Wpf.Window tool)
+  {
+    var owner = new WindowInteropHelper(window).Handle;
+    var editor = new WindowInteropHelper(tool).Handle;
+    var work = Screen.FromHandle(owner).WorkingArea;
+    static Rectangle Bounds(IntPtr handle)
+    {
+      Check(GetWindowRect(handle, out var rect), "Cannot read fixture bounds");
+      return Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+    }
+    static void Move(IntPtr handle, int x, int y)
+    {
+      const uint moveOnly = 0x0001 | 0x0004 | 0x0010 | 0x0200;
+      Check(NativeWallpaperWindows.SetWindowPos(handle, IntPtr.Zero, x, y, 0, 0, moveOnly), "Cannot move fixture");
+      Drain();
+    }
+
+    // Only the two invisible fixture HWNDs receive these messages. No cursor
+    // or keyboard input and no assumptions about the primary monitor's origin.
+    var left = work.Right - Bounds(owner).Width - 24;
+    Move(owner, left, work.Top);
+    var before = Bounds(editor);
+    SendMessage(owner, 0x0231, IntPtr.Zero, IntPtr.Zero);
+    Move(owner, left - 30, work.Top);
+    Check(Bounds(editor).Left == before.Left - 30, "The editor did not follow a native move");
+    SendMessage(owner, 0x0232, IntPtr.Zero, IntPtr.Zero);
+    SendMessage(editor, 0x0231, IntPtr.Zero, IntPtr.Zero);
+    Move(editor, work.Left + 16, work.Top);
+    SendMessage(editor, 0x0232, IntPtr.Zero, IntPtr.Zero);
+    Drain();
+    Move(owner, left, work.Top);
+    Check(Bounds(editor).Left == work.Left + 46, "Moving the manager discarded the manual placement");
+    var offset = Bounds(editor).Left - Bounds(owner).Right;
+    window.WindowState = Wpf.WindowState.Minimized; Drain();
+    Check(!tool.IsVisible, "The editor remained visible when minimized");
+    window.WindowState = Wpf.WindowState.Normal; Drain();
+    Check(tool.IsVisible && Bounds(editor).Left - Bounds(owner).Right == offset,
+      "Restoring the manager discarded the manual placement");
+  }
+
+  [DllImport("user32.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+  private static extern bool GetWindowRect(IntPtr handle, out NativeWallpaperWindows.Rect rect);
+  [DllImport("user32.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+  private static extern IntPtr SendMessage(IntPtr handle, uint message, IntPtr wParam, IntPtr lParam);
 
   private static void Check(bool condition, string message)
   {
