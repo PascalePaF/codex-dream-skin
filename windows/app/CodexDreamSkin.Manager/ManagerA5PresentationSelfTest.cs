@@ -16,6 +16,7 @@ internal static class ManagerA5PresentationSelfTest
     Geometry();
     FullWindow();
     EmbeddedBorders();
+    ManagerA36BorderSelfTest.Run();
     Preferences();
     Rendering();
     var root = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
@@ -111,12 +112,12 @@ internal static class ManagerA5PresentationSelfTest
       return pixels;
     }
     Require(WallpaperBorders.Detect(new byte[side * side * 4]) is null &&
-      WallpaperBorders.Detect(Frame(0, 0, 0, 0)) == new WallpaperBorders() &&
-      WallpaperBorders.Detect(Frame(20, 0, 0, 0)) == new WallpaperBorders() &&
-      WallpaperBorders.Detect(Frame(0, 0, 10, 35)) == new WallpaperBorders(),
-      "An empty fade, borderless image or asymmetric artwork was cropped.");
-    Require(WallpaperBorders.Detect(Frame(19, 20, 12, 12)) == new WallpaperBorders(21, 13),
-      "Near-black paired bars on both axes went undetected.");
+      WallpaperBorders.Detect(Frame(0, 0, 0, 0)) == new WallpaperBorders(),
+      "An empty fade or borderless image was cropped.");
+    Require(WallpaperBorders.Detect(Frame(20, 0, 0, 0)) == new WallpaperBorders(20, 0, 0, 0) &&
+      WallpaperBorders.Detect(Frame(0, 0, 10, 35)) == new WallpaperBorders(0, 0, 10, 35) &&
+      WallpaperBorders.Detect(Frame(19, 20, 12, 12)) == new WallpaperBorders(19, 20, 12, 12),
+      "Independent near-black strips lost their individual widths.");
     using var surface = new WallpaperPreviewSurface();
     var image = WpfImaging.BitmapSource.Create(side, side, 96, 96, WpfMedia.PixelFormats.Pbgra32, null,
       Frame(0, 0, 32, 32), side * 4);

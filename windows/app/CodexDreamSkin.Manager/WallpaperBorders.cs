@@ -1,68 +1,17 @@
 using Media = System.Windows.Media;
 using Imaging = System.Windows.Media.Imaging;
-using System.Windows.Threading;
 
 namespace CodexDreamSkin.Manager;
 
-internal sealed partial class WallpaperPreviewSurface
-{
-  private DispatcherTimer? _borderProbe;
-
-  private void StopBorderProbe()
-  {
-    _borderProbe?.Stop();
-    _borderProbe = null;
-  }
-
-  private void UpdateBorders()
-  {
-    if (!WallpaperBorders.Enabled(Presentation.Fit)) { StopBorderProbe(); return; }
-    if (_borderProbe != null || _content is not { Drawing: { } drawing, RestoreStill: false, Failure: null } content ||
-        content.Borders.HasValue || (HasVideo && !content.Playing)) return;
-
-    var result = content.BorrowedVideo?.ReadBorders?.Invoke();
-    if (!result.HasValue)
-    {
-      var sample = WallpaperBorders.Sample(content.BorrowedDrawing ?? drawing, content.SourceSize);
-      content.BorderSamples++;
-      if (!HasVideo) result = sample.GetValueOrDefault();
-      else if (sample is { } current)
-      {
-        // Avoid cropping a transient fade or a title card. A movie must show
-        // the same bands twice. Stop immediately when no borders are present.
-        if (current == default || (content.PreviousSample is { } previous &&
-            Math.Abs(previous.X - current.X) <= 1 && Math.Abs(previous.Y - current.Y) <= 1))
-          result = current;
-        content.PreviousSample = current;
-      }
-    }
-    if (!result.HasValue && content.BorderSamples < 4)
-    {
-      // The timer never runs per frame. Pause, source replacement and closing
-      // the surface all disarm it, and no retry seeks or restarts the player.
-      _borderProbe = new DispatcherTimer(DispatcherPriority.Background)
-        { Interval = TimeSpan.FromMilliseconds(350 * content.BorderSamples) };
-      _borderProbe.Tick += (sender, _) =>
-      {
-        if (!ReferenceEquals(sender, _borderProbe)) return;
-        StopBorderProbe();
-        UpdateBorders();
-      };
-      _borderProbe.Start();
-      return;
-    }
-    _visual.Borders = result.GetValueOrDefault();
-    content.Borders = _visual.Borders;
-    _visual.InvalidateVisual();
-    UpdatePlaybackResolution();
-  }
-}
-
 // Insets in a small, normalized sample of the media. The sample is discarded
 // immediately. Neither the official window nor any UI overlays are drawn here.
-internal readonly record struct WallpaperBorders(int X, int Y)
+internal readonly record struct WallpaperBorders(int Left, int Right, int Top, int Bottom)
 {
   internal const int Side = 128;
+  internal WallpaperBorders(int x, int y) : this(x, x, y, y) { }
+  internal int X => Math.Min(Left, Right);
+  internal int Y => Math.Min(Top, Bottom);
+
   internal static bool Enabled(WallpaperFitMode mode) =>
     mode is WallpaperFitMode.SmartFill or WallpaperFitMode.MirrorFit;
 
@@ -72,9 +21,10 @@ internal readonly record struct WallpaperBorders(int X, int Y)
       return new Rectangle(Point.Empty, source);
     static int Inset(int length, int border) =>
       Math.Clamp((int)Math.Round(length * (double)border / Side), 0, (length - 1) / 2);
-    var x = Inset(source.Width, X);
-    var y = Inset(source.Height, Y);
-    return new Rectangle(x, y, source.Width - 2 * x, source.Height - 2 * y);
+    var x = Inset(source.Width, Left);
+    var y = Inset(source.Height, Top);
+    return new Rectangle(x, y, source.Width - x - Inset(source.Width, Right),
+      source.Height - y - Inset(source.Height, Bottom));
   }
 
   internal static WallpaperBorders? Sample(Media.Drawing drawing, Size source)
@@ -105,37 +55,77 @@ internal readonly record struct WallpaperBorders(int X, int Y)
   internal static WallpaperBorders? Detect(ReadOnlySpan<byte> pixels)
   {
     if (pixels.Length != Side * Side * 4) return null;
-    Span<int> rows = stackalloc int[Side];
-    Span<int> columns = stackalloc int[Side];
+    Span<Line> rows = stackalloc Line[Side];
+    Span<Line> columns = stackalloc Line[Side];
     rows.Clear();
     columns.Clear();
     int visible = 0;
     for (int y = 0, i = 0; y < Side; y++)
       for (int x = 0; x < Side; x++, i += 4)
       {
-        // Allow near-black codec noise and premultiplied transparent padding.
-        if (pixels[i] <= 18 && pixels[i + 1] <= 18 && pixels[i + 2] <= 18) continue;
-        rows[y]++;
-        columns[x]++;
-        visible++;
+        // Pbgra32 already attenuates the colour of transparent padding.
+        var peak = Math.Max(pixels[i], Math.Max(pixels[i + 1], pixels[i + 2]));
+        rows[y].Add(peak);
+        columns[x].Add(peak);
+        if (peak >= Line.Signal) visible++;
       }
     // An opening fade or a not-yet-decoded frame provides no evidence.
     if (visible < Side * Side / 64) return null;
-    return new WallpaperBorders(Pair(columns), Pair(rows));
+    return new WallpaperBorders(Edge(columns, 0, 1), Edge(columns, Side - 1, -1),
+      Edge(rows, 0, 1), Edge(rows, Side - 1, -1));
   }
 
-  private static int Pair(ReadOnlySpan<int> lines)
+  private struct Line
   {
-    int start = 0, end = Side - 1;
-    while (start < Side && lines[start] <= 1) start++;
-    while (end >= 0 && lines[end] <= 1) end--;
-    var opposite = Side - 1 - end;
-    var larger = Math.Max(start, opposite);
-    // Only remove paired, similarly sized bands with a clear step into artwork.
-    // A vignette, a dark single edge, or sparse highlights should retain Fill.
-    if (Math.Min(start, opposite) < 2 || larger > 55 || Math.Abs(start - opposite) > 2 ||
-        Math.Max(lines[start], lines[start + 1]) < Side / 10 ||
-        Math.Max(lines[end], lines[end - 1]) < Side / 10) return 0;
-    return larger + 1; // tolerate one filtered sample at the transition
+    internal const int Signal = 36;
+    internal int Lit, Faint, Sum;
+    private int _max, _squares;
+
+    internal void Add(int light)
+    {
+      if (light >= Signal) Lit++;
+      if (light > 18) Faint++;
+      Sum += light;
+      _squares += light * light;
+      _max = Math.Max(_max, light);
+    }
+
+    // Permit a little codec noise around video black. A dark but textured
+    // picture, even a single bright mark, must interrupt the strip.
+    internal readonly bool Padding => _max <= 30 && Sum <= 18 * Side &&
+      _squares * Side - Sum * Sum <= 25 * Side * Side;
+  }
+
+  private static int Edge(ReadOnlySpan<Line> lines, int index, int step)
+  {
+    const int limit = 55;
+    var width = 0;
+    var low = int.MaxValue;
+    var high = 0;
+    while (width <= limit && lines[index].Padding)
+    {
+      // The final padding line can already contain some filtered colour.
+      if (width > 0)
+      {
+        low = Math.Min(low, lines[index - step].Sum);
+        high = Math.Max(high, lines[index - step].Sum);
+      }
+      width++;
+      index += step;
+    }
+    if (width < 2 || width > limit || high - low > 6 * Side) return 0;
+
+    // Look for a broad, abrupt and sustained transition into the picture.
+    // A shadow, vignette, isolated light or subtitle is insufficient evidence.
+    var first = lines[index];
+    var next = lines[index + step];
+    var filtered = first.Faint >= Side / 4 && first.Sum * 2 < next.Sum;
+    if ((!filtered && first.Lit < Side / 4) || next.Lit < Side / 4) return 0;
+    for (var i = 2; i < 10; i++)
+      if (lines[index + step * i].Lit < Side / 8) return 0;
+
+    // A downsampled boundary may have one mixed line. Keep a sharp boundary
+    // exact instead of discarding a full extra 1/128 of every source edge.
+    return filtered && width < limit ? width + 1 : width;
   }
 }
