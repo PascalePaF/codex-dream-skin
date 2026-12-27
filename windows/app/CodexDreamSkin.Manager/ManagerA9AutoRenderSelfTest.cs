@@ -18,6 +18,8 @@ internal static class ManagerA9AutoRenderSelfTest
     {
       Test("A14 stable auto-grouping while disabled/paused; no closed-engine render; native videos and later motion recovery", () => CatalogAndEngineAsync(root));
       Test("stable observations, durable completion, source change and cache repair", () => DurabilityAsync(root));
+      Test("A39 removed sources stay out of automatic rendering and resume after explicit import", () => ExcludedSourcesAsync(root));
+      Test("A39 retry only the old Web surface failure without bypassing new backoff", () => LegacyWebRetryAsync(root));
       Test("restart content verification with preserved source size/mtime and no extra stability delay", () => RestartFingerprintAsync(root));
       Test("serial queue, monotonic progress and isolated completion callbacks", () => SerialAsync(root));
       Test("Steam manifest/download readiness and malformed-state retry", () => SteamAsync(root));
@@ -111,6 +113,81 @@ internal static class ManagerA9AutoRenderSelfTest
     fixture.Clock.Advance(20); await monitor.PollOnceAsync();
     Require(fixture.Requests.Count == 3 && fixture.Requests[^1].SourceFingerprint != firstFingerprint, "Source changes did not create a new fingerprint.");
     Require(firstArtifacts.All(artifact => File.Exists(artifact.Path)), "Source refresh deleted older local products.");
+  }
+
+  private static async Task ExcludedSourcesAsync(string root)
+  {
+    await using var fixture = new Fixture(root, "library-exclusions");
+    var web = fixture.AddWeb("1011");
+    var settings = new AppSettings();
+    var card = WorkshopMediaFiles.AsLibraryItem(web);
+    WallpaperLibraryState.RestoreToLibrary(settings, card);
+    var monitor = fixture.Monitor(new(AutoCatalog: true));
+    await monitor.PollOnceAsync(); fixture.Clock.Advance(20); await monitor.PollOnceAsync();
+    Require(monitor.Snapshot.CompletedCount == 1, "Web fixture did not record its first movie.");
+    var saved = fixture.LastResult!.Artifacts.Single();
+    WallpaperLibraryState.RemoveFromLibrary(settings, card);
+    monitor.UpdateExcludedSources(settings.ExcludedWallpaperKeys);
+    await monitor.PollOnceAsync();
+    Require(monitor.Snapshot.CompletedCount == 0 && monitor.Snapshot.QueuedCount == 0 && File.Exists(saved.Path),
+      "Removing a card left an automatic job or removed its saved movie.");
+    await monitor.DisposeAsync();
+
+    var video = fixture.AddVideo("1012");
+    monitor = fixture.Monitor(new(AutoCatalog: true));
+    var exclusions = settings.ExcludedWallpaperKeys.Select(path => path.ToUpperInvariant()).ToList();
+    monitor.UpdateExcludedSources(exclusions); exclusions.Clear();
+    var discovered = new List<WallpaperEngineItem>(); var replay = 0;
+    monitor.DownloadsReady += items => discovered.AddRange(items);
+    monitor.ItemCompleted += (source, _) => { if (source == web) replay++; };
+    await monitor.PollOnceAsync(); fixture.Clock.Advance(20); await monitor.PollOnceAsync();
+    Require(discovered.SequenceEqual(new[] { video }) && replay == 0 && fixture.Requests.Count == 2 &&
+      fixture.Requests[^1].Item == video, "A removed source leaked through discovery or blocked an unrelated video.");
+    WallpaperLibraryState.RestoreToLibrary(settings, card);
+    monitor.UpdateExcludedSources(settings.ExcludedWallpaperKeys);
+    await monitor.PollOnceAsync(); fixture.Clock.Advance(20); await monitor.PollOnceAsync();
+    Require(replay == 1 && discovered.Contains(web) && fixture.Requests.Count == 2 && File.Exists(saved.Path),
+      "Re-import failed to reuse the verified recording.");
+
+    var otherUnaffected = false; var removedCanceled = false;
+    fixture.Handler = (request, _, token) =>
+    {
+      monitor.UpdateExcludedSources(new[] { video.MediaPath });
+      otherUnaffected = !token.IsCancellationRequested;
+      monitor.UpdateExcludedSources(new[] { web.MediaPath });
+      removedCanceled = token.IsCancellationRequested;
+      token.ThrowIfCancellationRequested();
+      return Task.FromResult(fixture.WriteProducts(request));
+    };
+    File.WriteAllText(Path.Combine(web.ProjectDirectory, "index.html"), "updated private fixture page");
+    await monitor.PollOnceAsync(); fixture.Clock.Advance(20); await monitor.PollOnceAsync();
+    await monitor.PollOnceAsync();
+    Require(otherUnaffected && removedCanceled && replay == 1 && monitor.Snapshot.LatestFailure is null &&
+      File.Exists(saved.Path), "Removal did not isolate cancellation or preserve the earlier movie.");
+  }
+
+  private static async Task LegacyWebRetryAsync(string root)
+  {
+    await using var fixture = new Fixture(root, "legacy-web-retry");
+    fixture.AddWeb("1013");
+    var monitor = fixture.Monitor();
+    const string legacy = "独立网页窗口尚未建立可验证的渲染区域。";
+    fixture.Handler = (_, _, _) => throw new TimeoutException(legacy);
+    await monitor.PollOnceAsync(); fixture.Clock.Advance(20); await monitor.PollOnceAsync();
+    Require(fixture.Requests.Count == 1 && monitor.Snapshot.LatestFailure == legacy, "Legacy failure fixture was not recorded.");
+    await monitor.DisposeAsync();
+    const string current = "new Web recording error";
+    fixture.Handler = (_, _, _) => throw new TimeoutException(current);
+    monitor = fixture.Monitor(); await monitor.PollOnceAsync();
+    Require(fixture.Requests.Count == 2 && monitor.Snapshot.LatestFailure == current,
+      "The legacy Web window failure did not get a fresh attempt on upgrade.");
+    await monitor.DisposeAsync();
+    fixture.Handler = null; monitor = fixture.Monitor(); await monitor.PollOnceAsync();
+    Require(fixture.Requests.Count == 2 && monitor.Snapshot.LatestFailure == current,
+      "Restart bypassed the backoff of an unrelated failure.");
+    fixture.Clock.Advance(30); await monitor.PollOnceAsync();
+    Require(fixture.Requests.Count == 3 && monitor.Snapshot.CompletedCount == 1 && monitor.Snapshot.LatestFailure is null,
+      "The Web retry did not recover after its normal delay.");
   }
 
   private static async Task SerialAsync(string root)
@@ -510,6 +587,16 @@ internal static class ManagerA9AutoRenderSelfTest
     private int _active, _writes;
     public WallpaperEngineItem AddScene(string id) => Add(id, WallpaperKind.Scene, "scene.pkg");
     public WallpaperEngineItem AddVideo(string id) => Add(id, WallpaperKind.Video, "wallpaper.mp4");
+    public WallpaperEngineItem AddWeb(string id)
+    {
+      var root = Path.Combine(WorkshopDirectory, "content", "431960");
+      var folder = Path.Combine(root, id);
+      Directory.CreateDirectory(folder);
+      File.WriteAllText(Path.Combine(folder, "project.json"), "{\"type\":\"web\",\"file\":\"index.html\"}");
+      File.WriteAllText(Path.Combine(folder, "index.html"), "private fixture");
+      Require(WorkshopProjectedCover.TryRead(root, id, out var web), "Web fixture descriptor was not readable.");
+      Items.Add(web.Item); return web.Item;
+    }
     private WallpaperEngineItem Add(string id, WallpaperKind kind, string file)
     {
       var workshopRoot = Path.Combine(WorkshopDirectory, "content", "431960"); var project = Path.Combine(workshopRoot, id);

@@ -33,6 +33,11 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
   private readonly Func<bool>? _engineRunning;
   private readonly HashSet<string> _steamWaiting = new(StringComparer.Ordinal);
   private Dictionary<string, WallpaperEngineItem> _present = new(StringComparer.Ordinal);
+  // Replace the whole snapshot after a committed library edit. Only the
+  // automatic queue consults it, never the manual import picker or playback.
+  private HashSet<string> _excludedSources = new(StringComparer.OrdinalIgnoreCase);
+  private IReadOnlySet<string>? _scannedExclusions;
+  private string? _renderingSource;
   private WallpaperAutoRenderOptions _options;
   private WallpaperAutoRenderSnapshot _snapshot;
   private CancellationTokenSource? _loopCancellation;
@@ -84,6 +89,21 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
       _loop = Task.Run(() => RunAsync(token));
     }
   }
+  internal void UpdateExcludedSources(IReadOnlyCollection<string> paths)
+  {
+    var next = new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase);
+    CancellationTokenSource? pending = null;
+    lock (_sync)
+    {
+      if (_disposed || _excludedSources.SetEquals(next)) return;
+      _excludedSources = next;
+      if (_renderingSource is not null && next.Contains(_renderingSource))
+      { _generation++; pending = _operation; }
+    }
+    Cancel(pending);
+    Wake();
+  }
+
   public void UpdateOptions(WallpaperAutoRenderOptions options)
   {
     ArgumentNullException.ThrowIfNull(options); options.Validate();
@@ -227,8 +247,8 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
     await _cycle.WaitAsync(caller).ConfigureAwait(false);
     using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, caller);
     var token = cancellation.Token;
-    WallpaperAutoRenderOptions options; long generation;
-    lock (_sync) { options = _options; generation = _generation; _operation = cancellation; }
+    WallpaperAutoRenderOptions options; long generation; IReadOnlySet<string> excluded;
+    lock (_sync) { options = _options; generation = _generation; _operation = cancellation; excluded = _excludedSources; }
     try
     {
       if (_disposed || _stopping || _maintenanceRequests > 0 || ((_paused || !options.Enabled) && !options.AutoCatalog)) { PublishPassive(); return false; }
@@ -238,7 +258,7 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
       var now = _clock.UtcNow;
       if (now < _discoveryRetry) { Publish(WallpaperAutoRenderPhase.WaitingRetry, "等待下次扫描重试", next: _discoveryRetry); return false; }
       var pass = new InspectionPass();
-      if (forceScan || now - _lastScan >= ScanInterval)
+      if (forceScan || !ReferenceEquals(excluded, _scannedExclusions) || now - _lastScan >= ScanInterval)
       {
         Publish(WallpaperAutoRenderPhase.Scanning, "正在检查已下载壁纸…");
         IReadOnlyList<WallpaperEngineItem> discovered;
@@ -251,7 +271,8 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
           Publish(WallpaperAutoRenderPhase.WaitingRetry, "壁纸扫描失败，稍后重试", next: _discoveryRetry); return false;
         }
         token.ThrowIfCancellationRequested();
-        var ready = await Task.Run(() => Scan(discovered, options, pass, token), token).ConfigureAwait(false);
+        var ready = await Task.Run(() => Scan(discovered, options, excluded, pass, token), token).ConfigureAwait(false);
+        _scannedExclusions = excluded;
         if (options.AutoCatalog && ready.Count > 0) DownloadsReady?.Invoke(ready);
         _lastScan = now; _discoveryFailures = 0; _discoveryRetry = DateTimeOffset.MinValue;
         _discoveryFailure = null; RefreshLatestFailure();
@@ -336,6 +357,12 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
           // the manifest or changed this download since that observation.
           var before = await Task.Run(() => Inspect(item, token, job.SteamManifestObserved), token).ConfigureAwait(false);
           if (Observe(job, before, _clock.UtcNow)) { SaveState(); continue; }
+          // An item can be removed while the scan, hashing or preflight is in flight.
+          lock (_sync)
+          {
+            if (_excludedSources.Contains(job.SourcePath)) continue;
+            _renderingSource = job.SourcePath;
+          }
           job.AttemptKey = requestKey;
           job.NextAttemptUtc = now + TimeSpan.FromSeconds(30); SaveState();
           Publish(WallpaperAutoRenderPhase.Generating, "正在准备本地成品…", item.Name);
@@ -344,6 +371,7 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
             PublishProgress(value, generation, token, cancellation);
           });
           var request = new WallpaperAutoRenderRequest(item, job.SourceFingerprint, options.GenerateVideo, options.VideoSeconds);
+          token.ThrowIfCancellationRequested();
           failureStage = FailureStage.Generation;
           var result = await ProcessWithPerformanceChecksAsync(request, progress, options, cancellation).ConfigureAwait(false);
           token.ThrowIfCancellationRequested();
@@ -388,6 +416,7 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
           Publish(WallpaperAutoRenderPhase.WaitingRetry, "生成失败，稍后自动重试", item.Name, next: job.NextAttemptUtc);
           return true; // Other eligible projects may proceed before this retry.
         }
+        finally { lock (_sync) _renderingSource = null; }
       }
       var pending = CurrentJobs.Where(job => IsPending(job, options)).ToArray();
       if (!canGenerate)
@@ -470,7 +499,7 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
   }
 
   private IReadOnlyList<WallpaperEngineItem> Scan(IReadOnlyList<WallpaperEngineItem> items, WallpaperAutoRenderOptions options,
-    InspectionPass pass, CancellationToken token)
+    IReadOnlySet<string> excluded, InspectionPass pass, CancellationToken token)
   {
     if (items.Count > MaximumJobs) throw new InvalidDataException("已下载壁纸数量超过后台队列上限。");
     var present = new Dictionary<string, WallpaperEngineItem>(StringComparer.Ordinal);
@@ -483,7 +512,12 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
       token.ThrowIfCancellationRequested();
       if (item.Kind is not (WallpaperKind.Scene or WallpaperKind.Video) && !WorkshopProjectedCover.IsProject(item)) continue;
       string key;
-      try { ValidateItem(item); key = HashText(LocalPath(item.MediaPath).ToUpperInvariant()); }
+      try
+      {
+        var path = LocalPath(item.MediaPath);
+        if (excluded.Contains(path)) continue;
+        ValidateItem(item); key = HashText(path.ToUpperInvariant());
+      }
       catch (Exception error) { _scanFailure = Clean(error.Message); continue; }
       // Keep any already-completed Web job eligible for a one-time cache
       // replay even after its recording option is turned off.
@@ -697,14 +731,22 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
       UniqueFields(document.RootElement);
       var state = document.RootElement.Deserialize<State>(JsonOptions) ?? throw new InvalidDataException("后台任务记录为空。");
       if (state.Schema != 1 || state.Jobs is null || state.Jobs.Count > MaximumJobs) throw new InvalidDataException("后台任务记录版本或数量无效。");
+      var retryLegacyWeb = false;
       foreach (var job in state.Jobs)
       {
         ValidateJob(job);
+        // A38 could back off for 30 minutes looking for the old browser window.
+        // Consume only that exact persisted failure once, keeping previous artifacts.
+        if (job.Kind == WallpaperKind.Image && job.FailureStage == FailureStage.Generation &&
+            Path.GetFileName(job.SourcePath).Equals(WorkshopProjectedCover.Descriptor, StringComparison.OrdinalIgnoreCase) &&
+            job.LastFailure == "独立网页窗口尚未建立可验证的渲染区域。")
+        { ResetFailure(job); retryLegacyWeb = true; }
         // A12 did not record provenance, but its exact sharing-violation
         // message proves that this source previously had a Steam manifest.
         if (IsLegacySteamFailure(job.LastFailure)) job.SteamManifestObserved = true;
         if (!_jobs.TryAdd(job.Key, job)) throw new InvalidDataException("后台任务记录包含重复项目。");
       }
+      if (retryLegacyWeb) SaveState();
       RefreshLatestFailure();
     }
     catch (Exception error)

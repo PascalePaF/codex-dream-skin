@@ -108,6 +108,35 @@ internal sealed partial class WallpaperSceneRenderer
     }
   }
 
+  // Wallpaper Engine 2.9 can put a helper-owned CefBrowserWindow between its
+  // container and Chromium. Accept only the two known direct-child chains.
+  internal readonly record struct WebViewport(IntPtr Container, IntPtr Frame, IntPtr Browser)
+  {
+    internal static WebViewport? Find(IntPtr root, Func<IntPtr, string, IntPtr> child)
+    {
+      var container = child(root, "WPEDesktopCEFWindow");
+      if (container == IntPtr.Zero) return null;
+      var frame = child(container, "CefBrowserWindow");
+      var browser = child(container, "Chrome_WidgetWin_1");
+      if (frame != IntPtr.Zero)
+      {
+        if (browser != IntPtr.Zero) return null;
+        browser = child(frame, "Chrome_WidgetWin_1");
+      }
+      return browser == IntPtr.Zero ? null : new WebViewport(container, frame, browser);
+    }
+
+    internal bool Matches(IntPtr root, int enginePid, int browserPid,
+      Func<IntPtr, IntPtr> parent, Func<IntPtr, int> pid) =>
+      enginePid > 0 && browserPid > 0 && enginePid != browserPid &&
+      parent(Container) == root && pid(Container) == enginePid &&
+      (Frame == IntPtr.Zero || (parent(Frame) == Container && pid(Frame) == browserPid)) &&
+      parent(Browser) == (Frame == IntPtr.Zero ? Container : Frame) && pid(Browser) == browserPid;
+
+    internal bool HasSize(Func<IntPtr, bool> valid) =>
+      valid(Container) && (Frame == IntPtr.Zero || valid(Frame)) && valid(Browser);
+  }
+
   private static partial class Native
   {
     // Wallpaper Engine owns the outer window. Chromium's signed helper owns
@@ -116,13 +145,13 @@ internal sealed partial class WallpaperSceneRenderer
     internal sealed class WebSurface : IDisposable
     {
       private readonly WallpaperCaptureTarget _target;
-      private readonly IntPtr _container, _browser;
+      private readonly WebViewport _viewport;
       private readonly int _width, _height;
       private readonly Process _renderer;
       private readonly FileStream _image;
 
-      private WebSurface(WallpaperCaptureTarget target, IntPtr container, IntPtr browser, Process renderer, FileStream image, int width, int height)
-      { _target = target; _container = container; _browser = browser; _renderer = renderer; _image = image; _width = width; _height = height; }
+      private WebSurface(WallpaperCaptureTarget target, WebViewport viewport, Process renderer, FileStream image, int width, int height)
+      { _target = target; _viewport = viewport; _renderer = renderer; _image = image; _width = width; _height = height; }
 
       internal static async Task<WebSurface> OpenAsync(WallpaperCaptureTarget target, EngineProcess main, string executable,
         int width, int height, string name, CancellationToken token)
@@ -131,10 +160,12 @@ internal sealed partial class WallpaperSceneRenderer
         while (wait.Elapsed < TimeSpan.FromSeconds(10))
         {
           token.ThrowIfCancellationRequested(); VerifyOwnedWindow(target, main, executable, name);
-          var container = Child(target.WindowHandle, "WPEDesktopCEFWindow", main.ProcessId);
-          var browser = container == IntPtr.Zero ? IntPtr.Zero : Child(container, "Chrome_WidgetWin_1", null);
-          if (browser == IntPtr.Zero) { await Task.Delay(120, token).ConfigureAwait(false); continue; }
-          var renderer = Process.GetProcessById(ProcessId(browser));
+          if (WebViewport.Find(target.WindowHandle, Child) is not { } viewport)
+          { await Task.Delay(120, token).ConfigureAwait(false); continue; }
+          var pid = ProcessId(viewport.Browser);
+          if (!viewport.Matches(target.WindowHandle, main.ProcessId, pid, GetParent, ProcessId))
+            throw new InvalidDataException("网页渲染窗口的层级或所属进程与本次任务不符。");
+          var renderer = Process.GetProcessById(pid);
           FileStream? image = null;
           try
           {
@@ -148,33 +179,42 @@ internal sealed partial class WallpaperSceneRenderer
             SettingsStore.EnsureNoReparsePoints(actual);
             image = new FileStream(actual, FileMode.Open, FileAccess.Read, FileShare.Read);
             VerifyAuthenticode(actual);
-            var surface = new WebSurface(target, container, browser, renderer, image, width, height);
-            surface.VerifyIdentity(); surface.Fit();
-            await Task.Delay(400, token).ConfigureAwait(false);
-            surface.Verify(); return surface;
+            var surface = new WebSurface(target, viewport, renderer, image, width, height);
+            // CEF can reapply the monitor work-area limit during its first layout.
+            // Fit only while preparing. A change during recording still aborts.
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+              VerifyOwnedWindow(target, main, executable, name);
+              surface.Fit();
+              await Task.Delay(400, token).ConfigureAwait(false);
+              VerifyOwnedWindow(target, main, executable, name);
+              surface.VerifyIdentity();
+              if (viewport.HasSize(surface.IsExpectedSize)) return surface;
+            }
+            throw new InvalidDataException("网页渲染尺寸未稳定，已停止录制，保留原有封面。");
           }
           catch { renderer.Dispose(); image?.Dispose(); throw; }
         }
-        throw new TimeoutException("独立网页窗口尚未建立可验证的渲染区域。");
+        throw new TimeoutException("未找到受支持的 Wallpaper Engine 网页视口。已保留封面，稍后再试。");
       }
 
-      private static IntPtr Child(IntPtr parent, string className, int? expectedPid)
+      private static IntPtr Child(IntPtr parent, string className)
       {
         var result = IntPtr.Zero;
         EnumChildWindows(parent, (window, _) =>
         {
-          if (GetParent(window) != parent || (expectedPid is { } pid && ProcessId(window) != pid)) return true;
+          if (GetParent(window) != parent) return true;
           var name = new StringBuilder(80);
           if (GetClassName(window, name, name.Capacity) <= 0 || name.ToString() != className) return true;
-          result = window; return false;
+          if (result != IntPtr.Zero) { result = IntPtr.Zero; return false; }
+          result = window; return true;
         }, IntPtr.Zero);
         return result;
       }
 
       private void VerifyIdentity()
       {
-        if (_renderer.HasExited || GetParent(_browser) != _container || GetParent(_container) != _target.WindowHandle ||
-          ProcessId(_container) != _target.ProcessId || ProcessId(_browser) != _renderer.Id)
+        if (_renderer.HasExited || !_viewport.Matches(_target.WindowHandle, _target.ProcessId, _renderer.Id, GetParent, ProcessId))
           throw new InvalidOperationException("本次网页渲染窗口身份已经改变。");
       }
 
@@ -183,8 +223,9 @@ internal sealed partial class WallpaperSceneRenderer
         var previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
         try
         {
-          foreach (var child in new[] { _container, _browser })
+          foreach (var child in new[] { _viewport.Container, _viewport.Frame, _viewport.Browser })
           {
+            if (child == IntPtr.Zero) continue;
             VerifyIdentity();
             if (!IsExpectedSize(child) && !SetWindowPos(child, IntPtr.Zero, 0, 0, _width, _height,
                 0x0004 | 0x0010 | 0x0200 | 0x0400)) // No Z order, activation, owner reorder or size negotiation.
@@ -198,7 +239,7 @@ internal sealed partial class WallpaperSceneRenderer
       internal void Verify()
       {
         VerifyIdentity();
-        if (!IsExpectedSize(_container) || !IsExpectedSize(_browser))
+        if (!_viewport.HasSize(IsExpectedSize))
           throw new InvalidDataException("独立网页视口与录制尺寸不符，已停止录制。");
       }
       public void Dispose() { _image.Dispose(); _renderer.Dispose(); }

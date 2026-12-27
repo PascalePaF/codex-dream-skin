@@ -628,6 +628,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   {
     if (!_enableAutoRender || _disposed || _stoppingGeneration || _autoRenderMonitor is not null) return;
     _autoRenderMonitor = _service.CreateAutoRenderMonitor(AutoRenderOptions());
+    _autoRenderMonitor.UpdateExcludedSources(_settings.ExcludedWallpaperKeys);
     _autoRenderMonitor.StatusChanged += (sender, snapshot) => PostToUi(() => UpdateAutoRenderSnapshot(snapshot));
     _autoRenderMonitor.DownloadsReady += items => PostToUi(() => _ = CatalogDownloadedWallpapersAsync(items));
     _autoRenderMonitor.ItemCompleted += (item, result) => PostToUi(() => _ = QueueGeneratedSceneSyncAsync(item, result));
@@ -1355,7 +1356,10 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   private AppSettings CloneSettings() => _preferences.Snapshot();
   private void SaveSettings(Action<AppSettings> action, bool invalidatePlaylist = true)
   {
+    var excluded = _settings.ExcludedWallpaperKeys;
     _preferences.Save(action);
+    if (!excluded.SequenceEqual(_settings.ExcludedWallpaperKeys, StringComparer.OrdinalIgnoreCase))
+      _autoRenderMonitor?.UpdateExcludedSources(_settings.ExcludedWallpaperKeys);
     if (invalidatePlaylist) _playlistSettingsVersion++;
   }
   private void RefreshGroups(string? selectedId = null)

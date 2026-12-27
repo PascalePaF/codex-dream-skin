@@ -14,7 +14,7 @@ internal static class ManagerA9RendererSelfTest
   {
     var root = Path.Combine(AppContext.BaseDirectory, "a9-renderer-fixture-" + Guid.NewGuid().ToString("N"));
     SettingsStore.EnsureNoReparsePoints(root); Directory.CreateDirectory(root);
-    try { Commands(root); Cache(root); }
+    try { Commands(root); WebViewports(); Cache(root); }
     finally
     {
       var prefix = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
@@ -40,6 +40,50 @@ internal static class ManagerA9RendererSelfTest
     Reject(() => WallpaperSceneRenderer.OpenArguments(entry, "existing-user-window", 3840, 2160, 0, 0));
     Reject(() => WallpaperSceneRenderer.OpenArguments(entry, name, 20000, 2160, 0, 0));
     Reject(() => new WallpaperSceneRenderer("relative-cache"));
+  }
+
+  private static void WebViewports()
+  {
+    // Handle 1 is the verified temporary wallpaper. The old layout attaches
+    // Chromium directly to 2. In 2.9, handle 3 is a second browser-owned layer.
+    var nodes = new Dictionary<(nint, string), nint>
+    {
+      [(1, "WPEDesktopCEFWindow")] = 2, [(2, "Chrome_WidgetWin_1")] = 4
+    };
+    nint Child(nint hwnd, string cls) => nodes.GetValueOrDefault((hwnd, cls));
+    var parents = new Dictionary<nint, nint> { [2] = 1, [3] = 2, [4] = 2 };
+    var owners = new Dictionary<nint, int> { [2] = 100, [3] = 200, [4] = 200 };
+    bool Valid(WallpaperSceneRenderer.WebViewport path) =>
+      path.Matches(1, 100, 200, hwnd => parents[hwnd], hwnd => owners[hwnd]);
+    WallpaperSceneRenderer.WebViewport? Find() => WallpaperSceneRenderer.WebViewport.Find(1, Child);
+    Require(Find() is { } direct && direct.Frame == 0 && Valid(direct) && direct.HasSize(hwnd => hwnd != 0),
+      "The original direct browser viewport must still work.");
+    nodes[(2, "CefBrowserWindow")] = 3;
+    nodes[(3, "Chrome_WidgetWin_1")] = 4;
+    Require(Find() is null, "Ambiguous browser layouts must not be used.");
+    nodes.Remove((2, "Chrome_WidgetWin_1"));
+    parents[4] = 3;
+    var nested = Find() ?? throw new InvalidOperationException("Missing the nested CEF browser.");
+    Require(nested.Frame == 3 && Valid(nested), "Nested CEF ownership was not preserved.");
+    var sizes = new Dictionary<nint, int> { [2] = 2160, [3] = 2160, [4] = 1626 };
+    bool FullHeight(nint hwnd) => sizes[hwnd] == 2160;
+    Require(!nested.HasSize(FullHeight), "A clipped Chromium viewport was accepted.");
+    sizes[4] = 2160;
+    Require(nested.HasSize(FullHeight), "A complete 4K viewport was rejected.");
+    sizes[3] = 1626;
+    Require(!nested.HasSize(FullHeight), "An intermediate clipping window was accepted.");
+    foreach (var id in new nint[] { 2, 3, 4 })
+    {
+      var original = owners[id]; owners[id] = 300;
+      Require(!Valid(nested), "A foreign process entered the web capture chain.");
+      owners[id] = original;
+      var parent = parents[id]; parents[id] = 9;
+      Require(!Valid(nested), "A reparented browser was accepted.");
+      parents[id] = parent;
+    }
+    nodes.Remove((2, "CefBrowserWindow"));
+    nodes[(2, "UnrecognizedContainer")] = 3;
+    Require(Find() is null, "An unknown host must not be followed.");
   }
 
   private static void Cache(string root)
