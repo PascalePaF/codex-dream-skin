@@ -20,9 +20,10 @@ internal static class ManagerA15PreviewSelfTest
       report.Add("PASS anchored zoom, clipped DWM source/wallpaper mapping, pan limits, DPI/source resize and Fit reset");
       var store = new SettingsStore(Path.Combine(root, "settings.json"));
       store.Save(new AppSettings { LibraryPath = root, AutoCheckUpdates = false, AutoDownloadUpdates = false });
+      var fixture = new ManagerA14PlaylistSelfTest.FixtureHost();
       using var model = new ManagerViewModel(new DreamSkinService(runtime,
         (_, _, _) => throw new InvalidOperationException("Unexpected official-client command."),
-        nativeDataRoot: Path.Combine(root, "native"), clientRunningProbe: () => false), store, enableStartupIntegration: false,
+        wallpaperHost: fixture, nativeDataRoot: Path.Combine(root, "native"), clientRunningProbe: () => false), store, enableStartupIntegration: false,
         loadLibrary: (_, _, _) => Task.FromResult<IReadOnlyList<WallpaperItem>>(Array.Empty<WallpaperItem>()));
       using var window = new ManagerWindow(model, enableTray: false, previewCacheRoot: Path.Combine(root, "media"));
       var view = window.RootView;
@@ -106,6 +107,21 @@ internal static class ManagerA15PreviewSelfTest
         new System.Windows.Interop.WindowInteropHelper(window).Handle == IntPtr.Zero,
         "Leaving the expanded preview lost the shared surface, retained large-canvas geometry or created an HWND.");
       report.Add("PASS fallback uses the selected wallpaper's aspect; fractional DPI and partial clipping preserve the physical overlay; shared player retained");
+      foreach (var viewport in new[] { new Size(1100, 1650), new Size(3440, 1440), Size.Empty })
+      {
+        fixture.PlaybackStatus = viewport.IsEmpty ? null : new WallpaperAdaptiveStatus(false, "", false, null) { Viewport = viewport };
+        model.RefreshPlaybackDecision();
+        Require(surface.ReferencePixelSize == viewport && window.CompactPreviewAspect.ReferencePixels == viewport,
+          "The compact preview did not follow a change in the active wallpaper window.");
+      }
+      Require(surface.TrySetStaticPreview(CornerImage(new Size(120, 60))), "Missing fit label fixture.");
+      surface.SetPresentation(WallpaperPresentation.Default with { CropLeftPercent = 10 });
+      Require(window.FramingHint.Text.Contains("108 × 60") && window.FramingHint.Text == window.ExpandedFramingHint.Text &&
+        window.FramingHint.Visibility == Wpf.Visibility.Visible, "Framing hints disagree across preview modes.");
+      surface.SetPresentation(WallpaperPresentation.Default);
+      Require(window.FramingHint.Visibility == Wpf.Visibility.Collapsed &&
+        window.ExpandedFramingHint.Visibility == Wpf.Visibility.Collapsed, "Stale framing hint after reset.");
+      report.Add("PASS physical client dimensions in compact preview and manual crop labels across both previews");
       ManagerEditorWindowSelfTest.Verify(window);
       report.Add("PASS independent editor, stable library and enlarged canvas, right-side playback, dragging, DPI, hiding and restoring");
     }

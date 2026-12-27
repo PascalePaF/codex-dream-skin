@@ -885,7 +885,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
   {
     if (!double.IsFinite(dpiScaleX) || !double.IsFinite(dpiScaleY) || dpiScaleX <= 0 || dpiScaleY <= 0)
       throw new ArgumentOutOfRangeException(nameof(dpiScaleX));
-    var artwork = borders.Artwork(source, presentation.Fit);
+    var artwork = WallpaperFraming.Artwork(source, presentation, borders);
     var destination = PresentationRectangle(artwork.Size, target, presentation);
     if (destination.IsEmpty) throw new ArgumentException("壁纸与窗口尺寸必须大于零。");
     return new WpfMedia.DrawingBrush(drawing)

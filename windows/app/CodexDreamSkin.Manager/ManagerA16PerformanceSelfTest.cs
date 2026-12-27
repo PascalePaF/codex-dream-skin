@@ -17,6 +17,7 @@ internal static class ManagerA16PerformanceSelfTest
       CheckOrientation(root);
       CheckPlaybackOwnership(root);
       CheckVideoRestore(root);
+      CheckLateOneSidedVideo(root);
       CheckVideoSizing();
       CheckLibraryWorkingSet(root);
     }
@@ -151,6 +152,44 @@ internal static class ManagerA16PerformanceSelfTest
     Require(ManagerA7PresentationSelfTest.RenderPixel(preview, 64, 36, 32, 2).G > 130 &&
       surface.SharePlayingVideo()!.CurrentPlayer == shared.CurrentPlayer,
       "The mirrored preview lost the shared movie crop or restarted playback.");
+  }
+
+  private static void CheckLateOneSidedVideo(string root)
+  {
+    // Use a real H.264 stream. Its first three seconds are entirely black,
+    // followed by a visible scene with a strip on the left only.
+    const int width = 320, height = 180;
+    var dark = new byte[width * height * 4];
+    var padded = new byte[dark.Length];
+    for (var i = 0; i < dark.Length; i += 4)
+    {
+      dark[i + 3] = padded[i + 3] = 255;
+      if ((i / 4) % width >= 40) padded[i + 1] = 210;
+    }
+    var frames = Enumerable.Repeat(dark, 90).Concat(Enumerable.Repeat(padded, 60)).ToArray();
+    var path = Path.Combine(root, "late-left.mp4");
+    Wait(Task.Run(() => WallpaperVideoEncoder.EncodeFixture(path, width, height, frames)));
+    using var host = new WallpaperPreviewSurface(root) { AllowAudio = false };
+    host.SetPresentation(WallpaperPresentation.Default with { Fit = WallpaperFitMode.SmartFill });
+    Wait(host.SetSourceAsync(new WallpaperItem(path, "late", ".mp4", WallpaperKind.Video,
+      new FileInfo(path).Length, File.GetLastWriteTime(path))));
+    var stream = host.SharePlayingVideo()!;
+    using var preview = new WallpaperPreviewSurface(root) { AllowAudio = false };
+    preview.SetPresentation(host.Presentation);
+    preview.DisplaySharedVideo(stream);
+    Wait(Until(() => host.MeasuredBorders is not null && preview.MeasuredBorders is not null));
+    Require(host.MeasuredBorders is { Left: >= 14 and <= 18, Right: 0, Top: 0, Bottom: 0 } &&
+      host.MeasuredBorders == preview.MeasuredBorders && host.SharePlayingVideo()!.CurrentPlayer == stream.Player &&
+      host.IsPlaying && preview.IsPlaying && stream.BorderProbe is { Running: false },
+      $"Blank intro or single-edge movie failed to converge on one shared crop ({host.MeasuredBorders}).");
+    var manual = host.Presentation with { CropRightPercent = 10 };
+    preview.SetPresentation(manual);
+    Require(WallpaperFraming.Artwork(stream.Size, manual, preview.MeasuredBorders.GetValueOrDefault()) ==
+      new Rectangle(0, 0, 288, 180) && host.Presentation != manual,
+      "A preview draft changed live playback or stacked manual and automatic cuts.");
+    preview.SetPresentation(host.Presentation);
+    Require(preview.MeasuredBorders == host.MeasuredBorders && stream.BorderProbe is { Running: false },
+      "Resetting manual framing re-probed a shared movie.");
   }
 
   private static void CheckVideoSizing()

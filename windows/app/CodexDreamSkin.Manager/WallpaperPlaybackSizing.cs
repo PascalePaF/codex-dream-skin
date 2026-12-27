@@ -25,7 +25,7 @@ internal static class WallpaperPlaybackSizing
   internal static Size Required(Size source, Size viewport, WallpaperPresentation presentation, WallpaperBorders borders = default)
   {
     if (source.Width <= 0 || source.Height <= 0 || viewport.Width <= 0 || viewport.Height <= 0) return source;
-    var artwork = borders.Artwork(source, presentation.Fit).Size;
+    var artwork = WallpaperFraming.Artwork(source, presentation, borders).Size;
     var projected = NativeWallpaperHost.PresentationRectangle(artwork, viewport, presentation);
     // The decoder still supplies the whole frame including embedded padding.
     return new((int)Math.Ceiling(projected.Width * (source.Width / (double)artwork.Width)),

@@ -13,6 +13,7 @@ internal sealed record SharedWallpaperVideo(WpfMedia.MediaPlayer Player, Size Si
   internal PlaybackTimeline Timing => ReadTiming?.Invoke() ?? default;
   internal Func<WallpaperPlaybackDiagnostics?>? ReadDiagnostics { get; init; }
   internal Func<WallpaperBorders?>? ReadBorders { get; init; }
+  internal WallpaperPreviewSurface.BorderProbeState? BorderProbe { get; init; }
   internal WallpaperPlaybackDiagnostics? PlaybackDiagnostics => ReadDiagnostics?.Invoke();
   internal WpfMedia.MediaPlayer CurrentPlayer => LiveDrawing?.Player ?? Player;
   internal Size DecodedSize => CurrentPlayer.NaturalVideoWidth > 0 && CurrentPlayer.NaturalVideoHeight > 0 ?
@@ -62,7 +63,8 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
         LiveDrawing = content.Drawing as WpfMedia.VideoDrawing,
         CopyPath = content.CachePath,
         ReadTiming = () => content.Timing,
-        ReadBorders = () => content.Borders,
+        ReadBorders = () => content.Borders ?? content.BorderProbe.Result,
+        BorderProbe = content.BorderProbe,
         ReadDiagnostics = () => ReferenceEquals(content, _content) ? PlaybackDiagnostics : null,
       } : null;
   internal double ActualPlaybackSpeed => _content?.Player?.SpeedRatio ?? Presentation.PlaybackSpeed;
@@ -129,6 +131,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
     Presentation = value;
     _visual.Presentation = value;
     UpdateBorders();
+    NotifyFramingChanged();
     _visual.InvalidateVisual();
     UpdatePlaybackResolution();
   }
@@ -273,6 +276,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
       previous?.Dispose();
       StopBorderProbe();
       UpdateBorders();
+      NotifyFramingChanged();
     }
     finally
     {
@@ -357,6 +361,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
     SourcePath = video.SourcePath;
     _visual.SetSource(drawing, video.Size);
     Play();
+    NotifyFramingChanged();
   }
 
   // Updating only the drawing keeps an in-flight full image or video request alive.
@@ -389,6 +394,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
       _content = candidate;
       _visual.SetSource(candidate.Drawing, candidate.SourceSize);
       UpdateBorders();
+      NotifyFramingChanged();
       return true;
     }
     catch (Exception exception) when (exception is InvalidOperationException or ArgumentException or IOException or NotSupportedException)
@@ -526,6 +532,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
     _content = null;
     SourcePath = null;
     LastFailure = null;
+    NotifyFramingChanged();
   }
 
   public void Dispose()
@@ -576,7 +583,9 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
     if (_disposed || content.Disposed) return;
     content.Failure ??= exception;
     if (!ReferenceEquals(content, _content)) return;
+    StopBorderProbe();
     LastFailure = content.Failure;
+    NotifyFramingChanged();
     MediaFailed?.Invoke(this, content.Failure.Message);
   }
 
@@ -640,8 +649,8 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
     public WpfMedia.Drawing? Drawing;
     public Size SourceSize, DecodedSize;
     public PlaybackTimeline Timing;
-    public WallpaperBorders? Borders, PreviousSample;
-    public int BorderSamples;
+    public WallpaperBorders? Borders;
+    public readonly BorderProbeState BorderProbe = new();
     public string? CachePath, ValidatedVideoPath;
     public bool ProxyFailed, SourceHasAudio, HighMemoryDecode;
     public string ProxyReason = "";
@@ -659,6 +668,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
     {
       if (Disposed) return;
       Disposed = true;
+      BorderProbe.Suspend();
       try { Player?.Close(); }
       catch (Exception exception) when (exception is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
       if (Drawing is WpfMedia.VideoDrawing video) video.Player = null;

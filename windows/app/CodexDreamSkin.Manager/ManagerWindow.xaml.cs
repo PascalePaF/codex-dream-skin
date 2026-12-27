@@ -249,6 +249,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     _officialPreviewRequest++;
     if (_previewCard is not null) _previewCard.PropertyChanged -= PreviewCardChanged;
     _previewSurface.MediaFailed -= OnPreviewFailed;
+    _previewSurface.FramingChanged -= OnFramingChanged;
     _previewSurface.Dispose();
     _officialPreview.Dispose();
     if (_tray is not null) { _tray.Visible = false; _tray.ContextMenuStrip?.Dispose(); _tray.Dispose(); _tray = null; }
@@ -290,6 +291,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   {
     if (args.PropertyName is nameof(ManagerViewModel.EffectiveLowGpuPlayback) or nameof(ManagerViewModel.AdaptivePlayback))
       _previewSurface.SetPlaybackPolicy(_viewModel.EffectiveLowGpuPlayback, _viewModel.AdaptivePlayback);
+    if (args.PropertyName == nameof(ManagerViewModel.PlaybackViewport)) UpdateCompactViewport();
     if (args.PropertyName == nameof(ManagerViewModel.PlaylistRunning)) _playlistTimer.IsEnabled = _viewModel.PlaylistRunning;
     if (args.PropertyName == nameof(ManagerViewModel.IsApplying) && _viewModel.IsApplying) ApplicationProgress.ResetForApplication();
     if (args.PropertyName == nameof(ManagerViewModel.SelectedWallpaper) ||
@@ -637,7 +639,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
       HideOfficialPreview();
       _canvasViewportPixels = System.Drawing.Rectangle.Empty;
       _previewSurface.CanvasRegion = System.Windows.Rect.Empty;
-      _previewSurface.ReferencePixelSize = System.Drawing.Size.Empty;
+      UpdateCompactViewport();
     }
   }
   private void UpdateContentVisibility()
@@ -729,7 +731,8 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   {
     // Use the same clipped frame for DWM and the wallpaper, including at fractional DPI.
     _canvasViewportPixels = viewport;
-    var reference = status.Available ? status.SourceSize : _previewSurface.SourcePixelSize;
+    var reference = status.Available ? status.SourceSize :
+      ClientViewport.IsEmpty ? _previewSurface.SourcePixelSize : ClientViewport;
     CanvasWorkspace.ReferencePixels = reference;
     var fallback = status.Available ? default : _previewCanvas.Layout(viewport, reference);
     var frame = status.Available ? status.ImageBounds : fallback.ImageBounds;

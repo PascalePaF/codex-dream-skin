@@ -15,6 +15,7 @@ internal static class ManagerA7PresentationSelfTest
       throw new InvalidOperationException("A7 presentation checks require an STA thread.");
     Parameters();
     Geometry();
+    ManagerFramingSelfTest.Run();
     ColorAndShader();
     PlaybackConfiguration();
     PausePolicy();

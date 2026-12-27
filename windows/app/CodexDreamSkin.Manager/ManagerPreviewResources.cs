@@ -42,6 +42,8 @@ public partial class ManagerWindow
   private void InitializePreviewResources()
   {
     _previewSurface.UsePreviewPlaybackViewport(_viewModel.CacheDirectory);
+    _previewSurface.FramingChanged += OnFramingChanged;
+    UpdateCompactViewport();
     SmallPreviewHost.SizeChanged += (_, _) => SchedulePreviewSize();
     _previewSizeDelay.Tick += (_, _) => { _previewSizeDelay.Stop(); UpdatePreview(); };
     Activated += (_, _) => UpdatePreviewPlayback();
@@ -63,8 +65,13 @@ public partial class ManagerWindow
     if (_expandedPreview || presentation.Fit is WallpaperFitMode.Center or WallpaperFitMode.Tile) return System.Drawing.Size.Empty;
     var dpi = VisualTreeHelper.GetDpi(SmallPreviewHost);
     var zoom = Math.Max(1, presentation.ZoomPercent / 100d);
+    // A narrow cutout needs more samples. Keep the thumbnail budget bounded
+    // even when the original has been reduced to a tenth on both axes.
+    if (presentation.HasManualCrop)
+      zoom *= Math.Min(2.5, 100d / (100 - Math.Max(presentation.CropLeftPercent + presentation.CropRightPercent,
+        presentation.CropTopPercent + presentation.CropBottomPercent)));
     // Round up. Minor layout shifts and slider adjustments can reuse the same decoded image.
-    int Bucket(double pixels) => Math.Clamp((int)Math.Ceiling(pixels * zoom / 256) * 256, 256, 16384);
+    int Bucket(double pixels) => Math.Clamp((int)Math.Ceiling(pixels * zoom / 256) * 256, 256, 4096);
     return new(Bucket((SmallPreviewHost.ActualWidth > 0 ? SmallPreviewHost.ActualWidth : 480) * dpi.DpiScaleX),
       Bucket((SmallPreviewHost.ActualHeight > 0 ? SmallPreviewHost.ActualHeight : 270) * dpi.DpiScaleY));
   }

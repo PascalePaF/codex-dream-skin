@@ -644,7 +644,7 @@
             </StackPanel>
             <Button x:Name="AdvancedToggleButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE9E9;" Grid.Column="2" Content="高级" Style="{StaticResource PanelCommand}" Click="OnToggleAdvanced" />
           </Grid>
-          <local:WallpaperAspectFrame><local:ArtworkFrame x:Name="SmallPreviewFrame" Background="{DynamicResource PreviewCanvasBrush}" CornerRadius="11"
+          <local:WallpaperAspectFrame x:Name="CompactPreviewAspect"><local:ArtworkFrame x:Name="SmallPreviewFrame" Background="{DynamicResource PreviewCanvasBrush}" CornerRadius="11"
              Cursor="Hand" MouseLeftButtonUp="OnExpandPreview" ToolTip="放大预览">
             <Grid>
               <ContentControl x:Name="SmallPreviewHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
@@ -778,9 +778,11 @@
           <DockPanel Margin="0,12,0,0">
             <TextBlock Text="壁纸适配" Style="{StaticResource FieldLabel}" Margin="0,0,12,0" />
             <ComboBox x:Name="FitSelector" AutomationProperties.Name="壁纸适配" DisplayMemberPath="Label" SelectedValuePath="Value"
-                      ToolTip="填充会限制缩小和移动，避免露底。智能铺满尝试去掉素材自带的对称黑边。镜像延展用画面反射填满余下空间。"
+                      ToolTip="智能铺满会尝试识别四边黑条并铺满窗口。镜像延展保留主体，反射填充空白。要手动调整，请打开高级 → 适配与裁切。"
                       SelectedValue="{Binding FitMode, Mode=TwoWay}" />
           </DockPanel>
+          <TextBlock x:Name="FramingHint" Foreground="{DynamicResource MutedBrush}" Visibility="Collapsed"
+                     TextTrimming="CharacterEllipsis" FontSize="12" Margin="0,5,0,0" />
           <DockPanel Margin="0,10,0,0">
             <TextBlock Text="显示优化" Style="{StaticResource FieldLabel}" Margin="0,0,12,0" />
             <ComboBox x:Name="DisplayModeSelector" AutomationProperties.Name="显示优化" DisplayMemberPath="Label" SelectedValuePath="Value"
@@ -873,6 +875,8 @@
           </local:WrappingActionBar>
           <StackPanel Grid.Row="2" Grid.ColumnSpan="3">
             <TextBlock x:Name="ExpandedMediaModeReason" Style="{StaticResource MediaModeExplanation}" />
+            <TextBlock x:Name="ExpandedFramingHint" Foreground="{DynamicResource MutedBrush}" Visibility="Collapsed"
+                       TextTrimming="CharacterEllipsis" FontSize="12" Margin="0,4,0,0" />
             <TextBlock x:Name="ExpandedPlaybackDetail" Foreground="{DynamicResource MutedBrush}" Visibility="Collapsed"
                        FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0" />
             <TextBlock Text="{Binding DisplayExplanation}" Foreground="{DynamicResource MutedBrush}"

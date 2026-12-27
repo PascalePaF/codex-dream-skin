@@ -69,16 +69,36 @@ public sealed class ResponsiveWallpaperPanel : System.Windows.Controls.Panel
 
 public sealed class WallpaperAspectFrame : Decorator
 {
+  private System.Drawing.Size _reference;
+  internal System.Drawing.Size ReferencePixels
+  {
+    get => _reference;
+    set
+    {
+      if (value == _reference) return;
+      _reference = value;
+      InvalidateMeasure();
+    }
+  }
+  private WpfSize Fit(double width, double height)
+  {
+    // Only the client preview opts into a reference size. Keep the library
+    // card grid and import dialog at their established 16:9 proportions.
+    var ratio = _reference.Width / (double)_reference.Height;
+    var h = Math.Min(Math.Min(height, 390), width / ratio);
+    return new WpfSize(h * ratio, h);
+  }
   protected override WpfSize MeasureOverride(WpfSize available)
   {
     var width = double.IsFinite(available.Width) ? Math.Max(1, available.Width) : 226;
-    var size = new WpfSize(width, width * 9 / 16);
+    var size = _reference.IsEmpty ? new WpfSize(width, width * 9 / 16) : Fit(width, available.Height);
     Child?.Measure(size);
     return size;
   }
   protected override WpfSize ArrangeOverride(WpfSize finalSize)
   {
-    Child?.Arrange(new WpfRect(new WpfPoint(), finalSize));
+    var size = _reference.IsEmpty ? finalSize : Fit(finalSize.Width, finalSize.Height);
+    Child?.Arrange(new WpfRect(new WpfPoint((finalSize.Width - size.Width) / 2, (finalSize.Height - size.Height) / 2), size));
     return finalSize;
   }
 }
