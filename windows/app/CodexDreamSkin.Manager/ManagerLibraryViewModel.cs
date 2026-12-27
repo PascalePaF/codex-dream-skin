@@ -2,6 +2,8 @@ namespace CodexDreamSkin.Manager;
 
 internal sealed partial class ManagerViewModel
 {
+  internal bool SetLibraryGridVisibility(bool visible) => _thumbnails.SetGridVisible(visible);
+
   private LibraryKindFilter _kindFilter;
   private LibraryOriginFilter _originFilter;
   private bool _favoritesOnly, _batchMode, _batchEditing;

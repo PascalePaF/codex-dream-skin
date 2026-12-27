@@ -8,8 +8,11 @@ namespace CodexDreamSkin.Manager;
 internal sealed class WallpaperThumbnailCache : IDisposable
 {
   internal const int PixelLimit = 512;
+  private const long BackgroundByteLimit = 12L * 1024 * 1024;
   private readonly object _sync = new();
-  private readonly Dictionary<Key, Entry> _entries = new();
+  // One resident revision per normalized path. The LRU node retains the full
+  // source identity so a revision change misses without scanning the cache.
+  private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
   private readonly LinkedList<Key> _lru = new();
   private readonly Dictionary<Key, Job> _pending = new();
   private readonly LinkedList<Job> _queue = new();
@@ -20,7 +23,7 @@ internal sealed class WallpaperThumbnailCache : IDisposable
   private readonly long _byteLimit;
   private readonly int _entryLimit, _workerLimit, _queueLimit;
   private int _workers, _peakWorkers, _peakPending, _decodes, _hits;
-  private long _bytes;
+  private long _bytes, _residentLimit;
   private bool _disposed;
 
   internal WallpaperThumbnailCache(Func<WallpaperThumbnailSource, CancellationToken, BitmapSource?>? decode = null,
@@ -28,12 +31,30 @@ internal sealed class WallpaperThumbnailCache : IDisposable
     Func<WallpaperItem, CancellationToken, Task<WallpaperItem>>? recover = null)
   {
     if (byteLimit < 1 || entryLimit < 1 || workers is < 1 or > 4 || queued < 1) throw new ArgumentOutOfRangeException(nameof(byteLimit));
-    _byteLimit = byteLimit; _entryLimit = entryLimit; _workerLimit = workers; _queueLimit = queued; _token = _lifetime.Token;
+    _residentLimit = _byteLimit = byteLimit; _entryLimit = entryLimit; _workerLimit = workers; _queueLimit = queued; _token = _lifetime.Token;
     _decode = decode ?? Decode;
     _recover = recover;
   }
   internal (long Bytes, int Entries, int Decodes, int Hits, int PeakWorkers, int PeakPending) Statistics
   { get { lock (_sync) return (_bytes, _entries.Count, _decodes, _hits, _peakWorkers, _peakPending); } }
+
+  // Reclaim old pixels in the tray. Give the last visible rows precedence over
+  // more recent speculative decodes. Batch analysis can still use the cache.
+  internal void SetGalleryVisible(bool visible, IReadOnlyList<WallpaperThumbnailSource> nearest)
+  {
+    lock (_sync)
+    {
+      if (_disposed) return;
+      _residentLimit = visible ? _byteLimit : Math.Min(_byteLimit, BackgroundByteLimit);
+      if (_bytes <= _residentLimit) return;
+      for (var i = nearest.Count - 1; i >= 0; i--)
+        if (Lookup(Key.For(nearest[i])) is { } entry) Touch(entry);
+      while (_bytes > _residentLimit) Remove(_lru.Last!.Value.Path);
+    }
+  }
+
+  private void Touch(Entry entry) { _lru.Remove(entry.Node); _lru.AddFirst(entry.Node); }
+  private Entry? Lookup(Key key) => _entries.TryGetValue(key.Path, out var entry) && entry.Node.Value == key ? entry : null;
 
   internal bool TryGet(WallpaperThumbnailSource source, out BitmapSource? image)
   {
@@ -42,8 +63,8 @@ internal sealed class WallpaperThumbnailCache : IDisposable
   private bool TryGetLocked(Key key, out BitmapSource? image)
   {
     image = null;
-    if (_disposed || !_entries.TryGetValue(key, out var entry)) return false;
-    _lru.Remove(entry.Node); _lru.AddFirst(entry.Node); _hits++;
+    if (_disposed || Lookup(key) is not { } entry) return false;
+    Touch(entry); _hits++;
     image = entry.Image; return true;
   }
   internal Task<BitmapSource?> GetAsync(WallpaperThumbnailSource source, CancellationToken cancellation, bool priority = false)
@@ -127,15 +148,18 @@ internal sealed class WallpaperThumbnailCache : IDisposable
   private void Remember(Key key, BitmapSource image)
   {
     var bytes = checked((long)image.PixelWidth * image.PixelHeight * Math.Max(4, (image.Format.BitsPerPixel + 7) / 8));
-    if (bytes > _byteLimit) return;
+    if (bytes > _residentLimit) return;
     // Drop older versions of the same source so repeated edits do not consume
     // the entire hot cache. Already displayed cards keep their own image.
-    foreach (var older in _entries.Keys.Where(value => value.Path == key.Path && value != key).ToArray()) Remove(older);
-    while (_entries.Count >= _entryLimit || _bytes + bytes > _byteLimit) Remove(_lru.Last!.Value);
-    _entries.Add(key, new(image, bytes, _lru.AddFirst(key))); _bytes += bytes;
+    Remove(key.Path);
+    while (_entries.Count >= _entryLimit || _bytes + bytes > _residentLimit) Remove(_lru.Last!.Value.Path);
+    _entries.Add(key.Path, new(image, bytes, _lru.AddFirst(key))); _bytes += bytes;
   }
-  private void Remove(Key key)
-  { var entry = _entries[key]; _entries.Remove(key); _lru.Remove(entry.Node); _bytes -= entry.Bytes; }
+  private void Remove(string path)
+  {
+    if (!_entries.Remove(path, out var entry)) return;
+    _lru.Remove(entry.Node); _bytes -= entry.Bytes;
+  }
   private static BitmapSource? Decode(WallpaperThumbnailSource source, CancellationToken cancellation)
   {
     if (source.Length < 0) return null;

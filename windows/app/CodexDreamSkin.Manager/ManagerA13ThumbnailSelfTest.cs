@@ -21,6 +21,8 @@ internal static class ManagerA13ThumbnailSelfTest
       CacheContracts(root, report).GetAwaiter().GetResult();
       CompleteImages(root, report);
       SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+      BackgroundResidency(root, report);
+      ReplaceViewport(root, report);
       Library(runtime, root, report);
       report.Add("PASS no desktop HWND, official commands, source modification, disk-thumbnail cache or implicit Apply");
     }
@@ -35,6 +37,84 @@ internal static class ManagerA13ThumbnailSelfTest
       foreach (var path in Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories)) SettingsStore.EnsureNoReparsePoints(path);
       Directory.Delete(root, recursive: true);
     }
+  }
+
+  private static WallpaperCard[] Cards(string root, int count) => Enumerable.Range(0, count).Select(index =>
+  {
+    var item = new WallpaperItem(Path.Combine(root, $"virtual-{index}.png"), index.ToString(), ".png",
+      WallpaperKind.Image, 1, DateTime.UnixEpoch);
+    return new WallpaperCard(item, LibraryThumbnails.Source(WallpaperThumbnailSource.FromCatalog(item), count));
+  }).ToArray();
+
+  private static void BackgroundResidency(string root, List<string> report)
+  {
+    var cards = Cards(root, 48);
+    var selected = cards[^1];
+    using var cache = new WallpaperThumbnailCache((_, _) => Solid(512, 288));
+    using var gallery = new LibraryThumbnails(cache, cards, cards, () => selected, default,
+      () => throw new InvalidOperationException("Unexpected thumbnail failure."));
+    gallery.Warm(default); Pump(gallery.Ready);
+    var before = cache.Statistics;
+    Require(before.Decodes == cards.Length && before.Bytes == 48L * 512 * 288 * 4,
+      "The gallery did not fully populate its foreground cache.");
+    var nearest = cards.Take(8).ToArray();
+    var images = nearest.Select(card => card.Thumbnail).ToArray();
+    var cover = selected.Thumbnail;
+    gallery.Prioritize(nearest);
+    gallery.SetGridVisible(false);
+    gallery.SetGridVisible(true); Pump(gallery.Ready);
+    Require(cache.Statistics.Decodes == before.Decodes && cards.All(card => card.Thumbnail is not null),
+      "Briefly covering the grid discarded warm images.");
+    gallery.SetVisible(false);
+    var trimmed = cache.Statistics;
+    Require(trimmed.Bytes > 0 && trimmed.Bytes <= 12L * 1024 * 1024 && ReferenceEquals(selected.Thumbnail, cover) &&
+      cards.Count(card => card.Thumbnail is not null) == 1, "Hidden image bindings or cold cache entries survived tray trimming.");
+    gallery.Reuse(nearest[0], cards.Length);
+    gallery.Warm(default); gallery.Prioritize(cards.TakeLast(5).ToArray()); Pump(gallery.Ready);
+    Require(nearest.All(card => card.Thumbnail is null) && cache.Statistics.Decodes == before.Decodes,
+      "A hidden rescan rebound thumbnails or restarted prefetch.");
+    Require(gallery.SetVisible(true) && nearest.Select(card => card.Thumbnail).SequenceEqual(images) &&
+      cache.Statistics.Decodes == before.Decodes, "Restoring the last visible rows forced fresh decodes.");
+    gallery.Prioritize(cards.Take(32).ToArray()); Pump(gallery.Ready);
+    Require(cache.Statistics.Bytes > 12L * 1024 * 1024 && cards.Take(32).All(card => card.Thumbnail is not null),
+      "Restoring the window did not restore its foreground budget.");
+    gallery.SetVisible(false);
+    var batch = cache.GetAsync(cards[^2].ThumbnailSource, default); Pump(batch);
+    Require(batch.Result is { IsFrozen: true } && cache.Statistics.Bytes <= 12L * 1024 * 1024,
+      "An independent background decode lost its result or exceeded the hidden cache limit.");
+    report.Add($"PASS tray cache accounting {before.Bytes} to {trimmed.Bytes} bytes / selected cover / hot return without decoding / background batch");
+  }
+
+  private static void ReplaceViewport(string root, List<string> report)
+  {
+    var cards = Cards(root, 160);
+    using var entered = new CountdownEvent(2);
+    using var release = new ManualResetEventSlim();
+    var calls = 0;
+    using var cache = new WallpaperThumbnailCache((_, token) =>
+    {
+      if (Interlocked.Increment(ref calls) <= 2) { entered.Signal(); release.Wait(token); }
+      return Solid(352, 198);
+    });
+    using var gallery = new LibraryThumbnails(cache, cards, cards, () => null, default,
+      () => throw new InvalidOperationException("Unexpected viewport failure."));
+    gallery.Warm(default);
+    Require(entered.Wait(TimeSpan.FromSeconds(5)), "The initial viewport did not occupy both decoders.");
+    var shared = cache.GetAsync(cards[0].ThumbnailSource, default);
+    try
+    {
+      for (var first = 8; first < cards.Length; first += 8) gallery.Prioritize(cards.Skip(first).Take(8).ToArray());
+      Require(cache.Statistics.PeakPending == 2, "Scrolling queued obsolete decodes behind two busy workers.");
+      gallery.SetVisible(false);
+    }
+    finally { release.Set(); }
+    Pump(gallery.Ready); Pump(shared);
+    Require(cache.Statistics.Decodes == 2 && shared.Result is { IsFrozen: true } && cards.All(card => card.Thumbnail is null),
+      "Hiding interrupted a shared decode or rebound the stale viewport.");
+    gallery.SetVisible(true); Pump(gallery.Ready);
+    Require(cache.Statistics.Decodes == 10 && cards.TakeLast(8).All(card => card.Thumbnail is not null) &&
+      cards.SkipLast(8).All(card => card.Thumbnail is null), "Restoring decoded stale rows before the last requested viewport.");
+    report.Add("PASS 19 rapid scrolls while blocked / peak two gallery requests / shared work survives hide / only final viewport restored");
   }
 
   private static async Task CacheContracts(string root, List<string> report)
@@ -197,6 +277,22 @@ internal static class ManagerA13ThumbnailSelfTest
       "A newly visible last card waited for the entire library instead of receiving viewport priority.");
     Require(new System.Windows.Interop.WindowInteropHelper(window).Handle == IntPtr.Zero, "Viewport priority test created a desktop window.");
     report.Add("PASS real offscreen WPF viewport: scroll from unloaded first page to last page prioritizes last visible card; exactly one decode per source");
+    model.SetLibraryThumbnailVisibility(false);
+    Require(model.SetLibraryThumbnailVisibility(true) && model.UsesViewportThumbnailBudget,
+      "A restored library reverted to eager loading after trimming.");
+    foreach (var fraction in new[] { 1d, .5, 0 })
+    {
+      scroll.ScrollToVerticalOffset(scroll.ScrollableHeight * fraction);
+      Layout(view); window.RefreshThumbnailViewport(); Pump(model.ThumbnailsReady);
+      // Compare the optimized row search to an independent full linear pass.
+      var viewport = new Wpf.Rect(list.RenderSize);
+      var visible = model.LibraryPageCards.Where(card =>
+        list.ItemContainerGenerator.ContainerFromItem(card) is Wpf.FrameworkElement tile &&
+        viewport.IntersectsWith(tile.TransformToAncestor(list).TransformBounds(new Wpf.Rect(tile.RenderSize)))).ToArray();
+      Require(visible.Length > 0 && visible.All(card => card.Thumbnail is { IsFrozen: true }) &&
+        model.Wallpapers.Any(card => card.Thumbnail is null), "A restored viewport skipped a visible row or retained the entire page.");
+    }
+    report.Add("PASS restored offscreen WPF viewport matches full row scan at bottom, middle and top");
   }
   private static void InterlockedMax(ref int target, int value) { int old; do { old = target; if (old >= value) return; } while (Interlocked.CompareExchange(ref target, value, old) != old); }
   private static Imaging.BitmapSource Solid(int width, int height)
