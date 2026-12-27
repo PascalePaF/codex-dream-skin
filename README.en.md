@@ -2,13 +2,13 @@
 
 # codex dream skin
 
-[What's new](docs/releases/V1.0.1.A37-en.md) · Release idle decoders, trim background thumbnails and inspect playlist timing.
+[What's new](docs/releases/V1.0.1.A38-en.md) · Auto color preserves exposure, wallpaper palettes gain previews and the status bar shows the source of readings.
 
 Image and video wallpapers for a normally launched official Codex desktop window on Windows. Select a wallpaper, preview your changes, then press Apply. Switching wallpapers does not require restarting the official client.
 
 [简体中文](README.md) · [Downloads](https://github.com/PascalePaF/codex-dream-skin/releases) · [Changes](CUSTOM_CHANGELOG.md) · [Issues](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.1.A37**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
+This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.1.A38**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
 
 ## Features
 
@@ -24,7 +24,7 @@ This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-D
 - Select wallpapers in Batch mode and choose Auto color to analyze each image independently. Cancel while processing or undo the previews before saving. Confirm Save color results to update only the selected colors, preserving saved framing, opacity and playback settings. Reapply the playlist to use the new colors.
 - The enlarged preview scales the full client window to fit. The sidebar shows the manager’s CPU, GPU and memory usage.
 - Choose Auto, Still image or Video in the right pane or expanded preview, then click Apply. Still mode looks beyond a black introduction for a full-size video frame. An empty or damaged scene image can fall back to a verified recording of the same project. Originals stay intact.
-- Auto color analyzes the thumbnail, with additional Soft and Vivid looks. Open **参数预设** (Presets) in Preview or Advanced to save a complete set of parameters or set a default for untouched wallpapers.
+- Auto color preserves exposure, lifting midtones with brightness only when needed and protecting highlights. Manual exposure, Soft and Vivid remain available. Open **参数预设** (Presets) in Preview or Advanced to save a complete set of parameters or set a default for untouched wallpapers.
 - Each wallpaper remembers its own local draft across restarts. **还原** (Revert) loads the last saved application or the default. Apply changes playback. Disabling automatic saves in Settings keeps earlier records. Drafts, presets and the custom default stay local. Configuration transfers include applied profiles and explicitly saved batch colors.
 - The last playback group, mode and valid intervals return on restart. Press Apply playback to start. When playback starts successfully, the selected wallpaper’s submitted settings are saved if automatic saving is enabled.
 - Advanced opens a tool window on the right. Playback extends it to the right while the library and preview keep their widths. Drag the tool window by its title bar if space is tight.
@@ -34,7 +34,7 @@ This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-D
 - Local images, videos and downloaded Wallpaper Engine projects, with groups, reordering, rename and search.
 - Filter the complete catalog by type, source or favorites. Pages of 160 support direct jumps, Ctrl/Shift ranges, selecting a page or all results and moving between groups. Workshop media preparation is shared across groups. Failed jobs can be reviewed and retried separately.
 - Removing a library item preserves the other cards, decoded thumbnails, scroll position and unaffected preview.
-- Enable session metrics under **Codex 状态栏** to show two green readings in the composer. Each adjusts to its own text. Click the output speed in tok/s to inspect the measurement, or click the latest request’s input cache hit percentage to see context usage. Click outside to dismiss the panel. This feature is off by default.
+- Enable session metrics under **Codex 状态栏** to show two readings in the composer. Each adjusts to its own text. Click the output speed in tok/s to inspect the measurement, or click the latest request’s input cache hit percentage to see context usage. Click outside to dismiss the panel. This feature is off by default.
 - Choose whether to enable metrics on each PC. New installations offer a choice above the wallpaper library. In **Codex status bar → Show session metrics**, click the row, drag the switch or press Space to change your choice. Upgrades preserve it.
 - With metrics enabled, the manager checks [OpenAI pricing](https://developers.openai.com/api/docs/pricing) every 24 hours. You can also refresh manually under **API reference pricing**. Estimates include GPT-6.3 Astra and use current rates for past requests. Your actual bill may differ. The request needs no API key and sends no chat or usage data. Offline, the manager uses the last valid table or the built-in rates.
 - Chats can share a title. In a single official window, the status bar checks the locally recorded thread ID against the visible title. Ambiguous selections stay blank. Measurements resume when local records become available.
@@ -54,6 +54,7 @@ This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-D
 - In Library → Batch, you can auto-correct colors or set the wallpaper reveal to 0–100% for the entire library, including other groups and filtered-out items. Review the count before saving. Other settings and the current picture stay intact. You can undo the most recent library-wide edit during the current session. Items you have since edited are preserved.
 - Fill limits zoom and pan to avoid exposed edges. Smart Fill and Mirror Fit detect black strips independently on each side, sampling video during playback without seeking. Mirror Fit reflects edges into empty space. Dark footage, subtitles or a long black opening can still require manual adjustment.
 - Advanced → Fit and crop adjusts all four edges as percentages of the original. Any nonzero value overrides automatic detection. Preview shows the cropped size before fitting. Reset clears all four insets. Apply commits the draft without modifying the source. Transfers containing manual crops require A36 or later.
+- In Settings → Manager, enable wallpaper matching for dark and light themes. Speed and cache use primary and secondary hues unless overridden manually. Only existing local theme color fields are synced. Unlinking respects manual desktop edits. You can also import a theme code under [Appearance](https://learn.chatgpt.com/docs/reference/settings#appearance). The desktop app decides [which components use its accent](https://help.openai.com/en/articles/11958281-updating-your-visual-experience-on-chatgpt), including how the send button and scrollbar look.
 - The conversation sidebar uses the desktop client's native scrollbar. The manager neither overlays a thumb nor polls its position.
 - 0–100% wallpaper reveal, integer snapping, inline numbers, keyboard and focused mouse-wheel adjustments.
 - Per-wallpaper display modes compensate dark/light official backgrounds or reduce visual interference for reading.
