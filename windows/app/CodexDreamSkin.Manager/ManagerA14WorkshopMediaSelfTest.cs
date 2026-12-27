@@ -46,7 +46,7 @@ internal static class ManagerA14WorkshopMediaSelfTest
     store.Save(settings);
     WallpaperRenderedScene? still = null;
     var commands = new List<string>();
-    using var service = new DreamSkinService(runtime, (_, arguments, token) =>
+    Task<ProcessResult> Execute(string ignored, IReadOnlyList<string> arguments, CancellationToken token)
     {
       token.ThrowIfCancellationRequested();
       string Arg(string name) => arguments[arguments.ToList().IndexOf(name) + 1];
@@ -59,7 +59,9 @@ internal static class ManagerA14WorkshopMediaSelfTest
         _ => throw new InvalidOperationException("Unexpected call " + action),
       };
       return Task.FromResult(new ProcessResult(0, JsonSerializer.Serialize(response), ""));
-    }, host, native, () => true, (_, token) => { token.ThrowIfCancellationRequested(); return Task.FromResult(still); }, () => false);
+    }
+    using var service = new DreamSkinService(runtime, Execute, host, native, () => true,
+      (_, token) => { token.ThrowIfCancellationRequested(); return Task.FromResult(still); }, () => false);
     var prepared = await service.PrepareWallpaperEngineImportAsync(scene, CancellationToken.None);
     Require(prepared.Path == scene.MediaPath && !RenderedSceneFiles.HasReference(prepared.WallpaperEngineReference), "Offline scene import promoted the Workshop cover to an original PNG.");
     var coverPreview = await service.GetPreviewWallpaperAsync(prepared);
@@ -68,6 +70,17 @@ internal static class ManagerA14WorkshopMediaSelfTest
     catch (InvalidOperationException error) when (error.Message.Contains("完整场景尚未生成")) { }
     Require(host.Calls == 0 && commands.Count == 0, "Offline automatic scene selection touched an official client.");
     report.Add("PASS offline validated package imports without launching WE, Workshop cover stays preview-only in automatic mode");
+
+    service.AllowTemporarySceneCover = true;
+    try { await service.ApplySelectionAsync(prepared, WallpaperPresentation.Default); throw new IOException("Blank cover reached host."); }
+    catch (WallpaperItemException error) when (error.Message.Contains("空白")) { }
+    File.Delete(cover);
+    new WallpaperCaptureFrame(32, 32, Enumerable.Repeat((byte)155, 32 * 32 * 4).ToArray()).SavePng(cover);
+    try { await service.ApplySelectionAsync(prepared, WallpaperPresentation.Default with { MediaMode = WallpaperMediaMode.Motion });
+      throw new IOException("Motion silently used a temporary cover."); }
+    catch (WallpaperItemException error) when (error.Message.Contains("动态视频尚未生成")) { }
+    service.AllowTemporarySceneCover = false;
+    Require(host.Calls == 0 && commands.Count == 0, "Rejected media reached host.");
 
     var temporaryPng = Path.Combine(cache, "input.png");
     new WallpaperCaptureFrame(width, height, Enumerable.Repeat((byte)255, width * height * 4).ToArray()).SavePng(temporaryPng);
@@ -80,6 +93,7 @@ internal static class ManagerA14WorkshopMediaSelfTest
     { pixels[o + (o < pixels.Length / 2 ? 2 : 0)] = 220; pixels[o + 3] = 255; }
     WallpaperVideoEncoder.EncodeFixture(original, videoWidth, videoHeight, Enumerable.Repeat(pixels, seconds * 30).ToArray());
     var videoHash = Hash(original); var movie = Path.Combine(cache, videoHash + ".mp4"); File.Move(original, movie);
+    await CheckOfflineUpgrade(runtime, Execute, scene, root, still, movie, videoHash, report);
     File.WriteAllText(Path.Combine(cache, WallpaperSceneRenderer.VideoSourceKey(scenePath, seconds) + ".video.json"),
       JsonSerializer.Serialize(new { Schema = 1, SourcePath = scenePath, PackageSha256 = Hash(scenePath), ProjectSha256 = Hash(descriptor),
         SourceWidth = width, SourceHeight = height, Width = videoWidth, Height = videoHeight, Seconds = seconds, Fps = 30,
@@ -187,6 +201,76 @@ internal static class ManagerA14WorkshopMediaSelfTest
     report.Add("PASS closed engine and missing source: manual/playlist common Apply resolver and preview select verified full movie or original static PNG");
     await CheckStillFrames(service, host, cache, row.Item, root, report);
     await model.StopAutoRenderAsync();
+  }
+
+  private static async Task CheckOfflineUpgrade(RuntimeProvisioner runtime,
+    Func<string, IReadOnlyList<string>, CancellationToken, Task<ProcessResult>> execute, WallpaperEngineItem scene,
+    string root, WallpaperRenderedScene original, string movie, string videoHash, List<string> report)
+  {
+    foreach (var variant in new[] { "auto", "still", "decoder-failed", "different-card" })
+    {
+      var native = Path.Combine(root, "upgrade-" + variant);
+      var cache = Path.Combine(native, "scene-renders");
+      Directory.CreateDirectory(cache);
+      var moviePath = Path.Combine(cache, Path.GetFileName(movie));
+      var still = original with { Path = Path.Combine(cache, Path.GetFileName(original.Path)) };
+      var host = new TestHost { RejectVideo = variant == "decoder-failed" };
+      var store = new SettingsStore(Path.Combine(native, "settings.json"));
+      store.Save(new AppSettings { LibraryPath = Path.Combine(native, "library") });
+      using var service = new DreamSkinService(runtime, execute, host, native, () => true,
+        (_, _) => Task.FromResult<WallpaperRenderedScene?>(still), () => false);
+      using var model = new ManagerViewModel(service, store, enableStartupIntegration: false);
+      await model.InitializeAsync();
+      if (variant != "still") model.AllowTemporarySceneCover = true;
+      Require(store.Load().AllowTemporarySceneCover == (variant != "still"), "Temporary cover preference failed to persist.");
+      await model.CatalogDownloadedWallpapersAsync(new[] { scene });
+      var clock = new ManagerA14PlaylistSelfTest.FixtureClock();
+      model.PlaylistClock = clock;
+      model.PreviewPlaybackGroupId = WallpaperLibraryState.AllGroupId;
+      await model.ReloadLibraryAsync(); await model.PlaylistListingReady;
+      model.SelectedWallpaper = model.Wallpapers.Single(card => card.Item.Path == scene.MediaPath);
+      model.PlaylistMode = PlaylistMode.Shuffle;
+      model.MediaMode = variant == "still" ? WallpaperMediaMode.Still : WallpaperMediaMode.Auto;
+      model.Brightness = 13;
+      Require(model.CommitPlaylistInterval("30") && model.CanApplyPreview, "No offline selection.");
+      await model.ApplyPreviewAsync();
+      Require(host.Kind == WallpaperKind.Image && service.UsesTemporaryCover && model.PlaylistRunning &&
+        model.WallpaperStatus.Contains("临时封面") && !RenderedSceneFiles.HasReference(store.Load().WallpaperEngineImports.Single()),
+        "Offline fallback missing or promoted to a full image: " + variant + " " + model.ApplyStatusText);
+      clock.Advance(8); await model.TickPlaylistAsync();
+      model.Brightness = -19;
+      File.Copy(original.Path, still.Path); File.Copy(movie, moviePath);
+      var image = new WallpaperAutoRenderArtifact(still.Path, new FileInfo(still.Path).Length, still.Sha256);
+      var video = new WallpaperAutoRenderArtifact(moviePath, new FileInfo(moviePath).Length, videoHash);
+      if (variant == "different-card")
+      {
+        var other = new WallpaperItem(still.Path, "other", ".png", WallpaperKind.Image, image.Length, DateTime.Now,
+          WallpaperSource.RenderedScene, RenderedSceneFiles.Attach(new(), still));
+        await service.ApplySelectionAsync(other, WallpaperPresentation.Default);
+        var generation = host.Calls;
+        await model.QueueGeneratedSceneSyncAsync(scene, new(new[] { image, video }));
+        Require(host.Calls == generation && service.ActiveSelection?.Path == other.Path, "A late receipt stole the current card.");
+      }
+      else
+      {
+        if (variant == "auto")
+        {
+          await model.QueueGeneratedSceneSyncAsync(scene, new(new[] { image }));
+          Require(!service.UsesTemporaryCover && host.Path == still.Path, "First complete image did not replace the cover.");
+        }
+        var result = new WallpaperAutoRenderResult(new[] { image, video });
+        await model.QueueGeneratedSceneSyncAsync(scene, result);
+        var calls = host.Calls;
+        await model.QueueGeneratedSceneSyncAsync(scene, result);
+        Require(host.Calls == calls && !service.UsesTemporaryCover && host.Path == (variant == "auto" ? moviePath : still.Path) &&
+          service.ActiveSelection?.Path == scene.MediaPath && model.PlaylistRunning &&
+          model.ActivePlaylistRemaining == TimeSpan.FromSeconds(22) && host.Presentation.Brightness == 13 &&
+          model.Brightness == -19 && model.Wallpapers.Count == 1,
+          $"Upgrade lost mode, draft, timer, or card: {variant}, calls={host.Calls}, status={model.ApplyStatusText}");
+      }
+      await model.StopAutoRenderAsync();
+    }
+    report.Add("PASS A35 offline opt-in, strict Motion, blank rejection, still-only, PNG then 4K, decoder fallback, duplicate and stale receipts, timer and draft");
   }
 
   private static async Task CheckStillFrames(DreamSkinService service, TestHost host, string cache, WallpaperItem scene,

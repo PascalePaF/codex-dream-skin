@@ -49,7 +49,10 @@ internal sealed partial class ManagerViewModel
     : SelectedWallpaper?.Item is { Kind: WallpaperKind.Scene, WallpaperEngineReference: { } reference }
     && string.IsNullOrEmpty(reference.RenderedVideoPath)
     ? MediaMode == WallpaperMediaMode.Motion ? "动态视频待生成，当前预览显示静态画面。"
-      : string.IsNullOrEmpty(reference.RenderedImagePath) ? "完整场景待生成。选择静态图片可临时使用工坊封面。"
+      : string.IsNullOrEmpty(reference.RenderedImagePath)
+        ? MediaMode == WallpaperMediaMode.Still || AllowTemporarySceneCover
+          ? "临时封面 · 完整场景生成后会自动替换。"
+          : "完整场景待生成。可选静态图片，或在设置中允许临时封面。"
       : "静态图已就绪。打开 Wallpaper Engine 并启用视频生成后会补全动态版本。"
     : "";
 

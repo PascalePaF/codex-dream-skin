@@ -48,6 +48,9 @@ internal sealed record WallpaperItem(
   internal WorkshopProjectType? ProjectType { get; init; }
   internal string? ProjectCoverPath { get; init; }
   [JsonIgnore] internal WorkshopOriginalStream? OriginalStream { get; init; }
+  // Only a resolved playback source can carry this marker. Never promote a
+  // Workshop preview into the library's full-resolution render reference.
+  [JsonIgnore] internal bool TemporaryWorkshopCover { get; init; }
   public string TypeLabel => ProjectType switch
   {
     WorkshopProjectType.Web when !string.IsNullOrEmpty(WallpaperEngineReference?.RenderedVideoPath) => "网页壁纸 · 封面与视频",
@@ -152,6 +155,7 @@ internal sealed class AppSettings
   public bool AutoGroupWallpaperEngine { get; set; } = true;
   public string? WallpaperEngineAutoGroupId { get; set; }
   public bool AutoGenerateEnabled { get; set; } = true;
+  public bool AllowTemporarySceneCover { get; set; }
   public bool AutoGenerateVideo { get; set; } = true;
   public bool RecordWebWallpapers { get; set; } = true;
   public int AutoGenerateVideoSeconds { get; set; } = 10;
@@ -385,13 +389,30 @@ internal sealed class SettingsStore
       var old = previous.LibraryGroups.FirstOrDefault(candidate => candidate.Id == group.Id);
       if (old is not null) group.ExtensionData = MergeUnknown(old.ExtensionData, group.ExtensionData);
     }
+    if (!previous.WallpaperEngineImports.Any(reference => reference.ExtensionData is { Count: > 0 })) return;
+    var originals = new Dictionary<WallpaperEngineReference, WallpaperEngineReference>(WorkshopIdentity.Instance);
+    foreach (var old in previous.WallpaperEngineImports) originals.TryAdd(old, old);
     foreach (var reference in next.WallpaperEngineImports)
+      if (originals.TryGetValue(reference, out var original))
+        reference.ExtensionData = MergeUnknown(original.ExtensionData, reference.ExtensionData);
+  }
+
+  private sealed class WorkshopIdentity : IEqualityComparer<WallpaperEngineReference>
+  {
+    public static readonly WorkshopIdentity Instance = new();
+    public bool Equals(WallpaperEngineReference? x, WallpaperEngineReference? y) =>
+      ReferenceEquals(x, y) || (x is not null && y is not null &&
+        string.Equals(x.WorkshopId, y.WorkshopId, StringComparison.Ordinal) &&
+        string.Equals(x.WorkshopRoot, y.WorkshopRoot, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(x.RelativePath, y.RelativePath, StringComparison.OrdinalIgnoreCase));
+
+    public int GetHashCode(WallpaperEngineReference value)
     {
-      var old = previous.WallpaperEngineImports.FirstOrDefault(candidate =>
-        string.Equals(candidate.WorkshopId, reference.WorkshopId, StringComparison.Ordinal) &&
-        string.Equals(candidate.WorkshopRoot, reference.WorkshopRoot, StringComparison.OrdinalIgnoreCase) &&
-        string.Equals(candidate.RelativePath, reference.RelativePath, StringComparison.OrdinalIgnoreCase));
-      if (old is not null) reference.ExtensionData = MergeUnknown(old.ExtensionData, reference.ExtensionData);
+      var hash = new HashCode();
+      hash.Add(value.WorkshopId, StringComparer.Ordinal);
+      hash.Add(value.WorkshopRoot, StringComparer.OrdinalIgnoreCase);
+      hash.Add(value.RelativePath, StringComparer.OrdinalIgnoreCase);
+      return hash.ToHashCode();
     }
   }
 

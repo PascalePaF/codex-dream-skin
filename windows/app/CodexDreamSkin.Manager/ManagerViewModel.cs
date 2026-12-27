@@ -100,6 +100,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       () => SetMessage("部分缩略图暂时无法读取。", true));
     _fileRemoval = fileRemoval ?? new WallpaperFileRemoval(Path.Combine(service.NativeDataRoot, "file-removal-journal"));
     _preferences = new(store, enableStartupIntegration ? AutoStartManager.SetEnabled : null);
+    _service.AllowTemporarySceneCover = _settings.AllowTemporarySceneCover;
     InitializePlaybackPolicy();
     _draft = WallpaperPresentation.Default;
     _presentationStore = new WallpaperPresentationProfiles(Path.Combine(service.NativeDataRoot, "wallpaper-presentations.json"));
@@ -556,6 +557,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   public async Task StopAutoRenderAsync()
   {
     _stoppingGeneration = true; NotifyAutoRenderProperties();
+    var stoppingImports = StopImportQueueAsync();
     _wallpaperHealth?.Cancel();
     CancelCacheInspection();
     _scheduleCancellation?.Cancel();
@@ -568,8 +570,9 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       catch (Exception error) { lock (failures) failures.Add(error); }
     }
     await Stop(StopUpdatesAsync);
-    await Stop(StopImportQueueAsync);
+    await Stop(() => stoppingImports);
     _lifetime.Cancel();
+    await Stop(() => _qualityWork);
     await Stop(() => _cacheIdle.Task);
     await Task.WhenAll(Stop(() => _autoRenderMonitor?.StopAsync() ?? Task.CompletedTask), Stop(_service.ShutdownMediaPreparationAsync));
     if (failures.Count != 0) throw new AggregateException("后台任务停止时出现问题，已尝试结束所有任务。", failures);
@@ -645,6 +648,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       }
     if (_pendingGeneratedScenes.Count == 0) { _sceneReferenceSyncError = null; _nextSceneReferenceSyncUtc = DateTime.MinValue; }
     NotifyAutoRenderProperties();
+    await TryUpgradeWorkshopAsync();
   }
   private async Task RememberAutomaticallyGeneratedSceneAsync(WallpaperEngineItem item)
   {
@@ -704,6 +708,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     });
     _workshopGridDirty = true;
     _updatedWorkshopMedia.Add(key);
+    NoteWorkshopMediaAvailable(key);
   }
   public async Task ImportGeneratedVideoAsync(WallpaperCard card)
   {
@@ -901,6 +906,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   {
     if (_disposed || IsApplying || IsCacheBusy || IsUpdateReserved) return ApplyResult.Cancelled;
     var revision = _draftRevision;
+    _service.AllowTemporarySceneCover = _settings.AllowTemporarySceneCover;
     presentation = ForSource(item.ProjectType, presentation);
     var remember = source == ApplySource.Manual && SaveParametersOnApply;
     var before = CurrentLook();
@@ -927,12 +933,17 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       else if (outcome.Result == ApplyResult.WindowPending) ApplyProgress = 0;
 
       ApplyState = outcome.State;
-      ApplyStatusText = outcome.Message;
+      ApplyStatusText = outcome.Result == ApplyResult.Succeeded && _service.UsesTemporaryCover
+        ? "已应用 · 临时封面" : outcome.Message;
       if (outcome.Error is { } failure)
         SetMessage(_draftRevision == revision
           ? $"应用失败：{failure.Message}" : $"上次应用失败：{failure.Message} 当前设置已保留。", true);
       if (outcome.Result != ApplyResult.Succeeded) return outcome.Result;
-      if (item.Kind == WallpaperKind.Scene && item.WallpaperEngineReference is { RenderedImagePath: null or "" })
+      // A download can finish while the first frame is being committed.
+      if (source != ApplySource.PlaybackCover && _service.ShowingWorkshopStill &&
+          (_service.UsesTemporaryCover || (item.Kind == WallpaperKind.Scene && presentation.MediaMode == WallpaperMediaMode.Auto)))
+        NoteWorkshopMediaAvailable(item.Path);
+      if (!_service.UsesTemporaryCover && item.Kind == WallpaperKind.Scene && item.WallpaperEngineReference is { RenderedImagePath: null or "" })
       {
         try { await RememberRenderedSceneAsync(item); }
         catch (OperationCanceledException) { }
@@ -1032,6 +1043,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     ClientStatus = ClientHasError ? "Codex 连接异常" : status.CodexRunning ? "Codex 已打开" : "Codex 未打开";
     WallpaperStatus = WallpaperHasError ? "壁纸异常" : status.Paused ? "壁纸已暂停" :
       WallpaperAutomaticallyPaused ? "自动暂停 · " + status.AutomaticPauseReason :
+      status.WatcherRunning && _service.UsesTemporaryCover ? "运行中 · 临时封面" :
       status.WatcherRunning ? "壁纸运行中" : "壁纸未应用";
     var hasName = !string.IsNullOrWhiteSpace(status.ActiveTheme) || !string.IsNullOrWhiteSpace(status.MediaPath);
     if (Set(ref _activeWallpaperName, hasName ? status.CurrentWallpaperLabel : null, nameof(ActiveWallpaperName)))
@@ -1049,6 +1061,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
       { _failedAfterApply = true; ApplyState = WallpaperApplyState.Failed; ApplyStatusText = "应用后出现问题"; }
     }
     if (status.RuntimeError is null) _shownHostError = null;
+    _ = TryUpgradeWorkshopAsync();
   }
 
   public Task<IReadOnlyList<WallpaperEngineItem>> GetWallpaperEngineAsync() => GetWallpaperEngineAsync(CancellationToken.None);

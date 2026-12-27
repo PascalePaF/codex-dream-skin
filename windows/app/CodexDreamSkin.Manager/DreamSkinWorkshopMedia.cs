@@ -40,7 +40,8 @@ internal sealed partial class DreamSkinService
         if (type == WorkshopProjectType.Web)
           savedCover = RecoverStill(savedCover, source, null, cancellation);
         if (savedCover is not null)
-          return RenderedSceneFiles.AsWallpaper(savedCover, item.Name, RenderedSceneFiles.Attach(source, savedCover));
+          return RenderedSceneFiles.AsWallpaper(savedCover, item.Name, RenderedSceneFiles.Attach(source, savedCover))
+            with { TemporaryWorkshopCover = type == WorkshopProjectType.Web && mode == WallpaperMediaMode.Auto };
         var project = ReadWorkshopProject(source.WorkshopRoot, source.WorkshopId);
         if (project.CoverPath is not { } coverPath)
           throw new WallpaperItemException("此工坊项目没有可用的静态封面。");
@@ -50,7 +51,8 @@ internal sealed partial class DreamSkinService
           return new WallpaperItem(file.FullName, item.Name, file.Extension, WallpaperKind.Image, file.Length, file.LastWriteTime);
         }
         var frame = SaveFrame(ReadCover(coverPath, cancellation), cancellation);
-        return RenderedSceneFiles.AsWallpaper(frame, item.Name, RenderedSceneFiles.Attach(source, frame));
+        return RenderedSceneFiles.AsWallpaper(frame, item.Name, RenderedSceneFiles.Attach(source, frame))
+          with { TemporaryWorkshopCover = type == WorkshopProjectType.Web && mode == WallpaperMediaMode.Auto };
       }
       if (item.Kind == WallpaperKind.Video) return ResolveVideo(item, mode, cancellation);
       if (item.Kind != WallpaperKind.Scene) return item;
@@ -88,10 +90,16 @@ internal sealed partial class DreamSkinService
       if (still is not null)
         return RenderedSceneFiles.AsWallpaper(still, item.Name, RenderedSceneFiles.Attach(reference, still));
       if (!forApply) return item;
-      if (mode == WallpaperMediaMode.Still && WallpaperEngineReferenceCatalog.FindScenePreviewPath(item.Path) is { } cover)
+      if ((mode == WallpaperMediaMode.Still || (mode == WallpaperMediaMode.Auto && AllowTemporarySceneCover)) &&
+          File.Exists(item.Path) && WallpaperEngineReferenceCatalog.FindScenePreviewPath(item.Path) is { } cover)
       {
-        still = SaveFrame(ReadCover(cover, cancellation), cancellation);
-        return RenderedSceneFiles.AsWallpaper(still, item.Name, RenderedSceneFiles.Attach(reference, still));
+        SettingsStore.EnsureNoReparsePoints(item.Path);
+        var frame = WallpaperItemException.Read(() => ReadCover(cover, cancellation));
+        if (WallpaperStill.Blank(frame))
+          throw new WallpaperItemException("临时封面为空白，请等待场景生成后再应用。");
+        still = SaveFrame(frame, cancellation);
+        return RenderedSceneFiles.AsWallpaper(still, item.Name, RenderedSceneFiles.Attach(reference, still))
+          with { TemporaryWorkshopCover = true };
       }
       throw new WallpaperItemException("完整场景尚未生成。打开 Wallpaper Engine 后会自动渲染，也可选择静态图片临时使用工坊封面。");
     }, cancellation), token);

@@ -29,7 +29,12 @@ internal sealed partial class DreamSkinService : IDisposable
   private readonly Func<string, IReadOnlyList<string>, CancellationToken, Task<ProcessResult>> _execute;
   private SavedTheme? _appliedTheme;
   private string? _appliedMediaPath;
-  private readonly Dictionary<long, (SavedTheme Theme, string Path, WallpaperItem? Item)> _appliedHistory = new();
+  private readonly Dictionary<long, (SavedTheme Theme, string Path, WallpaperItem? Item, bool Temporary)> _appliedHistory = new();
+  internal bool AllowTemporarySceneCover { get; set; }
+  internal bool UsesTemporaryCover => CurrentSelection is not null &&
+    _appliedHistory.GetValueOrDefault(_wallpaperHost.ActiveGeneration).Temporary;
+  internal bool ShowingWorkshopStill => CurrentSelection is { Source: WallpaperSource.WallpaperEngine } &&
+    _appliedHistory.GetValueOrDefault(_wallpaperHost.ActiveGeneration).Theme?.Kind == WallpaperKind.Image;
   private long _lastAppliedGeneration;
   // A video may fail after commit and restore another generation of the same
   // card. A manual resume can clear LastError, but it cannot undo that rollback.
@@ -268,11 +273,17 @@ internal sealed partial class DreamSkinService : IDisposable
   internal async Task<IReadOnlyCollection<string>> GetOfficialPreviewExecutablesAsync(CancellationToken cancellationToken) =>
     await ReadOfficialClientsAsync(cancellationToken, reportProgress: false);
 
-  public async Task ApplySelectionAsync(WallpaperItem item, WallpaperPresentation presentation,
+  public Task ApplySelectionAsync(WallpaperItem item, WallpaperPresentation presentation,
     CancellationToken cancellationToken = default, IProgress<WallpaperApplyProgress>? progress = null,
-    bool usePlaybackCover = false)
+    bool usePlaybackCover = false) =>
+    ApplySelectionCoreAsync(item, presentation, cancellationToken, progress, usePlaybackCover, null);
+
+  private async Task ApplySelectionCoreAsync(WallpaperItem item, WallpaperPresentation presentation,
+    CancellationToken cancellationToken, IProgress<WallpaperApplyProgress>? progress, bool usePlaybackCover,
+    WallpaperKind? readyUpgrade)
   {
     presentation.Validate();
+    var temporary = false;
     if (_applyCancellation is not null) throw new InvalidOperationException("壁纸正在应用，请稍后再点击应用。");
     CancelPlaylistWarmup();
     using var applying = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -300,7 +311,9 @@ internal sealed partial class DreamSkinService : IDisposable
       else if (item.Source == WallpaperSource.WallpaperEngine || (item.Kind == WallpaperKind.Video && presentation.MediaMode == WallpaperMediaMode.Still))
       {
         var media = await WallpaperItemException.ResolveAsync(
+          readyUpgrade is { } kind ? ReadReadyWorkshopMediaAsync(item, kind, applying.Token) :
           ResolveWorkshopMediaAsync(item, presentation.MediaMode, forApply: true, applying.Token));
+        temporary = media.TemporaryWorkshopCover;
         if (media.OriginalStream is { } original)
         {
           var clients = await ReadOfficialClientsAsync(applying.Token);
@@ -329,7 +342,7 @@ internal sealed partial class DreamSkinService : IDisposable
       {
         _appliedTheme = _appliedTheme with { Name = item.Name };
         _previewVideoOwner = _appliedTheme.Kind == WallpaperKind.Video ? (item, _wallpaperHost.ActiveGeneration) : null;
-        _appliedHistory[_wallpaperHost.ActiveGeneration] = (_appliedTheme, _appliedMediaPath!, item);
+        _appliedHistory[_wallpaperHost.ActiveGeneration] = (_appliedTheme, _appliedMediaPath!, item, temporary);
       }
     }
     finally
@@ -425,7 +438,7 @@ internal sealed partial class DreamSkinService : IDisposable
       _appliedTheme = theme;
       _appliedMediaPath = mediaPath;
       _lastAppliedGeneration = _wallpaperHost.ActiveGeneration;
-      _appliedHistory[_wallpaperHost.ActiveGeneration] = (theme, mediaPath, null);
+      _appliedHistory[_wallpaperHost.ActiveGeneration] = (theme, mediaPath, null, false);
       _storeGeneration = _wallpaperHost.ActiveGeneration;
       if (rendered is not null) _renderedHistory[_wallpaperHost.ActiveGeneration] = rendered;
       foreach (var generation in _appliedHistory.Keys.Where(key => key != _wallpaperHost.ActiveGeneration &&

@@ -927,6 +927,10 @@
             <StackPanel>
               <TextBlock Text="发现新下载后生成原尺寸 PNG，可同时录制 4K 视频。" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,18" />
               <CheckBox x:Name="AutoGenerateEnabledCheckBox" Content="自动监测下载" IsChecked="{Binding AutoGenerateEnabled, Mode=TwoWay}" />
+              <CheckBox x:Name="TemporarySceneCoverCheckBox" IsChecked="{Binding AllowTemporarySceneCover, Mode=TwoWay}"
+                        Margin="0,12,0,0" ToolTip="仅限自动模式。完整素材就绪后切换同一张壁纸，不改变轮播计时。">
+                <TextBlock Text="场景未生成时，允许自动模式临时使用工坊封面" TextWrapping="Wrap" />
+              </CheckBox>
               <Grid Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="144" /></Grid.ColumnDefinitions>
                 <CheckBox x:Name="AutoGenerateVideoCheckBox" Content="同时生成 4K 视频" IsChecked="{Binding AutoGenerateVideo, Mode=TwoWay}" />
                 <ComboBox x:Name="GenerationDurationSelector" Grid.Column="1" DisplayMemberPath="Label" SelectedValuePath="Value"

@@ -307,19 +307,15 @@ internal static class WallpaperLibraryState
       return additions.Count > 0;
     }
     var group = FindGroup(settings, groupId);
-    var finalCount = group.WallpaperKeys.Union(batch.Select(KeyFor), KeyComparer).Count();
+    var known = new HashSet<string>(group.WallpaperKeys, KeyComparer);
+    var newKeys = batch.Select(KeyFor).Where(known.Add).ToList();
+    var finalCount = known.Count;
     CheckLimit(finalCount, MaximumItems);
     CheckLimit(settings.LibraryGroups.Sum(candidate => candidate.WallpaperKeys.Count) +
       finalCount - group.WallpaperKeys.Count, 100000);
     var changed = RestoreToLibrary(settings, batch);
-    foreach (var item in batch)
-    {
-      var key = KeyFor(item);
-      if (group.WallpaperKeys.Contains(key, KeyComparer)) continue;
-      group.WallpaperKeys.Add(key);
-      changed = true;
-    }
-    return changed;
+    group.WallpaperKeys.AddRange(newKeys);
+    return changed || newKeys.Count > 0;
   }
 
   public static bool RemoveFromGroup(AppSettings settings, string groupId, WallpaperItem item) =>
@@ -364,25 +360,25 @@ internal static class WallpaperLibraryState
   {
     Normalize(settings);
     var batch = PrepareItems(items);
-    var localKeys = batch.Where(item => item.Source != WallpaperSource.WallpaperEngine).Select(KeyFor);
-    CheckLimit(settings.LocalWallpaperPaths.Union(localKeys, KeyComparer).Count(), MaximumItems);
-    var importedKeys = new HashSet<string>(settings.WallpaperEngineImports
-      .Select(reference => TryKeyForReference(reference, out var key) ? key : null).OfType<string>(), KeyComparer);
-    var additionalImports = batch.Where(item => item.Source == WallpaperSource.WallpaperEngine &&
-      !importedKeys.Contains(KeyFor(item))).ToArray();
-    CheckLimit(settings.WallpaperEngineImports.Count + additionalImports.Length, MaximumItems);
-    var changed = false;
+    var localKeys = new HashSet<string>(settings.LocalWallpaperPaths, KeyComparer);
+    CheckLimit(localKeys.Count + batch.Count(item => item.Source != WallpaperSource.WallpaperEngine &&
+      !localKeys.Contains(KeyFor(item))), MaximumItems);
+    var importedKeys = new Dictionary<string, WallpaperEngineReference>(KeyComparer);
+    foreach (var imported in settings.WallpaperEngineImports)
+      if (TryKeyForReference(imported, out var path)) importedKeys.TryAdd(path, imported);
+    var additionalImports = batch.Count(item => item.Source == WallpaperSource.WallpaperEngine &&
+      !importedKeys.ContainsKey(KeyFor(item)));
+    CheckLimit(settings.WallpaperEngineImports.Count + additionalImports, MaximumItems);
+    var restored = batch.Select(KeyFor).ToHashSet(KeyComparer);
+    var changed = settings.ExcludedWallpaperKeys.RemoveAll(restored.Contains) > 0;
     foreach (var item in batch)
     {
       var key = KeyFor(item);
-      changed |= settings.ExcludedWallpaperKeys.RemoveAll(candidate => KeyComparer.Equals(candidate, key)) > 0;
       if (item.Source == WallpaperSource.WallpaperEngine)
       {
         var reference = item.WallpaperEngineReference!;
-        if (!importedKeys.Add(key))
+        if (importedKeys.TryGetValue(key, out var existing))
         {
-          var existing = settings.WallpaperEngineImports.First(candidate =>
-            TryKeyForReference(candidate, out var candidateKey) && KeyComparer.Equals(candidateKey, key));
           if (reference.ProjectType is { } type && existing.ProjectType != type)
           { existing.ProjectType = type; changed = true; }
           if (WorkshopMediaFiles.HasVideo(reference) && existing.RenderedVideoSha256 != reference.RenderedVideoSha256)
@@ -412,7 +408,7 @@ internal static class WallpaperLibraryState
         });
         changed = true;
       }
-      else if (!settings.LocalWallpaperPaths.Contains(key, KeyComparer))
+      else if (!localKeys.Contains(key))
       {
         settings.LocalWallpaperPaths.Add(key);
         changed = true;
