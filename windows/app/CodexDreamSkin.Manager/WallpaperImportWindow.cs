@@ -14,37 +14,38 @@ namespace CodexDreamSkin.Manager;
 internal sealed class WallpaperImportCard(WallpaperEngineItem item) : INotifyPropertyChanged
 {
   private bool selected;
-  private Imaging.BitmapSource? thumbnail;
-  private WallpaperImportPreviewKind previewKind;
+  private WallpaperImportPreviewResult? preview;
   private bool loading = true;
   public WallpaperEngineItem Item { get; } = item;
   public string Name => Item.Name;
   public string MediaLabel => Item.ProjectType is { } type ? WorkshopProjectedCover.Label(type) : Item.Kind == WallpaperKind.Scene ? "场景壁纸" : Item.Kind == WallpaperKind.Video ? "视频壁纸" : "静态壁纸";
-  public string Detail => HasCompletePreview ? MediaLabel + " · 完整预览" : previewKind == WallpaperImportPreviewKind.WorkshopCover
-    ? Item.Kind == WallpaperKind.Scene ? "工坊封面 · 完整预览待生成" : MediaLabel + " · 工坊封面"
-    : previewKind == WallpaperImportPreviewKind.VideoThumbnail ? "视频缩略预览" : MediaLabel + " · 暂无预览";
-  public string PreviewLabel => previewKind switch
+  private string Dimensions => preview?.SourceSize is { Width: > 0, Height: > 0 } size ? $" · {size.Width}×{size.Height}" : "";
+  private bool CoverOnly => Item.ProjectType == WorkshopProjectType.Application;
+  public string Detail => (PreviewKind switch
   {
-    WallpaperImportPreviewKind.FullScene => "完整场景预览",
-    WallpaperImportPreviewKind.VideoFrame => "原视频完整帧",
-    WallpaperImportPreviewKind.OriginalImage => "完整图片预览",
-    WallpaperImportPreviewKind.WorkshopCover => Item.Kind == WallpaperKind.Scene ? "工坊封面 / 完整预览待生成" : "工坊封面",
+    WallpaperImportPreviewKind.FullScene => "完整场景",
+    WallpaperImportPreviewKind.VideoFrame => "原视频帧",
+    WallpaperImportPreviewKind.RecordingFrame => Item.Kind == WallpaperKind.Scene ? "场景录像帧" : "网页录像帧",
+    WallpaperImportPreviewKind.OriginalImage => "原始图片",
+    WallpaperImportPreviewKind.WorkshopCover => CoverOnly ? "工坊作者封面" : "临时工坊封面",
     WallpaperImportPreviewKind.VideoThumbnail => "视频缩略预览",
-    _ => Item.Kind == WallpaperKind.Scene ? "完整预览待生成" : "暂无可用预览",
+    _ => MediaLabel + " · 暂无预览",
+  }) + Dimensions;
+  public string PreviewLabel => PreviewKind switch
+  {
+    WallpaperImportPreviewKind.WorkshopCover when !CoverOnly => "工坊作者封面（临时）" + Dimensions,
+    WallpaperImportPreviewKind.Unavailable => "暂无可用预览",
+    _ => Detail,
   };
-  public WallpaperImportPreviewKind PreviewKind => previewKind;
-  public bool HasCompletePreview => thumbnail is not null && previewKind is WallpaperImportPreviewKind.FullScene or
-    WallpaperImportPreviewKind.VideoFrame or WallpaperImportPreviewKind.OriginalImage;
+  public WallpaperImportPreviewKind PreviewKind => preview?.Kind ?? WallpaperImportPreviewKind.Unavailable;
+  public bool HasCompletePreview => preview?.IsComplete == true;
+  internal bool CanUpgrade => !HasCompletePreview && (!CoverOnly || Thumbnail is null);
+  internal DateTime RetryAfterUtc { get; set; }
   public bool IsSelected { get => selected; set { if (selected == value) return; selected = value; Changed(); } }
-  public Imaging.BitmapSource? Thumbnail
+  public Imaging.BitmapSource? Thumbnail => preview?.Bitmap;
+  internal void SetPreview(WallpaperImportPreviewResult? result)
   {
-    get => thumbnail;
-    set { thumbnail = value; if (value is null) previewKind = WallpaperImportPreviewKind.Unavailable; PreviewChanged(); }
-  }
-  internal void SetPreview(WallpaperImportPreviewResult result)
-  { thumbnail = result.Bitmap; previewKind = result.Kind; PreviewChanged(); }
-  private void PreviewChanged()
-  {
+    preview = result; RetryAfterUtc = default;
     Changed(nameof(Thumbnail)); Changed(nameof(PlaceholderVisibility)); Changed(nameof(PreviewKind));
     Changed(nameof(HasCompletePreview)); Changed(nameof(Detail)); Changed(nameof(PreviewLabel));
   }
@@ -62,6 +63,7 @@ internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
   private readonly Func<CancellationToken, Task<IReadOnlyList<WallpaperEngineItem>>> readItems;
   private readonly Func<WallpaperEngineItem, CancellationToken, Task<WallpaperImportPreviewResult>> loadPreview;
   private readonly Func<WallpaperEngineItem, CancellationToken, Task<WallpaperImportPreviewResult?>>? fullPreview;
+  private readonly bool upgradeAfterLoading;
   private readonly IWallpaperImportQueue importQueue;
   private readonly CancellationTokenSource lifetime = new();
   private readonly SemaphoreSlim decodeSlots = new(2);
@@ -95,7 +97,8 @@ internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
   private Task refreshPreviews = Task.CompletedTask;
   private Task? initialize, stop;
   private long pageRevision;
-  private int page;
+  private int page, selectedCount;
+  private bool changingSelection;
   private bool closed, catalogReady, importing, showingOutcome, compact;
   private WallpaperImportCard? active;
   private Controls.ControlTemplate? cardTemplate;
@@ -116,7 +119,10 @@ internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
     Func<WallpaperEngineItem, CancellationToken, Task<WallpaperImportPreviewResult?>>? fullPreview = null)
   {
     this.readItems = readItems; this.importQueue = importQueue; this.fullPreview = fullPreview;
-    this.loadPreview = loadPreview is null ? (item, cancellation) => WallpaperImportPreview.LoadResultAsync(item, cancellation, fullPreview)
+    // Never leave a page blank while the renderer owns the preparation gate.
+    // Show inexpensive covers first, then upgrade this same page in place.
+    upgradeAfterLoading = loadPreview is null && fullPreview is not null;
+    this.loadPreview = loadPreview is null ? (item, cancellation) => WallpaperImportPreview.LoadResultAsync(item, cancellation)
       : async (item, cancellation) =>
       {
         if (await WallpaperImportPreview.TryFullAsync(item, cancellation, fullPreview) is { } full) return full;
@@ -126,7 +132,7 @@ internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
           item.Kind == WallpaperKind.Image && !WorkshopProjectedCover.IsProject(item) ? WallpaperImportPreviewKind.OriginalImage : WallpaperImportPreviewKind.WorkshopCover);
       };
     previewRefreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
-    previewRefreshTimer.Tick += (_, _) => { if (IsVisible) _ = RefreshCompletedPreviewsAsync(); };
+    previewRefreshTimer.Tick += (_, _) => { if (IsVisible) _ = RefreshCompletedPreviewsAsync(automatic: true); };
     Title = "导入 Wallpaper Engine"; Icon = BrandResources.WindowIcon;
     Width = 1080; Height = 740; MinWidth = 620; MinHeight = 420;
     FontFamily = owner?.FontFamily ?? new Media.FontFamily("Segoe UI Variable Text, Microsoft YaHei UI");
@@ -267,8 +273,8 @@ internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
     RootView = ModernWindowChrome.Attach(this, Title, root, resizable: true, showBrand: false);
     RootView.SizeChanged += (_, args) => UpdateCompactLayout(args.NewSize.Height);
     search.TextChanged += (_, _) => { watermark.Visibility = search.Text.Length == 0 ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed; RefreshFilter(); };
-    selectPage.Click += (_, _) => { foreach (var card in visible) card.IsSelected = true; RefreshStatus(); };
-    clear.Click += (_, _) => { foreach (var card in cards) card.IsSelected = false; RefreshStatus(); };
+    selectPage.Click += (_, _) => ChangeSelection(visible, true);
+    clear.Click += (_, _) => ChangeSelection(cards, false);
     previous.Click += (_, _) => ChangePage(page - 1); next.Click += (_, _) => ChangePage(page + 1);
     import.Click += async (_, _) => await BeginImportAsync(all: false); importAll.Click += async (_, _) => await BeginImportAsync(all: true);
     cancel.Click += (_, _) => Close();
@@ -281,6 +287,7 @@ internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
     };
     Loaded += async (_, _) => { await InitializeAsync(); UpdateRefreshTimer(); };
     IsVisibleChanged += (_, _) => UpdateRefreshTimer();
+    StateChanged += (_, _) => UpdateRefreshTimer();
     Closed += (_, _) => { _ = StopAsync(); };
     SourceInitialized += (_, _) => ConstrainToMonitor();
     importQueue.ImportQueueChanged += QueueChanged;
@@ -315,15 +322,25 @@ internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
       if (!closed) { status.Text = error.Message; status.SetResourceReference(Controls.TextBlock.ForegroundProperty, "ErrorBrush"); progress.Visibility = Wpf.Visibility.Collapsed; }
     }
   }
+  private void ChangeSelection(IEnumerable<WallpaperImportCard> targets, bool selected)
+  {
+    changingSelection = true;
+    try { foreach (var card in targets) card.IsSelected = selected; }
+    finally { changingSelection = false; RefreshStatus(); }
+  }
   private void CardChanged(object? sender, PropertyChangedEventArgs args)
   {
     if (closed || sender is not WallpaperImportCard card) return;
-    if (args.PropertyName == nameof(WallpaperImportCard.IsSelected)) { ShowPreview(card); RefreshStatus(); }
+    if (args.PropertyName == nameof(WallpaperImportCard.IsSelected))
+    {
+      selectedCount += card.IsSelected ? 1 : -1;
+      if (!changingSelection) { ShowPreview(card); RefreshStatus(); }
+    }
     if (ReferenceEquals(card, active) && args.PropertyName is nameof(WallpaperImportCard.Thumbnail) or nameof(WallpaperImportCard.Placeholder)) ShowPreview(card);
   }
   internal void ShowPreview(WallpaperImportCard card)
   {
-    if (closed || !cards.Contains(card)) return;
+    if (closed || !visible.Contains(card)) return;
     active = card; largePreview.Source = card.Thumbnail;
     previewName.Text = card.Name; previewKind.Text = card.Item.ProjectType is null ? card.MediaLabel + " · " + card.Item.SizeLabel : card.MediaLabel;
     previewHint.Text = card.PreviewLabel;
@@ -344,13 +361,14 @@ internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
   {
     Cancel(pageCancellation);
     Cancel(refreshCancellation); pageRevision++;
+    var previousPage = visible;
     visible = filtered.Skip(page * PageSize).Take(PageSize).ToArray();
     if (active is not null && !visible.Contains(active))
     {
       active = null; largePreview.Source = null; previewName.Text = "尚未选择"; previewKind.Text = previewHint.Text = "";
       previewEmpty.Text = visible.Length == 0 ? "没有匹配项目" : "点击壁纸查看预览"; previewEmpty.Visibility = Wpf.Visibility.Visible;
     }
-    foreach (var card in cards) if (!visible.Contains(card) && !ReferenceEquals(active, card)) card.Thumbnail = null;
+    foreach (var card in previousPage) if (!visible.Contains(card)) card.SetPreview(null);
     itemsControl.Items.Clear();
     foreach (var card in visible) itemsControl.Items.Add(CreateCard(card));
     listScroll.ScrollToTop(); RefreshStatus();
@@ -400,23 +418,26 @@ internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
       if (ReferenceEquals(pageCancellation, cancellation)) { pageCancellation = null; if (!closed) progress.Visibility = Wpf.Visibility.Collapsed; }
       cancellation.Dispose();
     }
+    if (upgradeAfterLoading && !closed && ReferenceEquals(requested, visible)) await RefreshCompletedPreviewsAsync();
   }
   private void UpdateRefreshTimer()
   {
-    if (!closed && IsLoaded && IsVisible && fullPreview is not null) previewRefreshTimer.Start();
+    if (!closed && IsLoaded && IsVisible && WindowState != Wpf.WindowState.Minimized && fullPreview is not null) previewRefreshTimer.Start();
     else { previewRefreshTimer.Stop(); Cancel(refreshCancellation); }
   }
-  internal Task RefreshCompletedPreviewsAsync()
+  internal Task RefreshCompletedPreviewsAsync(bool automatic = false)
   {
-    if (closed || showingOutcome || !catalogReady || fullPreview is null || pageCancellation is not null)
+    if (closed || showingOutcome || !catalogReady || fullPreview is null || pageCancellation is not null || WindowState == Wpf.WindowState.Minimized)
       return Task.CompletedTask;
     if (!refreshPreviews.IsCompleted) return refreshPreviews;
-    var pending = visible.Where(card => !card.HasCompletePreview).ToArray();
+    var now = DateTime.UtcNow;
+    var pending = visible.Where(card => card.CanUpgrade && (!automatic || card.RetryAfterUtc <= now)).ToArray();
     if (pending.Length == 0) return Task.CompletedTask;
     var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token); refreshCancellation = cancellation;
-    return refreshPreviews = RefreshCompletedPreviewsCoreAsync(pending, pageRevision, cancellation);
+    return refreshPreviews = RefreshCompletedPreviewsCoreAsync(pending, pageRevision, cancellation, automatic);
   }
-  private async Task RefreshCompletedPreviewsCoreAsync(WallpaperImportCard[] requested, long revision, CancellationTokenSource cancellation)
+  private async Task RefreshCompletedPreviewsCoreAsync(WallpaperImportCard[] requested, long revision,
+    CancellationTokenSource cancellation, bool automatic)
   {
     var index = 0;
     try
@@ -431,9 +452,24 @@ internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
           await decodeSlots.WaitAsync(cancellation.Token);
           try
           {
+            var started = DateTime.UtcNow;
             var result = await WallpaperImportPreview.TryFullAsync(card.Item, cancellation.Token, fullPreview);
+            if (result is null && automatic && upgradeAfterLoading && card.Thumbnail is null)
+            {
+              // A late or restored author cover is useful even when recording
+              // is disabled or this project has no supported motion source.
+              var restored = await loadPreview(card.Item, cancellation.Token);
+              if (restored.Bitmap is not null) result = restored;
+            }
             cancellation.Token.ThrowIfCancellationRequested();
-            if (!closed && revision == pageRevision && visible.Contains(card) && result is not null) card.SetPreview(result);
+            if (!closed && revision == pageRevision && visible.Contains(card))
+            {
+              if (result is not null) card.SetPreview(result);
+              // A missing manifest is cheap. Do not repeatedly open a failed
+              // codec or hash a large, stale project at the same frequency.
+              else if (card.Item.Kind == WallpaperKind.Video || automatic && DateTime.UtcNow - started > TimeSpan.FromMilliseconds(250))
+                card.RetryAfterUtc = DateTime.UtcNow.AddSeconds(30);
+            }
           }
           finally { decodeSlots.Release(); }
         }
@@ -490,7 +526,7 @@ internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
   {
     if (closed) return;
     UpdateSectionVisibility();
-    var count = cards.Count(card => card.IsSelected);
+    var count = selectedCount;
     status.Text = !catalogReady ? "正在读取已下载的壁纸…" : cards.Count == 0 ? "没有找到可导入的壁纸" :
       $"共 {cards.Count} 个 · 已选 {count} 个";
     pageStatus.Text = filtered.Length == 0 ? "没有匹配项目" : $"{page + 1} / {(filtered.Length + PageSize - 1) / PageSize} 页 · {filtered.Length} 个";
@@ -548,10 +584,14 @@ internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
         ? $"已导入 {snapshot.CompletedCount} · 失败 {snapshot.FailedCount}" + (snapshot.CancelledCount > 0 ? $" · 已停止 {snapshot.CancelledCount}" : "") +
           (snapshot.CompletedTargets.Count > 0 ? $" · 本次已保存到 {string.Join("、", snapshot.CompletedTargets)}" : "")
         : "导入任务在后台完成，关闭此窗口仍会继续";
-    queueProgress.Visibility = snapshot.IsBusy || snapshot.CompletedCount > 0 ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
-    queueProgress.IsIndeterminate = snapshot.IsBusy;
-    queueProgress.Value = snapshot.CompletedCount > 0 && !snapshot.IsBusy ? 100 : 0;
-    queueProgress.SetResourceReference(Controls.ProgressBar.ForegroundProperty, snapshot.IsBusy ? "ProgressBrush" : "SuccessBrush");
+    var total = snapshot.BatchTotalCount;
+    var processed = Math.Clamp(snapshot.BatchCompletedCount, 0, Math.Max(0, total));
+    if (total > 0) queueStatus.Text = $"已处理 {processed}/{total} · {queueStatus.Text}";
+    queueProgress.Visibility = snapshot.IsBusy || total > 0 || snapshot.CompletedCount > 0 ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
+    queueProgress.IsIndeterminate = snapshot.IsBusy && total <= 0;
+    queueProgress.Value = total > 0 ? processed * 100d / total : snapshot.CompletedCount > 0 && !snapshot.IsBusy ? 100 : 0;
+    queueProgress.SetResourceReference(Controls.ProgressBar.ForegroundProperty, snapshot.IsBusy || snapshot.CancelledCount > 0 ||
+      snapshot.PendingCount > 0 ? "ProgressBrush" : snapshot.FailedCount > 0 ? "ErrorBrush" : "SuccessBrush");
     cancelQueue.Visibility = snapshot.IsBusy ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
     cancelQueue.IsEnabled = snapshot.IsBusy && !snapshot.IsStopping;
     showFailures.Visibility = snapshot.FailedCount > 0 ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
@@ -562,6 +602,7 @@ internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
   private void ShowFailures()
   {
     if (closed) return;
+    Cancel(refreshCancellation);
     displayedFailures = null; displayedPage = -1; failurePage = 0;
     showingOutcome = true; outcome.Visibility = Wpf.Visibility.Visible; selectionBody.Visibility = Wpf.Visibility.Collapsed;
     FillFailures(importQueue.ImportQueueStatus); RefreshStatus();
@@ -637,7 +678,7 @@ internal sealed class WallpaperImportWindow : Wpf.Window, IAsyncDisposable
     }
     finally
     {
-      foreach (var card in cards) { card.PropertyChanged -= CardChanged; card.Thumbnail = null; }
+      foreach (var card in cards) { card.PropertyChanged -= CardChanged; card.SetPreview(null); }
       largePreview.Source = null; itemsControl.Items.Clear(); previewTasks.Clear();
       lifetime.Dispose(); decodeSlots.Dispose();
     }

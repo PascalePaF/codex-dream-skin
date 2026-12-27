@@ -32,6 +32,14 @@ internal sealed class WorkshopOriginalStream
     using var movie = ReadProject(item.WorkshopRoot, item.WorkshopId, out var actual);
     Match(item, actual);
   }
+  // A picker can inspect the full frame of a small original without making
+  // it eligible for direct streaming or replacing a preserved library copy.
+  internal static FileStream OpenPreview(WallpaperEngineItem item, CancellationToken token)
+  {
+    token.ThrowIfCancellationRequested();
+    var movie = ReadProject(item.WorkshopRoot, item.WorkshopId, out var actual, token: token, preview: true);
+    try { Match(item, actual); return movie; } catch { movie.Dispose(); throw; }
+  }
   internal static WorkshopOriginalStream Bind(WallpaperEngineItem item, Func<string, bool> allowedRoot)
   {
     if (!IsLargeVideo(item) || !allowedRoot(item.WorkshopRoot)) throw new InvalidDataException("工坊原视频来自未登记的 Steam 库。");
@@ -85,7 +93,7 @@ internal sealed class WorkshopOriginalStream
         expected.Length != actual.Length) throw new InvalidDataException("工坊原视频已改变，请刷新后重试。");
   }
   private static FileStream ReadProject(string workshopRoot, string id, out WallpaperEngineItem item,
-    string? preservedHash = null, CancellationToken token = default)
+    string? preservedHash = null, CancellationToken token = default, bool preview = false)
   {
     item = null!;
     if (string.IsNullOrWhiteSpace(workshopRoot) || workshopRoot.Length > 4096 || !Path.IsPathFullyQualified(workshopRoot) ||
@@ -136,6 +144,10 @@ internal sealed class WorkshopOriginalStream
           throw new InvalidDataException("工坊原视频不符合已保存副本的大小范围。");
         WorkshopMediaFiles.VerifyDigest(file, preservedHash, token);
         file.Position = 0;
+      }
+      else if (preview)
+      {
+        if (file.Length is < 12 or > MaximumBytes) throw new InvalidDataException("工坊预览视频的大小超出限制。");
       }
       else if (file.Length <= WallpaperOriginalVideoStore.MaximumBytes || file.Length > MaximumBytes)
         throw new InvalidDataException("工坊原视频的直接播放范围为 128 MiB 以上至 8 GiB。");

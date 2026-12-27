@@ -1070,12 +1070,10 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     using var linked = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, cancellationToken);
     return await _service.ListWallpaperEngineAsync(linked.Token);
   }
-  public async Task<WallpaperRenderedScene?> GetWallpaperEngineFullPreviewAsync(WallpaperEngineItem item, CancellationToken cancellationToken)
+  internal async Task<WallpaperImportPreviewResult?> GetWallpaperImportPreviewAsync(WallpaperEngineItem item, CancellationToken cancellationToken)
   {
     using var linked = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, cancellationToken);
-    if (WorkshopOriginalStream.IsLargeVideo(item)) return await _service.ReadWorkshopOriginalFrameAsync(item, linked.Token);
-    if (item.Kind != WallpaperKind.Scene) return null;
-    return await _service.ReadGeneratedImageAsync(item.MediaPath, linked.Token);
+    return await _service.ReadImportPreviewAsync(item, AutoGenerateVideoSeconds, linked.Token);
   }
   public async Task<WallpaperItem> ResolvePreviewSourceAsync(WallpaperItem item, CancellationToken cancellationToken)
   {

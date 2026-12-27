@@ -153,13 +153,7 @@ internal static class ManagerDialogs
     }
     var theme = owner is ManagerWindow manager ? manager.Theme : new ManagerTheme(isLight: false);
     var window = new WallpaperImportWindow(owner, theme, cancellation => model.GetWallpaperEngineAsync(cancellation), model,
-      fullPreview: async (item, cancellation) =>
-      {
-        var scene = await model.GetWallpaperEngineFullPreviewAsync(item, cancellation);
-        if (scene is null) return null;
-        var preview = await WallpaperImportPreview.LoadRenderedSceneAsync(scene, cancellation);
-        return item.Kind == WallpaperKind.Video ? preview with { Kind = WallpaperImportPreviewKind.VideoFrame } : preview;
-      });
+      fullPreview: model.GetWallpaperImportPreviewAsync);
     holder.Window = window;
     void OwnerClosed(object? sender, EventArgs args) { if (!window.IsClosed) window.Close(); }
     owner.Closed += OwnerClosed;

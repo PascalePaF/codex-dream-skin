@@ -12,6 +12,8 @@ internal sealed record WallpaperImportQueueSnapshot(
   string CurrentName, string Stage, IReadOnlyList<WallpaperImportFailure> Failures)
 {
   public bool IsBusy => IsStopping || !IsStopped && (IsProcessing || PendingCount > 0);
+  public int BatchCompletedCount { get; init; }
+  public int BatchTotalCount { get; init; }
   public IReadOnlyList<string> CompletedTargets { get; init; } = Array.Empty<string>();
   public static WallpaperImportQueueSnapshot Empty { get; } = new(0, 0, 0, 0, false, false, false, "", "", Array.Empty<WallpaperImportFailure>());
 }

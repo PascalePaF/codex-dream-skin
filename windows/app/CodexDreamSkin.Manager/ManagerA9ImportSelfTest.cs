@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
+using System.Text.Json;
 using System.Windows.Threading;
 using Wpf = System.Windows;
 using Controls = System.Windows.Controls;
@@ -13,7 +14,6 @@ internal static class ManagerA9ImportSelfTest
 {
   public static void Run(RuntimeProvisioner runtime)
   {
-    _ = runtime;
     var previousContext = SynchronizationContext.Current;
     SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
     var directory = Path.Combine(Path.GetTempPath(), "codex-a9-import-fixture-" + Guid.NewGuid().ToString("N"));
@@ -23,6 +23,7 @@ internal static class ManagerA9ImportSelfTest
       var items = Fixtures(directory);
       CheckPreviewFiles(items, report);
       CheckFullPreview(directory, items, report);
+      CheckWorkshopPreviews(runtime, directory, report);
       CheckFullRefreshCancellation(items, report);
       CheckInteraction(items, report);
       CheckCancellation(items, report);
@@ -109,6 +110,7 @@ internal static class ManagerA9ImportSelfTest
     File.Move(rendered, scene.Path);
     var full = Pump(WallpaperImportPreview.LoadRenderedSceneAsync(scene, CancellationToken.None));
     Require(full is { Kind: WallpaperImportPreviewKind.FullScene, Bitmap.IsFrozen: true } && full.IsComplete &&
+      full.SourceSize == new Drawing.Size(1966, 1420) && full.Bitmap!.PixelWidth <= WallpaperThumbnailCache.PixelLimit &&
       Math.Abs(full.Bitmap!.PixelWidth / (double)full.Bitmap.PixelHeight - 1966d / 1420) < 0.005,
       "Verified full-scene decoding changed the source's original non-square aspect ratio.");
     var fallback = Pump(WallpaperImportPreview.LoadResultAsync(source, CancellationToken.None));
@@ -148,7 +150,7 @@ internal static class ManagerA9ImportSelfTest
       Pump(window.InitializeAsync()); Pump(window.PreviewsReady);
       window.Cards[1].IsSelected = true; window.Cards[0].IsSelected = true;
       Require(window.Cards.All(card => card.PreviewKind == WallpaperImportPreviewKind.WorkshopCover) &&
-        Named<Controls.TextBlock>(window, "ImportPreviewHint").Text == "工坊封面 / 完整预览待生成",
+        Named<Controls.TextBlock>(window, "ImportPreviewHint").Text == "工坊作者封面（临时） · 320×320",
         "The initial square cover was not explicitly identified as a pending complete preview.");
       window.ConstrainToWorkArea(800, 480); window.Width = 620;
       var size = new Wpf.Size(window.Width, window.Height); var root = window.RootView; window.Content = null;
@@ -173,9 +175,9 @@ internal static class ManagerA9ImportSelfTest
         "Refreshing a completed scene rebuilt the page, moved its viewport, lost selection or overwrote import status.");
       var large = Named<Controls.Image>(window, "ImportLargePreview");
       Require(ReferenceEquals(large.Source, window.Cards[0].Thumbnail) && large.Stretch == Media.Stretch.Uniform &&
-        Named<Controls.TextBlock>(window, "ImportPreviewHint").Text == "完整场景预览" &&
-        Descendants<Controls.TextBlock>((Wpf.DependencyObject)controls[0]).Any(text => text.Text == "场景壁纸 · 完整预览") &&
-        Descendants<Controls.TextBlock>((Wpf.DependencyObject)controls[1]).Any(text => text.Text == "工坊封面 · 完整预览待生成"),
+        Named<Controls.TextBlock>(window, "ImportPreviewHint").Text == "完整场景 · 1966×1420" &&
+        Descendants<Controls.TextBlock>((Wpf.DependencyObject)controls[0]).Any(text => text.Text == "完整场景 · 1966×1420") &&
+        Descendants<Controls.TextBlock>((Wpf.DependencyObject)controls[1]).Any(text => text.Text == "临时工坊封面 · 320×320"),
         "The existing card label or active large preview did not update with the verified image.");
       AssertFullPreviewPixels(large, root);
       SaveBitmap(root, size, "codex-a9-import-full-preview-dark-620x456-150dpi.png", 144);
@@ -192,6 +194,134 @@ internal static class ManagerA9ImportSelfTest
     foreach (var path in new[] { coverPath, scene.Path })
       using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
     report.Add("PASS square cover clearly labelled / verified non-16:9 scene takes priority / invalid cache retains cover / honest video thumbnail / in-place full preview without selection, controls, scroll or status reset / completed previews not polled / four edge pixels in dark and light 150-DPI offscreen renders / handles closed");
+  }
+  private static void CheckWorkshopPreviews(RuntimeProvisioner runtime, string root, List<string> report)
+  {
+    var steam = Path.Combine(root, "steam"); var workshop = WorkshopDownloadCatalog.ContentRoot(steam);
+    var native = Path.Combine(root, "native"); var cache = Path.Combine(native, "scene-renders");
+    Directory.CreateDirectory(cache);
+    static string Hash(string file)
+    {
+      using var input = File.OpenRead(file);
+      return Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
+    }
+    string Project(string id, string type, string file)
+    {
+      var directory = Path.Combine(workshop, id); Directory.CreateDirectory(directory);
+      File.WriteAllText(Path.Combine(directory, "project.json"), JsonSerializer.Serialize(new { type, file, preview = "preview.png" }));
+      Paint(Path.Combine(directory, "preview.png"), 160, 160);
+      return directory;
+    }
+    var page = Path.Combine(Project("301", "web", "index.html"), "index.html");
+    File.WriteAllText(page, "<canvas></canvas>");
+    Project("302", "application", "never-run.exe");
+    Require(WorkshopProjectedCover.TryRead(workshop, "301", out var web), "Missing private Web fixture.");
+    Require(WorkshopProjectedCover.TryRead(workshop, "302", out var app), "Missing private application fixture.");
+    var project = Project("303", "video", "movie.mp4"); var path = Path.Combine(project, "movie.mp4");
+    const int width = 3840, height = 2160, seconds = 1;
+    Task.Run(() =>
+    {
+      var pixels = new byte[width * height * 4]; Array.Fill(pixels, (byte)192);
+      WallpaperVideoEncoder.EncodeFixture(path, width, height, Enumerable.Repeat(pixels, 30).ToArray());
+    }).GetAwaiter().GetResult();
+    var video = new WallpaperEngineItem("303", "原片", workshop, project, "movie.mp4", path, WallpaperKind.Video, new FileInfo(path).Length);
+    var hash = Hash(path); var movie = Path.Combine(cache, hash + ".mp4");
+    File.Copy(path, movie);
+    void Recording(WallpaperEngineItem item, string sourceHash)
+    {
+      var key = WallpaperSceneRenderer.VideoSourceKey(item.MediaPath, seconds);
+      File.WriteAllText(Path.Combine(cache, key + ".video.json"), JsonSerializer.Serialize(new
+      {
+        Schema = 1, SourcePath = item.MediaPath, PackageSha256 = sourceHash,
+        ProjectSha256 = Hash(Path.Combine(item.ProjectDirectory, "project.json")),
+        SourceWidth = width, SourceHeight = height, Width = width, Height = height, Seconds = seconds, Fps = 30,
+        WallpaperVideoEncoder.Bitrate, Format = WallpaperVideoEncoder.FormatVersion, VideoSha256 = hash
+      }));
+    }
+    var host = new ManagerA14PlaylistSelfTest.FixtureHost();
+    using var service = new DreamSkinService(runtime, (_, _, _) => throw new InvalidOperationException("Unexpected command."),
+      host, native, () => false, engineRunningProbe: () => false, steamLibraries: () => new[] { steam })
+      { IsTrustedVideoWorkshop = candidate => candidate == workshop };
+    var calls = 0;
+    Task<WallpaperImportPreviewResult?> Full(WallpaperEngineItem item, CancellationToken token)
+    { calls++; return service.ReadImportPreviewAsync(item, seconds, token); }
+    var lateDirectory = Project("305", "application", "never-run.exe");
+    var lateCover = Path.Combine(lateDirectory, "preview.png"); File.Delete(lateCover);
+    Require(WorkshopProjectedCover.TryRead(workshop, "305", out var late), "Missing private cover recovery fixture.");
+    var window = Window(new[] { web.Item, app.Item, late.Item }, fullPreview: Full);
+    try
+    {
+      Pump(window.InitializeAsync()); Pump(window.PreviewsReady);
+      var pending = window.Cards[0]; var application = window.Cards[1];
+      Require(calls == 1 && pending.PreviewLabel == "工坊作者封面（临时） · 160×160" &&
+        application.PreviewLabel == "工坊作者封面 · 160×160" && window.Cards[2].Thumbnail is null && window.Cards.All(card => !card.HasCompletePreview),
+        "Web and application covers were mislabeled or the application was sent for video decoding.");
+      pending.IsSelected = true;
+      Recording(web.Item, WallpaperSceneRenderer.WebContentHash(web.Item.ProjectDirectory, default));
+      Paint(lateCover, 320, 240);
+      Pump(window.RefreshCompletedPreviewsAsync(automatic: true));
+      Require(window.Cards[2].PreviewLabel == "工坊作者封面 · 320×240", "An offline cover did not appear after being restored.");
+      Require(pending.PreviewKind == WallpaperImportPreviewKind.RecordingFrame && pending.IsSelected && pending.HasCompletePreview &&
+        pending.Thumbnail is { IsFrozen: true, PixelWidth: 512, PixelHeight: 288 } && window.ActiveCard == pending &&
+        Named<Controls.TextBlock>(window, "ImportPreviewHint").Text == "网页录像帧 · 3840×2160" &&
+        ReferenceEquals(Named<Controls.Image>(window, "ImportLargePreview").Source, pending.Thumbnail),
+        "A verified Web recording failed to upgrade the selected cover in place at its true dimensions.");
+      Pump(window.RefreshCompletedPreviewsAsync());
+      Require(calls == 2, "A complete Web frame or a cover-only application was repeatedly queried.");
+    }
+    finally { Pump(window.StopAsync()); }
+    File.AppendAllText(page, " ");
+    Require(Pump(WallpaperImportPreview.LoadResultAsync(web.Item, default, Full)).Kind == WallpaperImportPreviewKind.WorkshopCover,
+      "A stale Web recording replaced the current author's cover.");
+    File.WriteAllText(page, "<canvas></canvas>");
+
+    var sceneDirectory = Project("304", "scene", "scene.json"); var package = Path.Combine(sceneDirectory, "scene.pkg");
+    var sceneBytes = JsonSerializer.SerializeToUtf8Bytes(new { general = new { orthogonalprojection = new { width, height } } });
+    using (var output = File.Create(package))
+    using (var writer = new BinaryWriter(output))
+    {
+      writer.Write(8); writer.Write("PKGV0023"u8); writer.Write(1); writer.Write(10); writer.Write("scene.json"u8);
+      writer.Write(0); writer.Write(sceneBytes.Length); writer.Write(sceneBytes);
+    }
+    var scene = new WallpaperEngineItem("304", "场景", workshop, sceneDirectory, "scene.pkg", package, WallpaperKind.Scene, new FileInfo(package).Length);
+    Recording(scene, Hash(package));
+    var recording = Pump(WallpaperImportPreview.LoadResultAsync(scene, default, Full));
+    Require(recording is { Kind: WallpaperImportPreviewKind.RecordingFrame, IsComplete: true } && recording.SourceSize == new Drawing.Size(width, height),
+      "A scene with only a verified recording fell back to its small cover.");
+    var rendered = Path.Combine(root, "full-scene.png"); Paint(rendered, width, height);
+    var pngHash = Hash(rendered); var still = Path.Combine(cache, pngHash + ".png"); File.Move(rendered, still);
+    File.WriteAllText(Path.Combine(cache, WallpaperSceneRenderer.SourceKey(package) + ".json"), JsonSerializer.Serialize(new
+    {
+      Schema = 1, SourcePath = package, PackageSha256 = Hash(package),
+      ProjectSha256 = Hash(Path.Combine(sceneDirectory, "project.json")), Width = width, Height = height, ImageSha256 = pngHash
+    }));
+    Require(Pump(WallpaperImportPreview.LoadResultAsync(scene, default, Full)).Kind == WallpaperImportPreviewKind.FullScene,
+      "The verified full canvas did not take precedence over its letterbox-capable recording.");
+    var original = Pump(WallpaperImportPreview.LoadResultAsync(video, default, Full));
+    Require(!WorkshopOriginalStream.IsLargeVideo(video) && !WorkshopOriginalStream.TryDescribe(workshop, "303", out _) &&
+      original is { Kind: WallpaperImportPreviewKind.VideoFrame, IsComplete: true } && original.SourceSize == new Drawing.Size(width, height),
+      "A small original was not previewed or became eligible for large direct streaming.");
+    Require(Pump(WallpaperImportPreview.TryFullAsync(video with { Length = video.Length + 1 }, default, Full)) is null,
+      "A replaced or length-mismatched original was accepted.");
+    service.IsTrustedVideoWorkshop = _ => false;
+    Require(Pump(WallpaperImportPreview.TryFullAsync(video, default, Full)) is null, "An unregistered library supplied a movie frame.");
+    service.IsTrustedVideoWorkshop = candidate => candidate == workshop;
+    File.WriteAllText(Path.Combine(project, "project.json"), JsonSerializer.Serialize(new { type = "video", file = "../movie.mp4" }));
+    Require(Pump(WallpaperImportPreview.LoadResultAsync(video, default, Full)).Kind == WallpaperImportPreviewKind.WorkshopCover,
+      "A changed project declaration escaped its folder or hid a separate author cover.");
+    // Change an MP4 brand byte, leaving the length, ftyp signature and local
+    // data-reference structure intact. The digest must still fail.
+    using (var output = new FileStream(movie, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+    {
+      output.Position = 8; var brand = output.ReadByte();
+      output.Position = 8; output.WriteByte((byte)(brand ^ 1));
+      output.Position = 0; WorkshopOriginalStream.CheckContainer(output, ".mp4");
+    }
+    Require(Pump(WallpaperImportPreview.LoadResultAsync(web.Item, default, Full)).Kind == WallpaperImportPreviewKind.WorkshopCover &&
+      Hash(path) == hash && Hash(still) == pngHash && host.Attempted.Count == 0 &&
+      Directory.EnumerateFiles(native, "*.png", SearchOption.AllDirectories).SequenceEqual(new[] { still }),
+      "A corrupt clip was used or previewing wrote a new still, changed an original, or applied a wallpaper.");
+    report.Add("PASS Web author cover upgraded in place / application cover only / real 4K recording and original frames / scene without PNG / rejected stale, corrupt and untrusted sources / no temporary still files");
   }
   private static void CheckFullRefreshCancellation(WallpaperEngineItem[] items, List<string> report)
   {
@@ -353,6 +483,10 @@ internal static class ManagerA9ImportSelfTest
       queue.Publish(queue.ImportQueueStatus with { CurrentName = items[0].Name, Stage = "保存完成" }); Drain();
       Require(Named<Controls.TextBlock>(window, "ImportQueueStatus").Text.Contains(items[0].Name) &&
         Named<Controls.ProgressBar>(window, "ImportQueueProgress").IsIndeterminate, "The running queue did not display its real current item.");
+      queue.Publish(queue.ImportQueueStatus with { BatchCompletedCount = 1, BatchTotalCount = 2 }); Drain();
+      Require(Named<Controls.TextBlock>(window, "ImportQueueStatus").Text.Contains("已处理 1/2") &&
+        Named<Controls.ProgressBar>(window, "ImportQueueProgress") is { Value: 50, IsIndeterminate: false },
+        "Known queue totals did not produce determinate progress.");
       const string failureMessage = "私有夹具：渲染失败，源文件已保留。\n请检查场景渲染器是否可用，完成后可以返回选择再次导入。\n已经完成的项目仍保留在壁纸库中。";
       queue.Publish(new(0, 1, 1, 0, false, false, false, "", "", new[] { new WallpaperImportFailure(items[1].Name, failureMessage) })); Drain();
       Require(!window.IsImporting && window.LastResult is { ImportedCount: 1, Cancelled: false } &&
