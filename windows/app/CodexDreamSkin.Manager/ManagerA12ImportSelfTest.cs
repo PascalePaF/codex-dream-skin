@@ -26,6 +26,9 @@ internal static class ManagerA12ImportSelfTest
       FailureRecovery(Path.Combine(directory, "recover"), report);
       Pump(RestartAndCancellationAsync(Path.Combine(directory, "restart"), report));
       Pump(StrictStateAsync(Path.Combine(directory, "strict"), report));
+      foreach (var count in new[] { 4095, 4096, 4097, 10000 })
+        Pump(ImportAllBoundaryAsync(Path.Combine(directory, "bulk" + count), count, report));
+      Pump(BatchedCommitAsync(Path.Combine(directory, "batched"), report));
       WindowLifetime(Path.Combine(directory, "window"), report);
       ConcurrentLibrary(runtime, Path.Combine(directory, "library"), report);
       report.Add("PASS private files, fake processors/host, no shown window/HWND/client work/source deletion");
@@ -252,8 +255,13 @@ internal static class ManagerA12ImportSelfTest
   {
     var items = Sources(root, 1);
     var entry = new { Request = new WallpaperImportRequest(items[0], "first"), Error = (string?)"old failure" };
+    var part = new { Version = 2, Jobs = new[] { entry } };
     foreach (var (name, text) in new[] { ("duplicate", "{\"Version\":1,\"Version\":1,\"Jobs\":[]}"),
       ("target", JsonSerializer.Serialize(new { Version = 2, Jobs = new[] { entry, entry } })),
+      ("cross-batch", JsonSerializer.Serialize(new { Version = 3, Batches = new[] { part, part } })),
+      ("missing-batch", JsonSerializer.Serialize(new { Version = 3, Batches = new[] { part } })),
+      ("extra-batch", JsonSerializer.Serialize(new { Version = 3, Batches = new[] { part, part, part, part } })),
+      ("bad-last-batch", JsonSerializer.Serialize(new { Version = 3, Batches = new object[] { part, new { Version = 2, Jobs = new object?[] { null } } } })),
       ("null-job", "{\"Version\":2,\"Jobs\":[null]}"),
       ("count", "{\"Version\":2,\"Jobs\":[" + string.Join(',', Enumerable.Repeat("null", ManagerImportQueue.MaximumJobs + 1)) + "]}"),
       ("unknown", "{\"Version\":1,\"Jobs\":[],\"Other\":true}"), ("version", "{\"Version\":99,\"Jobs\":[]}") })
@@ -280,6 +288,17 @@ internal static class ManagerA12ImportSelfTest
       try { await queue.EnqueueAsync(tooLarge, "many"); } catch (InvalidDataException) { rejected = true; }
       Require(rejected && !queue.Snapshot.IsBusy && !File.Exists(Path.Combine(root, "safe", "state.json")),
         "An oversized request containing escaped text leaked into the active or saved queue.");
+      var longRoot = Path.Combine(items[0].WorkshopRoot, string.Join("\\", Enumerable.Repeat(new string('p', 190), 5)));
+      var longPaths = Enumerable.Range(1, 10000).Select(index =>
+      {
+        var item = items[0]; var id = index.ToString(); var folder = Path.Combine(longRoot, id);
+        return item with { WorkshopRoot = longRoot, WorkshopId = id, ProjectDirectory = folder, MediaPath = Path.Combine(folder, item.RelativePath) };
+      });
+      rejected = false;
+      try { await queue.EnqueueAsync(longPaths, "many"); }
+      catch (InvalidDataException error) { rejected = error.Message.Contains("8 MiB") && error.Message.Contains("重试"); }
+      Require(rejected && !queue.Snapshot.IsBusy && !File.Exists(Path.Combine(root, "safe", "state.json")),
+        "Over-budget long paths were truncated, persisted in part, or lacked a recovery hint.");
     }
     var legacy = Path.Combine(root, "legacy", "state.json"); Directory.CreateDirectory(Path.GetDirectoryName(legacy)!);
     File.WriteAllText(legacy, JsonSerializer.Serialize(new { Version = 1, Jobs = new[]
@@ -295,6 +314,159 @@ internal static class ManagerA12ImportSelfTest
       Require(groups.SequenceEqual(new[] { "second", "first" }), "A legacy retry changed the target group.");
     }
     report.Add("PASS v1 pending/failed migration, strict version/unknown/duplicate/size rejection, original bytes retained and path-escape refused");
+  }
+
+  private static async Task ImportAllBoundaryAsync(string root, int count, List<string> report)
+  {
+    // Materialize just the sentinel files. A blocked first callback lets the
+    // test inspect all 10,000 persisted descriptors without 10,000 I/O jobs.
+    var first = Sources(root, 1)[0];
+    var items = Enumerable.Range(1, count).Select(index =>
+    {
+      var id = (10000 + index).ToString(); var folder = Path.Combine(first.WorkshopRoot, id);
+      return first with { WorkshopId = id, ProjectDirectory = folder, MediaPath = Path.Combine(folder, first.RelativePath) };
+    }).ToArray();
+    var state = Path.Combine(root, "queue", "state.json"); var entered = NewSignal();
+    var snapshot = Path.Combine(root, "crash", "state.json");
+    await using (var queue = new ManagerImportQueue(state, async (_, _, token) =>
+    {
+      entered.TrySetResult(); await Task.Delay(Timeout.Infinite, token);
+    }))
+    {
+      var all = await queue.EnqueueAsync(items, "bulk"); await entered.Task;
+      Require(all.Enqueued == new WallpaperImportEnqueueResult(count, 0) && queue.Snapshot.IsProcessing &&
+        queue.Snapshot.PendingCount == count - 1 && queue.Snapshot.BatchTotalCount == count && queue.Snapshot.BatchCompletedCount == 0,
+        "Import-all did not publish the entire selection together.");
+      var bytes = File.ReadAllBytes(state);
+      using (var document = JsonDocument.Parse(bytes))
+      {
+        var saved = document.RootElement;
+        var large = count > ManagerImportQueue.MaximumJobs;
+        var parts = large ? saved.GetProperty("Batches").EnumerateArray().ToArray() : new[] { saved };
+        Require(saved.GetProperty("Version").GetInt32() == (large ? 3 : 2) &&
+          parts.Length == (count + ManagerImportQueue.MaximumJobs - 1) / ManagerImportQueue.MaximumJobs &&
+          parts.All(part => part.GetProperty("Version").GetInt32() == 2 &&
+            part.GetProperty("Jobs").GetArrayLength() is > 0 and <= ManagerImportQueue.MaximumJobs &&
+            System.Text.Encoding.UTF8.GetByteCount(part.GetRawText()) <= ManagerImportQueue.MaximumManifestBytes) &&
+          parts.Sum(part => part.GetProperty("Jobs").GetArrayLength()) == count,
+          "Import-all lost a partition or exceeded a checked v2 batch boundary.");
+      }
+      var duplicate = await queue.EnqueueAsync(new[] { items[0], items[^1], items[^1] }, "bulk");
+      Require(duplicate.Enqueued == new WallpaperImportEnqueueResult(0, 3), "Cross-batch duplicate was re-enqueued.");
+      if (count == 4097)
+      {
+        // A foreign write must not result in a partial cancel or append.
+        const string external = "{\"Version\":2,\"Jobs\":[]}";
+        File.WriteAllText(state, external);
+        try
+        {
+          var rejected = 0;
+          try { await queue.EnqueueAsync(new[] { first }, "another-group"); } catch (IOException) { rejected++; }
+          try { await queue.CancelAsync(); } catch (IOException) { rejected++; }
+          Require(rejected == 2 && File.ReadAllText(state) == external && !all.Completion.IsCompleted &&
+            queue.Snapshot.PendingCount == count - 1, "Conflicting state was overwritten or changed the live queue.");
+        }
+        finally { File.WriteAllBytes(state, bytes); }
+      }
+      if (count == 10000)
+      {
+        async Task RefuseAsync(IEnumerable<WallpaperEngineItem> selection, string group)
+        {
+          var rejected = false;
+          try { await queue.EnqueueAsync(selection, group); } catch (InvalidDataException) { rejected = true; }
+          Require(rejected && File.ReadAllBytes(state).AsSpan().SequenceEqual(bytes) && queue.Snapshot.PendingCount == count - 1,
+            "Rejected overflow or invalid tail modified an existing durable submission.");
+        }
+        await RefuseAsync(items.Append(items[0]), "bulk");
+        await RefuseAsync(new[] { items[^1] }, "another-group");
+        await RefuseAsync(items.Take(count - 1).Append(items[^1] with { RelativePath = "../escape.mp4" }), "bulk");
+        Directory.CreateDirectory(Path.GetDirectoryName(snapshot)!);
+        File.WriteAllBytes(snapshot, bytes); // pre-shutdown, while processing
+      }
+      await queue.CancelAsync();
+      Require((await all.Completion).Cancelled && (await duplicate.Completion).Cancelled && !queue.Snapshot.IsBusy &&
+        queue.Snapshot.CancelledCount == count && queue.Snapshot.BatchCompletedCount == count,
+        "Cancelling import-all missed a partition or stranded a duplicate waiter.");
+    }
+    report.Add($"PASS {count} import-all, bounded atomic state, aggregate progress, duplicate suppression and complete cancellation");
+    if (count != 10000) return;
+
+    var sentinels = new[] { items[0], items[4095], items[4096], items[^1] };
+    foreach (var item in sentinels.Skip(1))
+    {
+      Directory.CreateDirectory(item.ProjectDirectory); File.WriteAllBytes(item.MediaPath, new byte[] { 1, 2, 3, 4 });
+    }
+    var calls = new ConcurrentQueue<WallpaperImportRequest>();
+    var resumed = NewSignal(); var release = NewSignal();
+    await using (var restored = new ManagerImportQueue(snapshot, async (request, _, token) =>
+    {
+      calls.Enqueue(request); resumed.TrySetResult(); await release.Task.WaitAsync(token);
+      if (request.Item == items[4096]) throw new InvalidDataException("Expected error in the second batch.");
+    }))
+    {
+      await restored.InitializeAsync(); await resumed.Task;
+      var waiter = await restored.EnqueueAsync(sentinels, "bulk");
+      Require(waiter.Enqueued == new WallpaperImportEnqueueResult(0, 4) && restored.Snapshot.PendingCount == 9999,
+        "Restart lost a later batch or accepted duplicate requests.");
+      await restored.CancelAsync(request => !sentinels.Contains(request.Item));
+      Require(restored.Snapshot.BatchCompletedCount == 9996 && restored.Snapshot.PendingCount == 3,
+        "Filtered cancellation crossed a batch boundary incorrectly.");
+      release.TrySetResult();
+      var result = await waiter.Completion;
+      Require(result.ImportedCount == 3 && result.Failures.Single().TargetGroupId == "bulk" && !result.Cancelled &&
+        calls.Select(request => request.Item).SequenceEqual(sentinels) && calls.All(request => request.TargetGroupId == "bulk"),
+        "Recovery changed order, destination, or completion results across partitions.");
+    }
+    await using (var retry = new ManagerImportQueue(snapshot, (request, _, _) => { calls.Enqueue(request); return Task.CompletedTask; }))
+    {
+      await retry.InitializeAsync();
+      Require(!retry.Snapshot.IsBusy && retry.Snapshot.FailedCount == 1 && (await (await retry.RetryFailedAsync()).Completion).ImportedCount == 1 &&
+        calls.Count == 5 && calls.Last().Item == items[4096], "A restart replayed successes or lost the failed destination.");
+    }
+    report.Add("PASS 10,001 and pending overflow, bad final path, live checkpoint recovery, cross-batch order, cancellation and failed-only resume");
+  }
+
+  private static async Task BatchedCommitAsync(string root, List<string> report)
+  {
+    var items = Sources(root, 6); var committed = new ConcurrentQueue<WallpaperEngineItem>();
+    var fail = true; var largest = 0;
+    await using (var queue = new ManagerImportQueue((item, _, _) =>
+      fail && item == items[2] ? throw new InvalidDataException("Expected preparation failure.") : Task.FromResult(WorkshopMediaFiles.AsLibraryItem(item)),
+      (batch, _, _) =>
+      {
+        largest = Math.Max(largest, batch.Count);
+        if (fail && batch.Any(entry => entry.Request.Item == items[4])) throw new InvalidDataException("Expected library limit.");
+        foreach (var entry in batch) committed.Enqueue(entry.Request.Item);
+        return Task.FromResult(batch[0].Request.TargetGroupId!);
+      }, Path.Combine(root, "batch", "state.json")))
+    {
+      var result = await (await queue.EnqueueAsync(items, "original")).Completion;
+      Require(largest is > 1 and <= ManagerImportQueue.MaximumCommitSize && result.ImportedCount == 4 && result.Failures.Count == 2 &&
+        result.Failures.All(failure => failure.TargetGroupId == "original") && queue.Snapshot.BatchCompletedCount == 6 &&
+        committed.SequenceEqual(new[] { items[0], items[1], items[3], items[5] }),
+        "A failed preparation or isolated bad item discarded another batch member.");
+      fail = false;
+      Require((await (await queue.RetryFailedAsync()).Completion).ImportedCount == 2 &&
+        committed.Skip(4).SequenceEqual(new[] { items[2], items[4] }) && queue.Snapshot.BatchTotalCount == 2,
+        "Batch retries replayed saved work or counted prior imports as new progress.");
+    }
+    var started = NewSignal(); var attempt = 0; committed.Clear();
+    await using (var queue = new ManagerImportQueue((item, _, _) => Task.FromResult(WorkshopMediaFiles.AsLibraryItem(item)),
+      async (batch, _, token) =>
+      {
+        if (++attempt == 1) { started.TrySetResult(); await Task.Delay(Timeout.Infinite, token); }
+        foreach (var entry in batch) committed.Enqueue(entry.Request.Item);
+        return "original";
+      }, Path.Combine(root, "cancel", "state.json")))
+    {
+      var submitted = await queue.EnqueueAsync(items, "original"); await started.Task;
+      await queue.CancelAsync(request => request.Item == items[0]);
+      var outcome = await submitted.Completion;
+      Require(outcome.Cancelled && outcome.ImportedCount == 5 && committed.SequenceEqual(items.Skip(1)) &&
+        queue.Snapshot.BatchCompletedCount == 6 && queue.Snapshot.CancelledCount == 1,
+        "Cancelling one member of a pending UI commit dropped unrelated requests.");
+    }
+    report.Add("PASS batched library commits, per-item preparation/save errors, failed-only retry, progress reset and single-item cancellation");
   }
 
   private static void WindowLifetime(string root, List<string> report)

@@ -4,6 +4,7 @@ internal sealed partial class ManagerViewModel : IWallpaperImportQueue
 {
   private readonly bool _enableImportQueue;
   private ManagerImportQueue? _importQueue;
+  private int _importStatusPending;
   private WallpaperImportQueueSnapshot _importQueueStatus = WallpaperImportQueueSnapshot.Empty;
   public WallpaperImportQueueSnapshot ImportQueueStatus => _importQueueStatus;
   public bool IsImportQueueBusy => _importQueue?.Snapshot.IsBusy == true;
@@ -22,20 +23,39 @@ internal sealed partial class ManagerViewModel : IWallpaperImportQueue
     if (_disposed || _stoppingGeneration) throw new InvalidOperationException("管理器正在退出，无法添加导入任务。");
     if (_importQueue is null)
     {
-      _importQueue = new ManagerImportQueue(PrepareQueuedImportAsync, Path.Combine(_service.NativeDataRoot, "import-queue-state.json"));
+      _importQueue = new ManagerImportQueue(PrepareQueuedImportAsync, CommitQueuedImportAsync,
+        Path.Combine(_service.NativeDataRoot, "import-queue-state.json"));
       _importQueue.StatusChanged += OnImportQueueChanged;
     }
     await _importQueue.InitializeAsync();
     return _importQueue;
   }
 
-  private void OnImportQueueChanged(object? sender, WallpaperImportQueueSnapshot snapshot) => PostToUi(() =>
+  private void OnImportQueueChanged(object? sender, WallpaperImportQueueSnapshot snapshot)
   {
-    _importQueueStatus = snapshot;
-    Changed(nameof(ImportQueueStatus)); Changed(nameof(IsImportQueueBusy));
-    NotifyMaintenanceAvailability();
-    ImportQueueChanged?.Invoke(this, snapshot);
-  });
+    // Thousands of quick validations must not flood the dispatcher or
+    // retain an entire sequence of old failure pages while the UI is busy.
+    if (Interlocked.Exchange(ref _importStatusPending, 1) != 0) return;
+    PostToUi(() =>
+    {
+      Interlocked.Exchange(ref _importStatusPending, 0);
+      _importQueueStatus = _importQueue?.Snapshot ?? snapshot;
+      Changed(nameof(ImportQueueStatus)); Changed(nameof(IsImportQueueBusy));
+      NotifyMaintenanceAvailability();
+      ImportQueueChanged?.Invoke(this, _importQueueStatus);
+    });
+  }
+
+  private async Task<WallpaperImportSubmission> SubmitImportAsync(ManagerImportQueue queue,
+    IReadOnlyList<WallpaperEngineItem> items, string? groupId, CancellationToken token)
+  {
+    if (!CanEnqueueImports) throw new InvalidOperationException("正在准备更新或退出，暂时无法添加导入任务。");
+    // Cover off-thread validation and the atomic write before a queued job
+    // becomes visible to automatic updates and cache maintenance.
+    BeginLibraryOperation();
+    try { return await queue.EnqueueAsync(items, groupId, token); }
+    finally { EndLibraryOperation(); }
+  }
 
   public async Task<WallpaperImportEnqueueResult> EnqueueWallpaperEngineAsync(IReadOnlyList<WallpaperEngineItem> items,
     CancellationToken cancellationToken = default)
@@ -45,8 +65,7 @@ internal sealed partial class ManagerViewModel : IWallpaperImportQueue
       if (!CanEnqueueImports) throw new InvalidOperationException("正在准备更新或退出，暂时无法添加导入任务。");
       var groupId = SelectedGroup is { CanEditMembers: true } target ? target.Id : null;
       var queue = await GetImportQueueAsync();
-      if (!CanEnqueueImports) throw new InvalidOperationException("正在准备更新或退出，暂时无法添加导入任务。");
-      return (await queue.EnqueueAsync(items, groupId, cancellationToken)).Enqueued;
+      return (await SubmitImportAsync(queue, items, groupId, cancellationToken)).Enqueued;
     }
     catch (OperationCanceledException) { throw; }
     catch (Exception error) { ReportError(error); throw; }
@@ -71,7 +90,7 @@ internal sealed partial class ManagerViewModel : IWallpaperImportQueue
     queue.StatusChanged += Report;
     try
     {
-      var submission = await queue.EnqueueAsync(imported, groupId, cancellationToken);
+      var submission = await SubmitImportAsync(queue, imported, groupId, cancellationToken);
       try { return await submission.Completion.WaitAsync(cancellationToken); }
       catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
       {
@@ -82,7 +101,7 @@ internal sealed partial class ManagerViewModel : IWallpaperImportQueue
     finally { queue.StatusChanged -= Report; }
   }
 
-  private async Task<ManagerImportQueue.Commit> PrepareQueuedImportAsync(WallpaperEngineItem source, IProgress<string> progress, CancellationToken queueToken)
+  private async Task<WallpaperItem> PrepareQueuedImportAsync(WallpaperEngineItem source, IProgress<string> progress, CancellationToken queueToken)
   {
     using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(queueToken, _lifetime.Token);
     var token = cancellation.Token;
@@ -90,43 +109,61 @@ internal sealed partial class ManagerViewModel : IWallpaperImportQueue
     await WaitForCacheMaintenanceAsync(token).ConfigureAwait(false);
     var item = await _service.PrepareWallpaperEngineImportAsync(source, token, progress, AutoGenerateVideoSeconds).ConfigureAwait(false);
     token.ThrowIfCancellationRequested();
-    return (request, updates, cancel) => CommitQueuedImportAsync(request, item, updates, cancel);
+    return item;
   }
 
-  private async Task<string> CommitQueuedImportAsync(WallpaperImportRequest request, WallpaperItem item,
+  private async Task<string> CommitQueuedImportAsync(IReadOnlyList<ManagerImportQueue.PreparedImport> batch,
     IProgress<string> progress, CancellationToken queueToken)
   {
     using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(queueToken, _lifetime.Token);
     var token = cancellation.Token;
+    var group = batch[0].Request.TargetGroupId;
+    if (batch.Any(entry => entry.Request.TargetGroupId != group))
+      throw new InvalidDataException("导入目标分组不一致。");
+    var items = batch.Select(entry => entry.Item).ToArray();
     var destination = "壁纸库";
     await CommitImportOnUiAsync(() =>
     {
       if (_disposed || _stoppingGeneration) throw new OperationCanceledException(token);
-      if (_recyclingProjects.Contains(request.Item.ProjectDirectory)) throw new OperationCanceledException("这个工坊项目正在移入回收站。", token);
+      if (batch.Any(entry => _recyclingProjects.Contains(entry.Request.Item.ProjectDirectory)))
+        throw new InvalidDataException("这个工坊项目正在移入回收站。");
       SaveSettings(settings =>
       {
-        if (request.TargetGroupId is { } requested && requested != WallpaperLibraryState.FavoritesGroupId &&
+        if (group is { } requested && requested != WallpaperLibraryState.FavoritesGroupId &&
             !settings.LibraryGroups.Any(candidate => candidate.Id == requested))
           throw new InvalidOperationException("原目标分组已删除，请在其他分组重新导入。");
+        string? automaticId = null;
         if (settings.AutoGroupWallpaperEngine)
         {
           var automatic = FindEngineGroup(settings);
-          WallpaperLibraryState.AddToGroup(settings, automatic.Id, item);
+          automaticId = automatic.Id;
+          WallpaperLibraryState.AddToGroup(settings, automatic.Id, items);
           destination = automatic.Name;
         }
-        else WallpaperLibraryState.RestoreToLibrary(settings, item);
-        if (request.TargetGroupId is { } groupId)
+        else if (group is null or WallpaperLibraryState.FavoritesGroupId)
+          WallpaperLibraryState.RestoreToLibrary(settings, items);
+        if (group is { } groupId && groupId != automaticId)
         {
-          WallpaperLibraryState.AddToGroup(settings, groupId, item);
+          WallpaperLibraryState.AddToGroup(settings, groupId, items);
           destination = WallpaperLibraryState.DisplayName(settings, groupId);
         }
       });
       // Add a newly created import group without replacing the selected group
       // object or notifying a page switch. Existing cards are reconciled by
       // ReloadLibraryAsync, including an active user search.
-      AppendMissingGroups();
-      _ = ReloadLibraryAsync();
-      AttachPreviouslyCompletedDownload(request.Item);
+      try
+      {
+        AppendMissingGroups();
+        _ = ReloadLibraryAsync();
+        foreach (var entry in batch)
+        {
+          AttachPreviouslyCompletedDownload(entry.Request.Item);
+          var reference = entry.Item.WallpaperEngineReference;
+          if (RenderedSceneFiles.HasReference(reference) || WorkshopMediaFiles.HasVideo(reference))
+            NoteWorkshopMediaAvailable(entry.Item.Path);
+        }
+      }
+      catch (Exception error) { ReportError(error); } // The library save already committed.
     }, token).ConfigureAwait(false);
     progress.Report($"已保存到「{destination}」");
     return destination;
@@ -166,7 +203,9 @@ internal sealed partial class ManagerViewModel : IWallpaperImportQueue
   {
     var queue = await GetImportQueueAsync();
     if (!CanEnqueueImports) throw new InvalidOperationException("正在准备更新或退出，暂时无法重试。");
-    await queue.RetryFailedAsync();
+    BeginLibraryOperation();
+    try { await queue.RetryFailedAsync(); }
+    finally { EndLibraryOperation(); }
   }
 
   public async Task ClearFailedImportsAsync()
