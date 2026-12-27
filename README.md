@@ -2,13 +2,13 @@
 
 # codex dream skin
 
-[本版变化](docs/releases/V1.0.1.A36.md) · 黑边识别、四边手动裁切和随窗口比例变化的预览
+[本版变化](docs/releases/V1.0.1.A37.md) · 长时间暂停释放视频解码器，收紧图库后台缓存，拆分轮播耗时。
 
 为 Windows 上正常启动的官方 Codex 桌面窗口添加图片与视频壁纸。选择壁纸、调整预览，再点击「应用」；切换壁纸不需要重启官方客户端。
 
 [English](README.en.md) · [下载安装包](https://github.com/PascalePaF/codex-dream-skin/releases) · [版本记录](CUSTOM_CHANGELOG.md) · [问题反馈](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.1.A36**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
+这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.1.A37**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
 
 ## 效果图
 
