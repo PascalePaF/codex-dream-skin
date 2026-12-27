@@ -2,13 +2,13 @@
 
 # codex dream skin
 
-[What's new](docs/releases/V1.0.1.A35-en.md) · Offline covers, automatic media upgrades and large imports
+[What's new](docs/releases/V1.0.1.A36-en.md) · Independent edge detection, manual cropping and window-shaped previews
 
 Image and video wallpapers for a normally launched official Codex desktop window on Windows. Select a wallpaper, preview your changes, then press Apply. Switching wallpapers does not require restarting the official client.
 
 [简体中文](README.md) · [Downloads](https://github.com/PascalePaF/codex-dream-skin/releases) · [Changes](CUSTOM_CHANGELOG.md) · [Issues](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.1.A35**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
+This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.1.A36**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
 
 ## Features
 
@@ -52,7 +52,8 @@ This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-D
 - Resizable three-pane layout, uncropped thumbnails and seven fitting modes.
 - Advanced and Playback follow the main window. If the monitor runs out of room, the panels dock along the inside right edge without shrinking the library. Dragging a panel sets its offset relative to the manager.
 - In Library → Batch, you can auto-correct colors or set the wallpaper reveal to 0–100% for the entire library, including other groups and filtered-out items. Review the count before saving. Other settings and the current picture stay intact. You can undo the most recent library-wide edit during the current session. Items you have since edited are preserved.
-- Fill limits zoom and pan during rendering to avoid exposed edges. Smart Fill detects matching black bars and crops proportionally. Mirror Fit reflects the edges into empty space. Dark footage, asymmetric bars or long black intros may still require manual adjustment.
+- Fill limits zoom and pan to avoid exposed edges. Smart Fill and Mirror Fit detect black strips independently on each side, sampling video during playback without seeking. Mirror Fit reflects edges into empty space. Dark footage, subtitles or a long black opening can still require manual adjustment.
+- Advanced → Fit and crop adjusts all four edges as percentages of the original. Any nonzero value overrides automatic detection. Preview shows the cropped size before fitting. Reset clears all four insets. Apply commits the draft without modifying the source. Transfers containing manual crops require A36 or later.
 - The conversation sidebar uses the desktop client's native scrollbar. The manager neither overlays a thumb nor polls its position.
 - 0–100% wallpaper reveal, integer snapping, inline numbers, keyboard and focused mouse-wheel adjustments.
 - Per-wallpaper display modes compensate dark/light official backgrounds or reduce visual interference for reading.
