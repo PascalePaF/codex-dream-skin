@@ -16,6 +16,7 @@ internal static class ManagerA15PreviewSelfTest
     var report = new List<string>();
     try
     {
+      ManagerHighlightSelfTest.Run(report);
       CheckCanvasGeometry();
       report.Add("PASS anchored zoom, clipped DWM source/wallpaper mapping, pan limits, DPI/source resize and Fit reset");
       var store = new SettingsStore(Path.Combine(root, "settings.json"));

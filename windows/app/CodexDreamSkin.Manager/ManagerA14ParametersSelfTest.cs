@@ -18,7 +18,7 @@ internal static class ManagerA14ParametersSelfTest
         BitmapSource.Create(1, 1, 96, 96, PixelFormats.Bgra32, null, new byte[] { channel, channel, channel, 255 }, 4));
       var dark = Auto(38);
       var bright = Auto(215);
-      Check(dark.Exposure > 0 && bright.Exposure < 0 && dark.Shadows > bright.Shadows && dark.Vibrance == 0);
+      Check(dark.Exposure == 0 && bright.Exposure == 0 && dark.Brightness > 0 && bright.Brightness == 0 && bright.Highlights < 0 && dark.Vibrance == 0);
       Check(dark.ZoomPercent == 175 && dark.RevealPercent == 49 && bright.PlaybackSpeed == .8 && bright.PauseOnBattery);
       Check(dark.MediaMode == WallpaperMediaMode.Still && bright.MediaMode == WallpaperMediaMode.Still);
       var transparent = BitmapSource.Create(2, 1, 96, 96, PixelFormats.Bgra32, null, new byte[] { 38,38,38,255, 255,255,255,0 }, 8);

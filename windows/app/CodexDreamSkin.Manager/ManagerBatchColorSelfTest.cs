@@ -70,14 +70,18 @@ internal static class ManagerBatchColorSelfTest
       vm.SelectedWallpaper = f.A; vm.MarkWallpaper(f.A, true); vm.MarkWallpaper(f.B, true);
       Pump(vm.BatchAutoColorAsync()); afterA = vm.DraftPresentation;
       Check(vm.SelectedWallpaper == f.A && vm.BatchColorProgress == 2 && !vm.IsBatchColoring && vm.HasBatchColorUndo);
-      Check(afterA.Exposure > 0 && WallpaperColorPresets.WithColors(afterA, before) == before);
+      Check(afterA.Exposure == before.Exposure && afterA.Brightness > 0 && WallpaperColorPresets.WithColors(afterA, before) == before);
       Check(f.Host.Requests == 1 && f.Host.Presentation == applied && f.ReadProfiles()[f.A.Key] == applied);
       vm.UndoSettings(); Check(vm.DraftPresentation == before); vm.RedoSettings(); Check(vm.DraftPresentation == afterA);
       vm.SelectedWallpaper = f.B; afterB = vm.DraftPresentation;
-      Check(afterB.Exposure < 0 && afterB.PauseOnBattery && afterB.Temperature == 0);
+      Check(afterB.Exposure == 0 && afterB.Brightness == 0 && afterB.Highlights < 0 && afterB.PauseOnBattery && afterB.Temperature == 0);
       vm.Exposure = 1.4; vm.UndoBatchColors(); Check(vm.Exposure == 1.4 && !vm.HasBatchColors);
       vm.SelectedWallpaper = f.A; Check(vm.DraftPresentation == before);
       Pump(vm.BatchAutoColorAsync()); Check(vm.DraftPresentation == afterA);
+      vm.SelectedWallpaper = f.B;
+      Check(vm.Exposure == 1.4 && vm.DraftPresentation == (afterB with { Exposure = 1.4 }));
+      afterB = vm.DraftPresentation;
+      vm.SelectedWallpaper = f.A;
       vm.RequestColorSave(); Check(vm.IsColorSavePending && !vm.CanReserveUpdate);
       vm.CancelColorSave(); Check(!vm.IsColorSavePending && f.ReadProfiles().Count == 1);
       vm.RequestColorSave();
@@ -86,7 +90,7 @@ internal static class ManagerBatchColorSelfTest
       vm.RequestColorSave(); Pump(vm.ConfirmColorSaveAsync());
       var saved = f.ReadProfiles();
       Check(saved.Count == 2 && saved[f.A.Key] == WallpaperColorPresets.WithColors(applied, afterA));
-      Check(saved[f.B.Key] == WallpaperColorPresets.WithColors(WallpaperPresentation.Default, afterB));
+      Check(saved[f.B.Key].Exposure == 0 && saved[f.B.Key] == WallpaperColorPresets.WithColors(WallpaperPresentation.Default, afterB));
       Check(!vm.HasBatchColors && !vm.IsColorSavePending && f.Host.Requests == 1 && f.Host.Presentation == applied);
     }
     using var reopened = new Fixture(runtime, root); Pump(reopened.Initialize());
@@ -240,9 +244,9 @@ internal static class ManagerBatchColorSelfTest
     {
       Pump(f.Initialize()); var vm = f.Model;
       var a = f.A; var b = f.B; var c = f.C;
-      vm.SelectedWallpaper = a; vm.RevealPercent = 32; vm.ZoomPercent = 138; vm.Temperature = 24; vm.PlaybackSpeed = 1.4;
+      vm.SelectedWallpaper = a; vm.RevealPercent = 32; vm.ZoomPercent = 138; vm.Temperature = 24; vm.PlaybackSpeed = 1.4; vm.Exposure = -.4;
       Pump(vm.ApplyAsync()); var applied = f.ReadProfiles()[a.Key];
-      vm.ZoomPercent = 174; vm.Tint = -11; vm.RevealPercent = 46; var before = vm.DraftPresentation;
+      vm.ZoomPercent = 174; vm.Tint = -11; vm.RevealPercent = 46; vm.Exposure = .3; var before = vm.DraftPresentation;
       Pump(vm.CreateGroupAsync("Single", a)); vm.SearchText = "A"; Pump(vm.ReloadLibraryAsync());
       vm.MarkWallpaper(vm.Wallpapers.Single(), true); var group = vm.SelectedGroup;
       Pump(vm.RequestLibraryColorsAsync());
@@ -254,6 +258,7 @@ internal static class ManagerBatchColorSelfTest
       vm.CancelColorSave(); Check(vm.DraftPresentation == before && !vm.HasLibraryEditUndo);
       Pump(vm.RequestLibraryColorsAsync()); Pump(vm.ConfirmColorSaveAsync());
       var colors = f.ReadProfiles(); var preview = vm.DraftPresentation;
+      Check(preview.Exposure == .3 && colors[a.Key].Exposure == -.4);
       Check(colors.Count == 3 && colors[a.Key] == WallpaperColorPresets.WithColors(applied, preview));
       Check(preview != before && WallpaperColorPresets.WithColors(preview, before) == before &&
         colors[b.Key] != WallpaperPresentation.Default && colors[c.Key] == colors[b.Key]);
