@@ -21,6 +21,24 @@ internal readonly record struct WallpaperSample(Media.Color Primary, Media.Color
   }
 }
 
+// A movie can open on a black frame. Use the existing status refresh to
+// sample the active surface again without a new timer or a second decoder.
+// A very dark still (or a permanently black movie) gets a stable fallback.
+internal sealed class WallpaperFrameProbe
+{
+  private long _generation = -1, _started, _next;
+  internal bool CanSample(long generation, long now) => generation != _generation || now >= _next;
+
+  internal bool WaitForPicture(long generation, long now, bool video, WallpaperSample sample)
+  {
+    if (!video || sample.Lightness >= .012) return false;
+    if (_generation != generation) { _generation = generation; _started = now; }
+    if (now - _started >= 30000) return false;
+    _next = now + 2000;
+    return true;
+  }
+}
+
 internal static class WallpaperSwatch
 {
   internal static Media.Color AccentFor(Media.Visual media) => SampleFor(media).Primary;

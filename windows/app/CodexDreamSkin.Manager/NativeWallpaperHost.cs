@@ -56,13 +56,18 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
   private bool _lowGpuPlayback;
   private bool _adaptivePlayback;
   private long _swatchGeneration;
-  private WpfMedia.Color _swatch;
-  internal WpfMedia.Color? CurrentSwatch()
+  private WallpaperSample _swatch;
+  private readonly WallpaperFrameProbe _frameProbe = new();
+  internal WallpaperSample? CurrentSwatch()
   {
     if (DiagnosticTarget != null || _applying || ActiveGeneration <= 0 || _window?.Surface is not { } surface) return null;
     if (_swatchGeneration == ActiveGeneration) return _swatch;
     if (!surface.IsVisible || surface.ActualWidth < 1 || surface.ActualHeight < 1) return null;
-    _swatch = WallpaperSwatch.AccentFor(surface);
+    var now = Environment.TickCount64;
+    if (!_frameProbe.CanSample(ActiveGeneration, now)) return null;
+    var sample = WallpaperSwatch.SampleFor(surface);
+    if (_frameProbe.WaitForPicture(ActiveGeneration, now, surface.HasVideo, sample)) return null;
+    _swatch = sample;
     _swatchGeneration = ActiveGeneration;
     return _swatch;
   }

@@ -1066,12 +1066,37 @@
               <Grid Margin="0,22,0,0"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="144" /></Grid.ColumnDefinitions>
                 <TextBlock Text="关闭主窗口时" /><ComboBox x:Name="CloseBehaviorSelector" Grid.Column="1" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedValue="{Binding CloseToTray, Mode=TwoWay}" />
               </Grid>
-              <TextBlock x:Name="NativeSidebarNote" Text="会话列表已恢复原生滚动条，滑块颜色由 Codex 桌面端决定。管理器不再叠加滑块。"
+              <TextBlock x:Name="NativeSidebarNote" Text="会话列表使用原生滚动条。发送按钮和滑块是否采用强调色，由桌面端决定。"
                          Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" FontSize="12" Margin="0,16,0,0" />
               <CheckBox x:Name="DesktopColorsCheck" Content="ChatGPT 主题色跟随壁纸（实验）"
                         IsChecked="{Binding MatchDesktopColors, Mode=TwoWay}" Margin="0,18,0,0" />
-              <TextBlock Text="应用后同步两套外观和状态栏。仅修改本机 config.toml 已有的颜色项，关闭时恢复。桌面端未刷新时，在「设置 → 外观」导入对应主题码。"
+              <TextBlock Text="根据已应用的壁纸生成深浅配色。速度跟随主色，缓存命中率跟随辅色，手动颜色优先。仅同步本机 config.toml 已有的主题颜色，关闭时恢复，保留桌面端的手动改动。"
                          TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="23,5,0,0" />
+              <ItemsControl x:Name="DesktopPaletteCards" ItemsSource="{Binding DesktopPalettes}"
+                            AutomationProperties.Name="当前壁纸的配色预览" Margin="23,0,0,0">
+                <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Border Background="{Binding Colors.Surface}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1"
+                            CornerRadius="10" Margin="0,10,10,0" Padding="14,10" MinWidth="224">
+                      <StackPanel>
+                        <DockPanel>
+                          <Ellipse Fill="{Binding Colors.Accent}" Width="10" Height="10" Margin="0,0,7,0" />
+                          <TextBlock Text="{Binding Label}" Foreground="{Binding Colors.Ink}" FontWeight="SemiBold" ToolTip="{Binding Colors.Ink}" />
+                          <TextBlock Text="{Binding Colors.Accent}" Foreground="{Binding Colors.Accent}" FontFamily="Consolas"
+                                     FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,9,0,0">
+                          <TextBlock Text="强调" Foreground="{Binding Colors.Accent}" ToolTip="{Binding Colors.Accent}" Margin="0,0,16,0" />
+                          <TextBlock Text="辅助" Foreground="{Binding Colors.Skill}" ToolTip="{Binding Colors.Skill}" Margin="0,0,16,0" />
+                          <TextBlock Text="＋新增" Foreground="{Binding Colors.Added}" ToolTip="{Binding Colors.Added}" Margin="0,0,14,0" />
+                          <TextBlock Text="−删除" Foreground="{Binding Colors.Removed}" ToolTip="{Binding Colors.Removed}" />
+                        </StackPanel>
+                      </StackPanel>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
               <WrapPanel Margin="23,9,0,0">
                 <Button Content="复制深色主题码" Click="OnCopyDesktopColors" Margin="0,0,6,5" />
                 <Button x:Name="LightThemeCode" Content="复制浅色主题码" Click="OnCopyDesktopColors" Margin="0,0,6,5" />

@@ -137,6 +137,19 @@ internal static class ManagerA13SettingsSelfTest
             Bounds(note, viewport).Bottom <= viewport.ActualHeight + .6 && note.Text.Contains("原生滚动条") &&
             note.Text.Contains("颜色") && note.Text.Contains("桌面端") && window.DesktopColorsCheck.IsChecked == model.MatchDesktopColors,
             "Manager settings must explain native sidebar colors and retain the independent desktop theme choice.");
+          var cards = window.DesktopPaletteCards;
+          var rows = DesktopPalettePreview.Rows(new WallpaperSample(Media.Colors.OrangeRed, Media.Colors.RoyalBlue, .41));
+          cards.DataContext = new { DesktopPalettes = rows };
+          Layout(fixture, size);
+          var swatches = Descendants<Controls.TextBlock>(cards).ToArray();
+          Require(cards.Items.Count == 2 && cards.ActualHeight > 35 && rows.All(row => swatches.Any(t =>
+            t.Text == row.Colors.Accent && t.Foreground is Media.SolidColorBrush brush &&
+            brush.Color.ToString().EndsWith(row.Colors.Accent[1..], StringComparison.OrdinalIgnoreCase))) &&
+            swatches.All(t => Bounds(t, cards).Right <= cards.ActualWidth + 1 && t.ActualHeight > 0),
+            "Both theme cards must wrap, show the correct bound colors and fit the settings page.");
+          cards.ClearValue(Wpf.FrameworkElement.DataContextProperty);
+          Layout(fixture, size);
+          Require(cards.Items.Count == 0, "No palette should remain after unlink.");
         }
         Require(Bounds(Named<Wpf.FrameworkElement>(fixture, "SettingsOutlinePanel"), fixture.View) == panelBounds &&
           Bounds(Named<Controls.Button>(fixture, "BackToLibraryButton"), fixture.View) == backBounds,

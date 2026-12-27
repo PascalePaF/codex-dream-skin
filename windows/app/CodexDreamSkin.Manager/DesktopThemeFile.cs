@@ -1,7 +1,6 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using Media = System.Windows.Media;
 
 namespace CodexDreamSkin.Manager;
 
@@ -68,7 +67,7 @@ internal sealed class DesktopThemeFile(string config, string recovery)
 
   // Keep only the 14 allowlisted values for restoration. Commit the receipt
   // first so an interruption on either side of the config replace is recoverable.
-  internal bool Sync(Media.Color? accent)
+  internal bool Sync(WallpaperSample? accent)
   {
     var path = LocalStoragePath.ForHandle(config);
     var journal = LocalStoragePath.ForHandle(recovery);

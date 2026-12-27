@@ -63,6 +63,14 @@ internal static class DesktopThemeSelfTest
     File.WriteAllText(path, original, new UTF8Encoding(true));
     var baseline = File.ReadAllBytes(path);
     var sync = new DesktopThemeFile(path, recovery);
+    var pair = new WallpaperSample(Media.Colors.Orange, Media.Colors.SteelBlue, .4);
+    var panels = DesktopPalettePreview.Rows(pair);
+    Check(sync.Sync(pair), "dual palette link");
+    var linked = File.ReadAllText(path);
+    Check(panels.Length == 2 && panels.SelectMany(row => row.Colors.Values).All(value => linked.Contains(value)) &&
+      panels[0].Colors == WallpaperDesktopColors.From(pair, false) && panels[1].Colors == WallpaperDesktopColors.From(pair, true),
+      "light and dark preview and six roles per theme must match the file");
+    Check(sync.Sync(null) && File.ReadAllBytes(path).SequenceEqual(baseline), "restore from dual palette");
     Check(sync.Sync(Media.Colors.Orange), "initial link");
     string applied = File.ReadAllText(path);
     Check(!applied.Contains("#abbddd") && applied.Contains("# preserve") && applied.Contains("#aaaaaa") &&

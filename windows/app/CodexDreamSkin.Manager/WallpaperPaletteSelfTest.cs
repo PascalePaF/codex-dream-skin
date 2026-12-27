@@ -29,6 +29,12 @@ internal static class WallpaperPaletteSelfTest
 
   internal static void Run()
   {
+    var probe = new WallpaperFrameProbe();
+    var black = Sample((64, Color.Black));
+    Check(!probe.WaitForPicture(1, 0, false, black) && probe.WaitForPicture(2, 50, true, black) &&
+      !probe.CanSample(2, 300) && probe.CanSample(3, 300) && probe.CanSample(2, 2050) &&
+      !probe.WaitForPicture(2, 2050, true, Sample((64, Color.Gold))) && probe.WaitForPicture(3, 3000, true, black) &&
+      !probe.WaitForPicture(3, 35000, true, black), "bounded sampling of black video intros");
     var orange = Color.FromArgb(216, 99, 36);
     var blue = Color.FromArgb(46, 129, 217);
     var sample = Sample((48, orange), (26, blue), (24, Color.LightGray), (2, Color.Yellow));

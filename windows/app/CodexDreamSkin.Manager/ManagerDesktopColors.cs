@@ -1,11 +1,16 @@
-using Media = System.Windows.Media;
-
 namespace CodexDreamSkin.Manager;
+
+internal sealed record DesktopPalettePreview(string Label, WallpaperDesktopColors Colors)
+{
+  internal static DesktopPalettePreview[] Rows(WallpaperSample sample) =>
+    [new("深色", WallpaperDesktopColors.From(sample, false)), new("浅色", WallpaperDesktopColors.From(sample, true))];
+}
 
 internal sealed partial class ManagerViewModel
 {
   private long _desktopGeneration;
-  private Media.Color? _desktopColor;
+  private WallpaperSample? _desktopColor;
+  public DesktopPalettePreview[] DesktopPalettes { get; private set; } = [];
   private string _desktopColorStatus = "已关闭。也可单独复制当前壁纸的主题码。";
   public string DesktopColorStatus => _desktopColorStatus;
   public StatusbarAppearance LiveStatusbarAppearance => _desktopColor is { } color
@@ -47,6 +52,8 @@ internal sealed partial class ManagerViewModel
       if (!restore && swatch == null) { Message("等待壁纸画面就绪。"); return; }
       _desktopGeneration = generation;
       _desktopColor = swatch;
+      DesktopPalettes = swatch is { } active ? DesktopPalettePreview.Rows(active) : [];
+      Changed(nameof(DesktopPalettes));
       Changed(nameof(LiveStatusbarAppearance));
       _codexStatusbar?.Update(LiveStatusbarOptions);
 
@@ -59,9 +66,7 @@ internal sealed partial class ManagerViewModel
         Message(complete ? "已恢复原配色。" : "已恢复配色，保留了桌面端手动修改的颜色。");
       else
       {
-        var dark = WallpaperDesktopColors.From(swatch!.Value, false);
-        var light = WallpaperDesktopColors.From(swatch.Value, true);
-        Message($"深色 {dark.Accent} · 浅色 {light.Accent} 已写入。若未刷新，可导入对应主题码，或下次打开桌面端查看。");
+        Message("已同步深浅两套主题配置。桌面端未刷新时，可在「设置 → 外观」导入主题码。");
       }
     }
     catch (InvalidOperationException error) { Message(error.Message); }
