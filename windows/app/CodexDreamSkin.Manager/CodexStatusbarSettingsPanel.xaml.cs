@@ -112,7 +112,8 @@ public partial class CodexStatusbarSettingsPanel : Controls.UserControl
   {
     if (string.IsNullOrEmpty(args.PropertyName) || args.PropertyName == nameof(ManagerViewModel.StatusbarAppearance))
       RunOnUi(() => SyncFromModel(resetDraft: true));
-    else if (args.PropertyName is nameof(ManagerViewModel.StatusbarPreview) or nameof(ManagerViewModel.IsLightTheme))
+    else if (args.PropertyName is nameof(ManagerViewModel.StatusbarPreview) or nameof(ManagerViewModel.IsLightTheme)
+      or nameof(ManagerViewModel.LiveStatusbarAppearance))
       RunOnUi(UpdatePopupPreview);
   }
 
@@ -204,7 +205,7 @@ public partial class CodexStatusbarSettingsPanel : Controls.UserControl
     var model = ViewModel;
     var palette = SystemParameters.HighContrast ? StatusbarPalette.ForTheme(false) :
       model?.StatusbarPreview.Palette ?? StatusbarPalette.ForTheme(model?.IsLightTheme ?? PreviewPills.LightTheme);
-    palette = CurrentAppearance.ApplyTo(palette);
+    palette = (model?.LiveStatusbarAppearance ?? CurrentAppearance).ApplyTo(palette);
     if (_previewStyle == (_selectedChip, palette)) return;
     _previewStyle = (_selectedChip, palette);
     var isContext = _selectedChip == StatusbarChip.Context;

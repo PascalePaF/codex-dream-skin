@@ -75,10 +75,17 @@ internal static class ManagerA24StatusbarPreviewSelfTest
     VerifyPixels(image, model.StatusbarPreview, StatusbarPalette.ForTheme(true), false);
     Save("light-opaque-example");
     model.StatusbarEnabled = true;
+    model.Update(StatusbarPreviewReading.From(null, null, enabled: true), true);
+    Layout();
+    Require(panel.PreviewSource.Text == "等待读数" && model.StatusbarPreview is { Speed: "— tok/s", Cache: "—%" },
+      "Enabled but unverified readings must not display the example values");
     model.Update(new("52.4 tok/s", "99.5%", 99.5, true, StatusbarPalette.ForTheme(true)), true);
     Layout();
     Require(panel.EnableStatusbar.IsChecked == true && panel.RefreshPricesButton.IsEnabled, "The enabled preview exposes manual pricing refresh");
     Save("a6-live-switch");
+    model.Update(model.StatusbarPreview with { Held = true }, true);
+    Layout();
+    Require(panel.PreviewSource.Text == "上次读数", "A short file lock cannot advertise a live measurement");
     panel.TransparentFill.SetCurrentValue(Controls.Primitives.ToggleButton.IsCheckedProperty, true);
     model.Update(new("— tok/s", "78.6%", 78.6, true, StatusbarPalette.Dark), true);
     Layout();
@@ -151,6 +158,7 @@ internal static class ManagerA24StatusbarPreviewSelfTest
     public bool StatusbarCache { get; set; }
     public bool StatusbarTotal { get; set; } = true;
     public StatusbarAppearance StatusbarAppearance => StatusbarAppearance.Default;
+    public StatusbarAppearance LiveStatusbarAppearance => StatusbarAppearance;
     public string StatusbarState => StatusbarEnabled ? "当前会话" : "";
     public string StatusbarPriceLabel => StatusbarEnabled ? "每天自动更新" : "开启状态栏后，每天自动核对一次 OpenAI 公开价格。";
     public bool CanRefreshStatusbarPrices => StatusbarEnabled;

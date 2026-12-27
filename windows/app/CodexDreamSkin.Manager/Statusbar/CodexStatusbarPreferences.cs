@@ -33,7 +33,7 @@ internal sealed record CodexStatusbarReading(long? FirstToken = null, long? Firs
 
   public static CodexStatusbarReading From(RolloutStreamState state, long? databaseTotal) =>
     new(state.Tps.TtftMs, state.VisibleText.Milliseconds, state.Tps.DisplayTps,
-      state.HasRolloutUsage ? state.TotalTokens : databaseTotal,
+      state.HasRolloutUsage && state.TotalTokens > 0 ? state.TotalTokens : databaseTotal,
       state.ThreadCache?.Percent ?? (state.HasRolloutUsage && state.HasCacheBreakdown
         ? MetricFormat.CacheHitPercent(state.InputTokens, state.CachedInputTokens) : null),
       state.ContextWindowTokens > 0 && state.ContextUsedTokens > 0

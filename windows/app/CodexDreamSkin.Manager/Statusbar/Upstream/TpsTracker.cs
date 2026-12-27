@@ -355,11 +355,15 @@ internal sealed class TpsTracker
     /// </summary>
     public void ObserveModelOutputItem(long startedAtMs, long completedAtMs)
     {
-        var duration = TpsRules.NormalizeItemDuration(startedAtMs, completedAtMs);
-        if (duration > 0)
+        if (startedAtMs < 0 || completedAtMs <= startedAtMs ||
+            TpsRules.NormalizeItemDuration(startedAtMs, completedAtMs) == 0)
         {
-            AddInterval(startedAtMs, startedAtMs + duration);
+            // The numerator includes this item. Dividing it by the durations
+            // of just the other items would inflate the whole-turn rate.
+            _turnItemsComplete = false;
+            return;
         }
+        AddInterval(startedAtMs, completedAtMs);
 
         if (startedAtMs > 0 && (_firstItemStartMs is null || startedAtMs < _firstItemStartMs))
         {
@@ -615,8 +619,8 @@ internal sealed class TpsTracker
 internal sealed class RolloutStreamState
 {
     private readonly string? _expectedThread;
-    private long? _explicitRequestTotal;
-    private bool _hasExplicitRequest, _hasCumulativeOutput;
+    private long? _latestRequestTotal;
+    private bool _hasExplicitRequest, _lastRequestSequenced, _hasCumulativeOutput;
     private string? _lastLegacyUsage, _lastLegacyTurn;
     private readonly HashSet<string> _responseIds = new(StringComparer.Ordinal);
     private readonly Queue<string> _responseOrder = new();
@@ -668,8 +672,8 @@ internal sealed class RolloutStreamState
 
     public bool HasCacheBreakdown { get; private set; }
 
-    // The desktop can emit a delayed token_count immediately after a newer thread_token_usage.
-    // Prefer the explicit thread snapshot for the displayed whole-session fraction.
+    // Retain an explicit thread snapshot until a newer measured request replaces
+    // it. Legacy notifications containing only a cumulative total can lag behind.
     internal StatusbarRequestCache? ThreadCache { get; private set; }
 
     public string? CurrentTurnId { get; set; }
@@ -874,16 +878,26 @@ internal sealed class RolloutStreamState
 
         bool hasTotal = info.TryGetProperty("total_token_usage", out var total) && total.ValueKind == JsonValueKind.Object;
         long? totalTokens = hasTotal ? TryGetLong(total, "total_tokens") : null;
-        // The compatibility event often arrives one request behind the explicit record. It can
-        // still deliver window size, but older counts must not replace either current capsule.
-        if (_hasExplicitRequest && (!totalTokens.HasValue || !_explicitRequestTotal.HasValue ||
-            totalTokens <= _explicitRequestTotal)) return;
+        bool hasRequest = info.TryGetProperty("last_token_usage", out var last) && IsRequest(last);
+        // Either format can deliver the next measured request. Reject older
+        // totals and replays before changing the output timing or cache pair.
+        // Without a common sequence, the explicit format takes precedence.
+        if (totalTokens <= _latestRequestTotal ||
+            _hasExplicitRequest && (totalTokens is not > 0 || !_lastRequestSequenced)) return;
+        if (!hasRequest && (_hasExplicitRequest || ThreadCache.HasValue)) return;
         if (hasTotal) ApplyCumulativeUsage(total, "token_count");
 
-        if (info.TryGetProperty("last_token_usage", out var last) && last.ValueKind == JsonValueKind.Object)
+        if (hasRequest)
         {
+            _lastRequestSequenced = totalTokens is > 0;
+            if (_lastRequestSequenced)
+            {
+                _latestRequestTotal = totalTokens;
+                ThreadCache = null; // Only this newer snapshot can supply the cumulative split.
+            }
             ContextUsedTokens = ReadRequestSize(last);
             var lastOutput = GetLong(last, "output_tokens");
+            _lastLegacyUsage = null;
             if (lastOutput > 0)
             {
                 _lastLegacyUsage = ResponseSampleKey(last);
@@ -908,10 +922,11 @@ internal sealed class RolloutStreamState
         bool hasThreadUsage = payload.TryGetProperty("thread_token_usage", out var threadUsage)
             && threadUsage.ValueKind == JsonValueKind.Object;
         long? totalTokens = hasThreadUsage ? TryGetLong(threadUsage, "total_tokens") : null;
-        if (totalTokens < _explicitRequestTotal) return;
+        if (totalTokens < _latestRequestTotal) return;
         var responseId = GetString(payload, "response_id");
-        bool hasRequest = payload.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object &&
-            (GetLong(usage, "input_tokens") > 0 || GetLong(usage, "output_tokens") > 0);
+        bool hasRequest = payload.TryGetProperty("usage", out var usage) && IsRequest(usage);
+        bool bothSequenced = totalTokens is > 0 && _lastRequestSequenced;
+        bool sameTotal = bothSequenced && totalTokens == _latestRequestTotal;
         if (hasRequest)
         {
             if (responseId is { Length: > 0 and <= 256 })
@@ -920,9 +935,10 @@ internal sealed class RolloutStreamState
                 _responseOrder.Enqueue(responseId);
                 if (_responseOrder.Count > 128) _responseIds.Remove(_responseOrder.Dequeue());
             }
-            else if (_hasExplicitRequest && totalTokens.HasValue && totalTokens == _explicitRequestTotal) return;
+            else if (_hasExplicitRequest && sameTotal && _lastLegacyUsage == null) return;
             _hasExplicitRequest = true;
-            if (totalTokens.HasValue) _explicitRequestTotal = totalTokens;
+            _lastRequestSequenced = totalTokens is > 0;
+            if (_lastRequestSequenced) _latestRequestTotal = totalTokens;
         }
         var turnId = GetString(payload, "turn_id");
         if (!string.IsNullOrWhiteSpace(turnId))
@@ -943,6 +959,7 @@ internal sealed class RolloutStreamState
 
         if (hasThreadUsage)
         {
+            ThreadCache = null;
             if (TryGetLong(threadUsage, "input_tokens") is long input && input > 0 &&
                 TryGetLong(threadUsage, "cached_input_tokens") is long cached && cached >= 0 && cached <= input)
                 ThreadCache = new(input, cached);
@@ -965,10 +982,15 @@ internal sealed class RolloutStreamState
 
         if (hasRequest)
         {
-            // "Context used" is the size of the current request, never the conversation total.
-            ContextUsedTokens = ReadRequestSize(usage);
             var values = ResponseSampleKey(usage);
-            bool fromLegacy = _lastLegacyTurn == CurrentTurnId && _lastLegacyUsage == values;
+            // Identical usage can occur twice. Prefer cumulative identity over
+            // the field tuple, which may also omit a cache field in one format.
+            bool fromLegacy = _lastLegacyUsage != null && _lastLegacyTurn == CurrentTurnId &&
+                (bothSequenced ? sameTotal : _lastLegacyUsage == values);
+            // A second report without a request total must not replace the
+            // measured context size with only the input count.
+            if (!fromLegacy || ContextUsedTokens == 0 || GetLong(usage, "total_tokens") > 0)
+                ContextUsedTokens = ReadRequestSize(usage);
             if (!fromLegacy)
             {
                 var key = responseId is { Length: > 0 and <= 256 } ? "response:" + responseId : values;
@@ -1016,10 +1038,13 @@ internal sealed class RolloutStreamState
         }
 
         Tps.ObserveModelOutputItem(
-            TryGetLong(payload, "started_at_ms") ?? 0,
+            TryGetLong(payload, "started_at_ms") ?? -1,
             TryGetLong(payload, "completed_at_ms") ?? 0);
         Tps.RefreshMeasurement();
     }
+
+    private static bool IsRequest(JsonElement usage) => usage.ValueKind == JsonValueKind.Object &&
+        (GetLong(usage, "input_tokens") > 0 || GetLong(usage, "output_tokens") > 0 || GetLong(usage, "total_tokens") > 0);
 
     private void ApplyCumulativeUsage(JsonElement usage, string carrier)
     {
@@ -1097,7 +1122,7 @@ internal sealed class RolloutStreamState
         }
 
         var input = GetLong(usage, "input_tokens");
-        return input > 0 ? input : GetLong(usage, "output_tokens");
+        return input > 0 ? input : 0;
     }
 
     /// <summary>

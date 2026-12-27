@@ -140,6 +140,47 @@ internal static partial class ManagerA17ConversationRouteSelfTest
       Unknown();
       Execute(global, "UPDATE settings SET value='{}';");
       Expect(First, 11, 90); // Legacy clients without a route.
+      using (var legacy = new StatusbarConversationResolver(dir.FullName, state, new StatusbarWindowEvidence(_ => true)))
+      {
+        var silent = new ActiveThreadRouteStatus(null, 0, false, 0, null);
+        var unique = legacy.Resolve("同名", silent, target);
+        Check(unique.Thread?.Id == First && legacy.StillSelected(unique, "同名", silent, target));
+        Check(legacy.Resolve("同名\0后缀", silent, target).Thread == null);
+      }
+      // A missing route can use the unique title. An unusable or ambiguous
+      // route must not turn a newly selected namesake into that old row.
+      Execute(global, """
+        DELETE FROM settings WHERE scope='electron-owner-atoms:one';
+        INSERT INTO settings VALUES('electron-owner-atoms:two','unrelated','{');
+        """);
+      Expect(First, 11, 90);
+      Execute(global, "INSERT INTO settings VALUES('electron-owner-atoms:one','desktop-last-route-v1',zeroblob(6000));");
+      Check(Current() is { ConfirmedThreadId: null, Reading.History: null, Source: "无法核对桌面会话编号，等待同步" });
+      Execute(global, "UPDATE settings SET value='{' WHERE scope='electron-owner-atoms:one';");
+      Unknown();
+      using (var resolver = new StatusbarConversationResolver(root.FullName, state, new StatusbarWindowEvidence(_ => true)))
+      {
+        // A single active broadcast with an exact index hit does not need
+        // the malformed saved route. Unfollowing it revokes that evidence.
+        var active = new ActiveThreadRouteStatus(First, 1, true, 1, null);
+        var selection = resolver.Resolve("同名", active, target);
+        Check(selection.Thread?.Id == First && resolver.StillSelected(selection, "同名", active, target));
+        Select(First);
+        var left = active with { ThreadId = null, ActiveWindowCount = 0, Version = 2 };
+        Check(resolver.Resolve("同名", left, target).Thread == null);
+        Check(resolver.Resolve("同名", active with { Version = 3 }, target).Thread?.Id == First);
+      }
+      Execute(global, $"INSERT INTO settings VALUES('electron-owner-atoms:two','desktop-last-route-v1','{Document(Second)}');");
+      Check(Current() is { ConfirmedThreadId: null, Reading.History: null, Source: "有多个账号的会话记录，暂时无法确认" });
+      Execute(global, "DELETE FROM settings WHERE scope='electron-owner-atoms:two'; UPDATE settings SET value='{}';");
+      Execute(global, "ALTER TABLE settings RENAME TO unavailable;");
+      Unknown(); // A query failure is not evidence that no route exists.
+      Execute(global, "ALTER TABLE unavailable RENAME TO settings;");
+      Expect(First, 11, 90);
+      onVerification = () => Execute(global, "UPDATE settings SET value='{' WHERE scope='electron-owner-atoms:one';");
+      Unknown(); // Route became invalid between the two identity checks.
+      onVerification = null;
+      Execute(global, "UPDATE settings SET value='{}';");
       // A second window may already be on a namesake even though its row
       // has not reached this index. Neither check may reuse the old answer.
       only = false;
@@ -221,6 +262,7 @@ internal static partial class ManagerA17ConversationRouteSelfTest
 
   internal static void CachedReadings()
   {
+    ManagerV101A38StatusbarSelfTest.Run();
     var cache = new StatusbarDashboardCache();
     var options = new CodexStatusbarPreferences();
     var sample = new StatusbarSample(new(Total: 120), "当前会话") { ConfirmedThreadId = First };

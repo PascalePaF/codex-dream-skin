@@ -212,6 +212,13 @@
                     <Setter Property="Text" Value="实时数据" />
                     <Setter Property="Foreground" Value="{DynamicResource StatusSuccessTextBrush}" />
                   </DataTrigger>
+                  <DataTrigger Binding="{Binding StatusbarPreview.Waiting}" Value="True">
+                    <Setter Property="Text" Value="等待读数" />
+                  </DataTrigger>
+                  <DataTrigger Binding="{Binding StatusbarPreview.Held}" Value="True">
+                    <Setter Property="Text" Value="上次读数" />
+                    <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+                  </DataTrigger>
                   <DataTrigger Binding="{Binding Path=(SystemParameters.HighContrast)}" Value="True">
                     <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.ControlTextBrushKey}}" />
                   </DataTrigger>

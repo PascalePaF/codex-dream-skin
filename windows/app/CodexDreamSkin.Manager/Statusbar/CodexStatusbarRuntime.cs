@@ -7,11 +7,15 @@ internal sealed record StatusbarPreviewReading(string Speed, string Cache, doubl
   StatusbarPalette? Palette)
 {
   internal static readonly StatusbarPreviewReading Example = new("52.4 tok/s", "99.5%", 99.5, false, null);
+  public bool Waiting { get; init; }
+  public bool Held { get; init; }
 
-  internal static StatusbarPreviewReading From(StatusbarDashboard? dashboard, StatusbarPalette? palette)
+  internal static StatusbarPreviewReading From(StatusbarDashboard? dashboard, StatusbarPalette? palette, bool enabled = false)
   {
     if (dashboard != null && (dashboard.HasMeasuredSpeed || dashboard.CachedInputPercent.HasValue))
-      return new(dashboard.SpeedValue, dashboard.CachedInputValue, dashboard.CachedInputPercent, true, palette);
+      return new(dashboard.SpeedValue, dashboard.CachedInputValue, dashboard.CachedInputPercent, true, palette)
+        { Held = dashboard.Held };
+    if (enabled) return new("— tok/s", "—%", null, false, palette) { Waiting = true };
     return palette == null ? Example : Example with { Palette = palette };
   }
 }
@@ -112,10 +116,12 @@ internal sealed class CodexStatusbarRuntime : IStatusbarSurface
     var sample = new StatusbarSample(new(), "");
     string sourceStatus = sample.Source;
     var clock = Stopwatch.StartNew();
+    var lastVerified = TimeSpan.Zero;
     var nextRead = TimeSpan.Zero;
     var nextVisibilityCheck = TimeSpan.Zero;
     long previousRevision = -1;
     var previousWindow = IntPtr.Zero;
+    bool headerWasConfirmed = false;
     int route = 0;
     try
     {
@@ -135,16 +141,24 @@ internal sealed class CodexStatusbarRuntime : IStatusbarSurface
           completed = await pendingRead.ConfigureAwait(false);
           pendingRead = null;
         }
-        // A temporarily open menu, IME, or another application's cover is not a new chat.
-        // Only a change of the verified owner or conversation invalidates in-flight data.
+        // The locator can bridge a busy provider by retaining geometry. A lost
+        // title check must still revoke the numbers and any in-flight result.
         var owner = external ? IntPtr.Zero : target?.Handle ?? IntPtr.Zero;
-        if (previousRevision != revision || previousWindow != owner)
+        if (previousRevision != revision || previousWindow != owner || headerWasConfirmed && !locator.HeaderConfirmed)
         {
           previousRevision = revision;
           previousWindow = owner;
           nextRead = TimeSpan.Zero;
           route++;
-          sample = new(new(), "等待当前会话记录");
+          sample = new(new(), locator.HeaderConfirmed ? "等待当前会话记录" : "等待确认对话标题");
+          sourceStatus = sample.Source;
+        }
+        headerWasConfirmed = locator.HeaderConfirmed;
+        if (ReadingExpired(sample, clock.Elapsed - lastVerified))
+        {
+          // A stalled read or a continuing lock cannot indefinitely present old
+          // figures as live. The pending read still has to revalidate its route.
+          sample = new(new(), "等待会话记录刷新");
           sourceStatus = sample.Source;
         }
         if (completed != null && readingRoute == route && locator.HeaderConfirmed)
@@ -154,6 +168,7 @@ internal sealed class CodexStatusbarRuntime : IStatusbarSurface
           sample = MergeReading(sample, completed);
           sourceStatus = completed.Source;
           if (completed.TemporarilyUnavailable) nextRead = clock.Elapsed + TimeSpan.FromMilliseconds(750);
+          else lastVerified = clock.Elapsed;
         }
         bool hasConversation = !external && target.HasValue && !string.IsNullOrWhiteSpace(title);
         // A verified conversation can still feed the settings preview while the toolbar has no free space.
@@ -179,12 +194,11 @@ internal sealed class CodexStatusbarRuntime : IStatusbarSurface
           });
         }
         string status = sourceStatus;
-        if (slot == null || target == null)
-        {
-          status = external ? "独立版 CodexStatusbar 正在运行" :
-            !hasConversation || !focused ? "等待可用的 Codex 对话输入框" : "等待对话输入框工具栏的空位";
-        }
-        var frame = new StatusbarFrame(target, slot, sample, status, route, hasConversation);
+        if (external) status = "独立版 CodexStatusbar 正在运行";
+        else if (!hasConversation && slot == null) status = "等待可用的 Codex 对话输入框";
+        else if (!locator.HeaderConfirmed) status = "等待确认对话标题";
+        else if (slot == null) status += " · 等待输入框工具栏显示";
+        var frame = new StatusbarFrame(target, slot, sample, status, route, hasConversation && locator.HeaderConfirmed);
         if (frame != previous || (slot != null && clock.Elapsed >= nextVisibilityCheck))
         {
           await _dispatcher.InvokeAsync(() =>
@@ -223,12 +237,15 @@ internal sealed class CodexStatusbarRuntime : IStatusbarSurface
   internal static bool ChangedConversation(StatusbarSample previous, StatusbarSample current) =>
     !string.Equals(previous.ConfirmedThreadId, current.ConfirmedThreadId, StringComparison.OrdinalIgnoreCase);
 
+  internal static bool ReadingExpired(StatusbarSample sample, TimeSpan sinceVerified) =>
+    sample.Source == "当前会话" && sinceVerified >= TimeSpan.FromSeconds(5);
+
   // The caller has already matched the official HWND and attachment revision.
   // Only a source that has positively re-identified the same local thread can retain its last reading.
   internal static StatusbarSample MergeReading(StatusbarSample previous, StatusbarSample current) =>
-    current.TemporarilyUnavailable && current.ConfirmedThreadId != null &&
+    current.TemporarilyUnavailable && current.ConfirmedThreadId != null && previous.Source == "当前会话" &&
       string.Equals(previous.ConfirmedThreadId, current.ConfirmedThreadId, StringComparison.OrdinalIgnoreCase) ?
-      previous : current;
+      previous with { TemporarilyUnavailable = true } : current;
 
   internal static bool StandaloneRunning(string name = @"Local\CodexStatusbar.SingleInstance")
   {
@@ -244,7 +261,6 @@ internal sealed class CodexStatusbarRuntime : IStatusbarSurface
 
   private void Present(StatusbarFrame frame)
   {
-    string summary = "";
     var target = _options.Enabled ? frame.Target : null;
     var palette = target.HasValue ? _options.Appearance.ApplyTo(StatusbarPalette.ForWindow(target.Value.Handle)) : null;
     var dashboard = target.HasValue && (frame.HasConversation || frame.Slot.HasValue)
@@ -256,10 +272,10 @@ internal sealed class CodexStatusbarRuntime : IStatusbarSurface
       if (_shownRoute != frame.Route && _overlay.Visible) _overlay.DismissConversationDetails();
       _shownRoute = frame.Route;
       _overlay.Present(target.Value, slot, dashboard, _options.TransparentBackground, palette);
-      summary = dashboard.ReadoutSummary;
     }
     else if (_overlay?.Visible == true) _overlay.Hide();
-    _changed(frame.Status, summary, StatusbarPreviewReading.From(frame.HasConversation ? dashboard : null, palette));
+    var summary = frame.Sample.Source == "当前会话" ? dashboard?.ReadoutSummary ?? "" : "";
+    _changed(frame.Status, summary, StatusbarPreviewReading.From(frame.HasConversation ? dashboard : null, palette, _options.Enabled));
   }
 
   private void Stop()

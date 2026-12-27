@@ -16,8 +16,9 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
   internal string? AverageSpeedValue { get; init; }
   internal double? CachedInputPercent { get; init; }
   internal bool HasMeasuredSpeed { get; init; }
+  internal bool Held { get; init; }
   internal string CachedInputValue => FormatPercent(CachedInputPercent);
-  internal string ReadoutSummary => $"输出速度 {SpeedValue} · 最近可测请求的输入缓存命中率 {CachedInputValue}";
+  internal string ReadoutSummary { get; init; } = "";
 
   internal static StatusbarDashboard From(StatusbarSample sample, CodexStatusbarPreferences options, string? priceSource = null)
   {
@@ -76,6 +77,7 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
 
     string source = sample.Source switch
     {
+      "当前会话" when sample.TemporarilyUnavailable => "当前会话 · 上次读数",
       "最近的桌面会话" => "最近的桌面会话 · 尚未确认当前选择",
       "" => "等待会话记录",
       _ => sample.Source
@@ -85,8 +87,20 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
     {
       AverageSpeedValue = averageValue,
       HasMeasuredSpeed = current && MetricFormat.IsUsableTps(speed),
+      Held = current && sample.TemporarilyUnavailable,
+      ReadoutSummary = current ? Summary(history, speed, speedLabel, sample.TemporarilyUnavailable) : source,
       CachedInputPercent = history?.LastMeasuredCache?.Percent
     };
+  }
+
+  private static string Summary(StatusbarSessionSnapshot? history, double? speed, string speedLabel, bool held)
+  {
+    var rate = MetricFormat.IsUsableTps(speed) ? $"{speedLabel} {Rate(speed)}" :
+      "速度待测（需输出计数和生成用时）";
+    var cache = history?.LastMeasuredCache is { } pair
+      ? (history.LatestRequestHasCache ? "最近请求" : "上次可测请求") + "缓存命中率 " + FormatPercent(pair.Percent)
+      : history?.RequestInput is > 0 ? "缓存待测（缺少有效的复用量）" : "缓存待测（需单次请求的输入量）";
+    return (held ? "上次读数 · " : "") + rate + " · " + cache;
   }
 
   private static void AddCacheComparison(List<StatusbarDetailRow> rows, CodexStatusbarReading reading, bool showSession)
@@ -95,8 +109,7 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
     const string section = "输入缓存命中率 · 复用输入 / 总输入（token）";
     if (reading.History?.LastMeasuredCache is { } request)
     {
-      bool latest = reading.History.RequestInput == request.Input && reading.History.RequestCached == request.Cached;
-      rows.Add(new(latest ? "最近一次请求" : "上次可测请求",
+      rows.Add(new(reading.History.LatestRequestHasCache ? "最近一次请求" : "上次可测请求",
         Count(request.Cached) + " / " + Count(request.Input), request.Percent, section));
     }
     else rows.Add(new("最近一次请求", "未提供", Section: section));
@@ -124,7 +137,7 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
     {
       // A partial newer event can report a different input without giving a cache count.
       // Keep the previous pair together and name its denominator in that case.
-      var section = reading.History.RequestInput == cache.Input && reading.History.RequestCached == cache.Cached
+      var section = reading.History.LatestRequestHasCache
         ? "占最近请求输入" : $"最近有缓存记录的请求 · {Count(cache.Input)} 输入";
       rows.Add(new("复用输入", Count(cache.Cached), cache.Percent, section));
       rows.Add(new("新输入", Count(cache.Input - cache.Cached), 100d * (cache.Input - cache.Cached) / cache.Input, section));
@@ -154,8 +167,14 @@ internal sealed record StatusbarDashboard(string ContextValue, string SpeedValue
   private static string MaybeCount(long? n) => n.HasValue ? Count(n.Value) : "—";
   private static string Percent(double? value) => value.HasValue
     ? value.Value.ToString("0.#", CultureInfo.InvariantCulture) + "%" : "—";
-  internal static string FormatPercent(double? value) => value is >= 0 and <= 100 ? Percent(value) : "—%";
+  internal static string FormatPercent(double? value) => value switch
+  {
+    > 0 and < 0.1 => "<0.1%",
+    > 99.9 and < 100 => ">99.9%",
+    >= 0 and <= 100 => Percent(value),
+    _ => "—%"
+  };
   private static string Rate(double? speed) => MetricFormat.IsUsableTps(speed)
-    ? speed!.Value.ToString("0.#", CultureInfo.InvariantCulture) + " tok/s" : "— tok/s";
+    ? (speed < 0.1 ? "<0.1" : speed!.Value.ToString("0.#", CultureInfo.InvariantCulture)) + " tok/s" : "— tok/s";
   private static string Seconds(long ms) => (ms / 1000d).ToString("0.##", CultureInfo.InvariantCulture) + " s";
 }

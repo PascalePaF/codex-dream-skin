@@ -19,6 +19,8 @@ internal sealed record StatusbarSessionSnapshot(long Turns, long Steps, long Too
   internal long? RequestOutput { get; init; }
   internal long? RequestReasoning { get; init; }
   internal StatusbarRequestCache? LastMeasuredCache { get; init; }
+  internal bool LatestRequestHasCache => LastMeasuredCache is { } pair &&
+    RequestInput == pair.Input && RequestCached == pair.Cached;
   internal TextSpeedSample? LatestModelRate { get; init; }
   internal bool ModelRateFromCurrentTurn { get; init; }
 }
@@ -73,13 +75,15 @@ internal sealed class StatusbarSessionHistory
   {
     var input = Number(usage, "input_tokens");
     var cached = Number(usage, "cached_input_tokens");
+    if (repeated && input == _requestInput && !usage.TryGetProperty("cached_input_tokens", out _))
+      cached = _requestCached;
     if (cached > input || !input.HasValue) cached = null;
     var output = Number(usage, "output_tokens");
     var reasoning = Number(usage, "reasoning_output_tokens");
     if (reasoning > output || !output.HasValue) reasoning = null;
     // Empty notifications may precede actual usage during generation. A measured zero-hit
     // request still has a positive input count, so zero cached tokens remains a real update.
-    if (input is not > 0 && output is not > 0) return;
+    if (input is not > 0 && output is not > 0 && Number(usage, "total_tokens") is not > 0) return;
     if (!repeated && _newModelTiming && !_newText && output is > 0 && MeasuredTurn(tracker) is { } sample)
     {
       // The request supplies an official output count, but only the turn has a measured

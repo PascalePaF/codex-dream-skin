@@ -74,8 +74,8 @@ internal sealed class CodexStatusbarSource : IDisposable
         return result;
     }
     Clear();
-    if (selection.WaitingForIndex) return new(new(), "等待会话索引同步");
-    if (selection.Ambiguous && window.HasValue) return new(new(), "同名对话待确认");
+    if (window.HasValue && selection.Waiting is { } reason) return new(new(), reason);
+    if (window.HasValue && selection.Thread != null) return new(new(), "会话已变化，正在重新核对");
     return new(new(), string.IsNullOrWhiteSpace(title) && route.ActiveWindowCount > 1 ? "多个窗口正在显示会话" : "等待当前会话记录");
   }
 
