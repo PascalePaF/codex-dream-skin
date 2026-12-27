@@ -1066,7 +1066,7 @@
               <Grid Margin="0,22,0,0"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="144" /></Grid.ColumnDefinitions>
                 <TextBlock Text="关闭主窗口时" /><ComboBox x:Name="CloseBehaviorSelector" Grid.Column="1" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedValue="{Binding CloseToTray, Mode=TwoWay}" />
               </Grid>
-              <TextBlock x:Name="NativeSidebarNote" Text="会话列表使用原生滚动条。发送按钮和滑块是否采用强调色，由桌面端决定。"
+              <TextBlock x:Name="NativeSidebarNote" Text="会话列表使用原生滚动条。发送按钮和滑块的颜色由桌面端决定，可能与强调色不同。"
                          Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" FontSize="12" Margin="0,16,0,0" />
               <CheckBox x:Name="DesktopColorsCheck" Content="ChatGPT 主题色跟随壁纸（实验）"
                         IsChecked="{Binding MatchDesktopColors, Mode=TwoWay}" Margin="0,18,0,0" />
