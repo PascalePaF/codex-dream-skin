@@ -96,8 +96,18 @@ internal static class ManagerA14PlaylistSelfTest
       clock.Advance(600); Pump(model.TickPlaylistAsync());
       host.AutomaticPauseReason = null; model.RefreshStatus(); Pump(model.TickPlaylistAsync());
       Require(host.Played.Count == 1, "Pause consumed playback time or changed media.");
+      // A lock can cover every dispatcher tick, including across system sleep.
+      model.DisplaySession.Update(locked: true);
+      clock.Advance(15);
+      model.DisplaySession.Update(locked: false);
+      Pump(model.TickPlaylistAsync());
+      Require(host.Played.Count == 1 && model.ActivePlaylistRemaining == TimeSpan.FromSeconds(1),
+        "A lock and unlock between dispatcher ticks consumed the remaining second.");
       clock.Advance(1); Pump(model.TickPlaylistAsync());
       Require(host.Played.SequenceEqual(paths.Take(2)), "Sequential playback did not advance after the remaining second.");
+      Require(model.LastPlaylistTiming is { } timing && timing.Suspended == TimeSpan.FromSeconds(715) &&
+        timing.Budget == TimeSpan.FromSeconds(30) && timing.DispatchDelay == TimeSpan.Zero,
+        "Manual, automatic and session pauses were charged as dispatch lateness.");
       clock.Advance(59); Pump(model.TickPlaylistAsync());
       Require(model.PlaylistRunning && host.Played.Count == 2, "Single-item interval override was ignored.");
       clock.Advance(1); Pump(model.TickPlaylistAsync());
@@ -308,6 +318,7 @@ internal static class ManagerA14PlaylistSelfTest
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
     public override long GetTimestamp() => _ticks;
     public void Advance(int seconds) => _ticks += TimeSpan.FromSeconds(seconds).Ticks;
+    public void AdvanceMilliseconds(int milliseconds) => _ticks += TimeSpan.FromMilliseconds(milliseconds).Ticks;
   }
   internal sealed class FixtureHost : IWallpaperHost
   {

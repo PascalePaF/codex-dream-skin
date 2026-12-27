@@ -67,7 +67,11 @@ internal sealed record ManagerPlaybackHandoff(int Schema, string Id, string Inst
   }
 
   private sealed record UpdateClaim(string Id, string Version);
-  internal static ManagerPlaybackHandoff Claim(string token, ManagerUpdateInstallation installation)
+  internal static ManagerPlaybackHandoff Claim(string token, ManagerUpdateInstallation installation) =>
+    Claim(token, installation, TimeProvider.System, out _);
+
+  internal static ManagerPlaybackHandoff Claim(string token, ManagerUpdateInstallation installation, TimeProvider clock,
+    out long receiptAt)
   {
     if (token.Length != 97 || token[32] != '.' || !Guid.TryParseExact(token[..32], "N", out _) ||
         !ManagerUpdateProtocol.IsHash(token[33..])) throw new InvalidDataException("更新交接标识无效。");
@@ -90,6 +94,7 @@ internal sealed record ManagerPlaybackHandoff(int Schema, string Id, string Inst
       snapshot = ManagerUpdateProtocol.Read<ManagerPlaybackHandoff>(path, Limit);
       snapshot.Validate(ticket);
       ManagerUpdateProtocol.WriteNew(ManagerUpdateProtocol.Child(installation.Cache, "resumed-" + id + ".json"), marker);
+      receiptAt = clock.GetTimestamp();
     }
     // Only this manager's verified, single-use record is disposable.
     try { if (ManagerUpdateProtocol.Hash(path) == ticket.PlaybackSha256) File.Delete(path); }
@@ -150,9 +155,14 @@ internal sealed partial class ManagerViewModel
     {
       var stop = _lifetime.Token;
       var version = Version;
-      var snapshot = await Task.Run(() => ManagerPlaybackHandoff.Claim(token,
-        ManagerUpdateProtocol.Inspect(Environment.ProcessPath ?? "", version, stop)), stop);
-      if (_playbackIntent == 0) await RestoreUpdatePlaybackAsync(snapshot, stop);
+      var clock = PlaylistClock;
+      var (snapshot, receiptAt) = await Task.Run(() =>
+      {
+        var result = ManagerPlaybackHandoff.Claim(token,
+          ManagerUpdateProtocol.Inspect(Environment.ProcessPath ?? "", version, stop), clock, out var stamp);
+        return (result, stamp);
+      }, stop);
+      if (_playbackIntent == 0) await RestoreUpdatePlaybackAsync(snapshot, stop, receiptAt);
     }
     catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
     catch (Exception error)
@@ -162,8 +172,11 @@ internal sealed partial class ManagerViewModel
     finally { _resumingUpdate = false; }
   }
 
-  internal async Task RestoreUpdatePlaybackAsync(ManagerPlaybackHandoff snapshot, CancellationToken token)
+  internal async Task RestoreUpdatePlaybackAsync(ManagerPlaybackHandoff snapshot, CancellationToken token, long? receiptAt = null)
   {
+    // Claim writes the single-use receipt before this scan and host Apply.
+    // Only a successful restoration starts the saved countdown.
+    var restoringAt = receiptAt ?? PlaylistClock.GetTimestamp();
     var version = _playlistSettingsVersion;
     var intent = _playbackIntent;
     var library = await LoadGroupForPlaybackAsync(WallpaperLibraryState.AllGroupId, token, SortOrder);
@@ -237,7 +250,8 @@ internal sealed partial class ManagerViewModel
           pending is null ? ApplySource.Upgrade : ApplySource.Playlist) != ApplyResult.Succeeded) return;
       if (pending is not null && !_disposed && !PlaylistRunning && version == _playlistSettingsVersion && intent == _playbackIntent)
       {
-        pending.Stamp = PlaylistClock.GetTimestamp();
+        var now = PlaylistClock.GetTimestamp();
+        pending.BeginInterval(keyNow, now, pending.Remaining, PlaylistClock.GetElapsedTime(restoringAt, now));
         _playback = pending;
         PlanPlaylistWarmup(pending, pending.Members, key => library.FirstOrDefault(entry =>
           StringComparer.OrdinalIgnoreCase.Equals(key, WallpaperLibraryState.KeyFor(entry))));

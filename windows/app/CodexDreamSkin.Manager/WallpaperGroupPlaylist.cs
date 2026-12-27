@@ -97,6 +97,10 @@ internal sealed class PlaylistOrder(PlaylistMode mode, string? startKey, Random 
 
   internal string[] RemainingKeys => _remaining.ToArray();
 
+  // Both slots must already be in this traversal. Never draw a shuffle
+  // or cross a lap boundary to obtain an availability probe.
+  internal string[]? PeekQueuedPair() => _remaining.Count >= 2 ? _remaining.Take(2).ToArray() : null;
+
   // Observe only decisions already made by Next. Drawing a new shuffled
   // lap here would also change manual Apply and update handoff behaviour.
   internal string? PeekNext(IReadOnlyList<string> keys)

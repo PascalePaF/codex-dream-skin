@@ -7,11 +7,14 @@ namespace CodexDreamSkin.Manager;
 public partial class ManagerWindow
 {
   private readonly DispatcherTimer _playlistTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+  private bool _awaitingPlaylistTick;
   private bool _playlistOpen;
 
   private void InitializePlaylistPane()
   {
     _playlistTimer.Tick += OnPlaylistTime;
+    _viewModel.PlaylistPollChanged += UpdatePlaylistTimer;
+    _viewModel.DisplaySession.Changed += _viewModel.ObserveManualPlaylistPause;
     RootGrid.SizeChanged += OnPlaylistWindowSizeChanged;
     SourceInitialized += AttachEditorPanels;
     LocationChanged += FollowEditorOwner;
@@ -23,6 +26,8 @@ public partial class ManagerWindow
   {
     _playlistTimer.Stop();
     _playlistTimer.Tick -= OnPlaylistTime;
+    _viewModel.PlaylistPollChanged -= UpdatePlaylistTimer;
+    _viewModel.DisplaySession.Changed -= _viewModel.ObserveManualPlaylistPause;
     RootGrid.SizeChanged -= OnPlaylistWindowSizeChanged;
     SourceInitialized -= AttachEditorPanels;
     LocationChanged -= FollowEditorOwner;
@@ -33,7 +38,32 @@ public partial class ManagerWindow
     _viewModel.SetPlaylistPanelOpen(false);
     _viewModel.StopPlaylist();
   }
-  private async void OnPlaylistTime(object? sender, EventArgs args) => await _viewModel.TickPlaylistAsync();
+  private void UpdatePlaylistTimer()
+  {
+    if (_disposed || _awaitingPlaylistTick || !_viewModel.PlaylistRunning)
+    {
+      _playlistTimer.Stop();
+      return;
+    }
+    var delay = _viewModel.PlaylistPollInterval;
+    if (_playlistTimer.Interval != delay) _playlistTimer.Interval = delay;
+    _playlistTimer.Start();
+  }
+
+  private async void OnPlaylistTime(object? sender, EventArgs args)
+  {
+    if (_awaitingPlaylistTick) return;
+    _awaitingPlaylistTick = true;
+    try
+    {
+      var tick = _viewModel.TickPlaylistAsync();
+      // A slow scan or Apply already owns the next decision. Do not attach
+      // another continuation to the same task on every dispatcher tick.
+      if (!tick.IsCompleted) _playlistTimer.Stop();
+      await tick;
+    }
+    finally { _awaitingPlaylistTick = false; UpdatePlaylistTimer(); }
+  }
   private async void OnApplyPlaylist(PlaylistParameterChoice choice)
   {
     if (!PlaylistPanel.CommitEdits() || (choice != PlaylistParameterChoice.Saved && !CommitWallpaperEdits())) return;

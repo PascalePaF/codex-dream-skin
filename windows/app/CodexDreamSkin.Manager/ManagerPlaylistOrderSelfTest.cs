@@ -428,7 +428,8 @@ internal static class ManagerPlaylistOrderSelfTest
     report.Add("PASS loop and shuffle retry immediately after the survivor interval without repeating the visible image");
 
     Begin(PlaylistMode.Loop);
-    Tick(8);
+    Tick(7);
+    clock.Advance(1); // The failed replacement arrives between polls.
     File.WriteAllBytes(paths[2], [1, 2, 3]);
     model.SelectedWallpaper = model.Wallpapers.Single(c => c.Key == paths[2]);
     Pump(model.ApplyPreviewAsync());
@@ -442,6 +443,97 @@ internal static class ManagerPlaylistOrderSelfTest
     Require(!model.PlaylistRunning && model.WallpaperHasError && host.Played.Count == 2 && commands.Count == 4,
       "A command failure with valid media must not be mistaken for a bad file.");
     report.Add("PASS manual failure preserves prior queue and duration, generic theme-store failure stops safely");
+    brokenStore = null;
+    CheckQueuedReferences(runtime, root, paths, Execute);
+    report.Add("PASS bounded reference checks, missing head, paused retry, selected start, shuffled and loop boundaries");
+  }
+
+  private static void CheckQueuedReferences(RuntimeProvisioner runtime, string root, string[] paths,
+    Func<string, IReadOnlyList<string>, CancellationToken, Task<ProcessResult>> execute)
+  {
+    var settings = new AppSettings { LibraryPath = Directory.CreateDirectory(Path.Combine(root, "empty")).FullName,
+      LocalWallpaperPaths = paths.ToList() };
+    // A full reference pass consults the injected Workshop roots for this
+    // offline card. A known pair of local references has no reason to do so.
+    settings.WallpaperEngineImports.Add(new() { WorkshopRoot = Path.Combine(root, "steamapps", "workshop", "content", "431960"),
+      WorkshopId = "123", RelativePath = "project.json", Name = "Offline", ProjectType = WorkshopProjectType.Web });
+    var store = new SettingsStore(Path.Combine(root, "queued-settings.json"));
+    store.Save(settings);
+    var host = new FixtureHost();
+    var clock = new FixtureClock();
+    var fullChecks = 0;
+    using var service = new DreamSkinService(runtime, execute, host, Path.Combine(root, "queued-native"), () => true,
+      steamLibraries: () => { Interlocked.Increment(ref fullChecks); return Array.Empty<string>(); });
+    var catalog = new WallpaperCatalog();
+    var checkMs = 0;
+    using var model = new ManagerViewModel(service, store, false, loadLibrary: (path, query, token) =>
+    {
+      clock.AdvanceMilliseconds(checkMs);
+      return catalog.LoadAsync(path, query, token);
+    }) { PlaylistClock = clock };
+    Pump(model.InitializeAsync());
+    model.SortOrder = LibrarySortOrder.Name;
+    model.PreviewPlaybackGroupId = WallpaperLibraryState.AllGroupId;
+    Pump(model.ReloadLibraryAsync()); Pump(model.PlaylistListingReady); Pump(model.ThumbnailsReady);
+    void Tick(int seconds = 30) { clock.Advance(seconds); Pump(model.TickPlaylistAsync()); }
+    void Start(PlaylistMode mode, int index = 0)
+    {
+      model.StopPlaylist(); host.Played.Clear();
+      model.SelectedWallpaper = model.Wallpapers.Single(c => c.Key == paths[index]);
+      model.PlaylistMode = mode;
+      var before = fullChecks;
+      Require(model.CommitPlaylistInterval("30") && model.CanApplyPreview, "Invalid reference fixture.");
+      Pump(model.ApplyPreviewAsync());
+      Require(host.Played.SequenceEqual([paths[index]]) && fullChecks > before,
+        "The selected start bypassed the full group check.");
+    }
+
+    Start(PlaylistMode.Loop, 1);
+    var baseline = fullChecks;
+    checkMs = 65;
+    Tick();
+    Require(fullChecks == baseline && host.Played[^1] == paths[2] &&
+      model.LastPlaylistTiming is { } first && first.Check == TimeSpan.FromMilliseconds(65) &&
+      first.DispatchDelay == TimeSpan.Zero && first.Apply == TimeSpan.Zero,
+      "An unrelated Workshop card was reopened, or catalog time counted as late dispatch.");
+    checkMs = 0;
+    Tick(); Tick();
+    Require(fullChecks > baseline && host.Played.SequenceEqual([paths[1], paths[2], paths[3], paths[0]]),
+      "A bounded lookup changed the checked loop order.");
+    Start(PlaylistMode.Shuffle);
+    baseline = fullChecks;
+    Tick(); Tick();
+    Require(fullChecks == baseline && host.Played.Distinct().Count() == 3, "A lookup redrew the current shuffle.");
+    Tick(); Tick();
+    Require(fullChecks > baseline && host.Played.Take(4).Distinct().Count() == 4 && host.Played[4] != host.Played[3],
+      "Shuffle crossed a boundary without a fresh eligible set.");
+
+    Start(PlaylistMode.Sequential);
+    baseline = fullChecks;
+    Pump(model.ThumbnailsReady);
+    var away = paths[1] + ".offline";
+    File.Move(paths[1], away);
+    try
+    {
+      Tick();
+      Require(fullChecks > baseline && host.Played.SequenceEqual([paths[0], paths[2]]),
+        "A missing head was consumed without reopening the group.");
+    }
+    finally { File.Move(away, paths[1]); }
+    Tick(); Tick();
+    Require(!model.PlaylistRunning && host.Played.SequenceEqual([paths[0], paths[2], paths[3]]),
+      "A repaired but already skipped member rewound the sequence.");
+
+    Start(PlaylistMode.Loop);
+    host.WindowPending = true;
+    Tick();
+    baseline = fullChecks;
+    host.WindowPending = false;
+    Tick(3);
+    Require(fullChecks > baseline && host.Played.SequenceEqual(paths.Take(2)) && model.LastPlaylistTiming is { } retry &&
+      retry.Retry == TimeSpan.FromSeconds(3) && retry.DispatchDelay == TimeSpan.Zero && host.MaxConcurrent == 1,
+      "Window retry skipped a member, bypassed validation or changed the original deadline.");
+    Pump(model.ThumbnailsReady);
   }
 
   private static void CheckVideoFailures(RuntimeProvisioner runtime, string root, List<string> report)

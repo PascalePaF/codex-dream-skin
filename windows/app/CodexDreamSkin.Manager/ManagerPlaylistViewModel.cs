@@ -170,6 +170,52 @@ internal sealed partial class ManagerViewModel
         LibraryOriginFilter.All, sort, false, Array.Empty<string>()).ToArray();
     }, token);
   }
+
+  // Availability checks use the order captured on Apply. An ordinary switch
+  // with two known queued slots only needs those references for Next and
+  // warm-up. Never rehash every unrelated saved Web cover on this path.
+  private Task<(Dictionary<string, WallpaperItem>, string[])> ReadPlaylistAvailabilityAsync(
+    PlaybackSession session, bool reconnect, CancellationToken token)
+  {
+    var settings = CloneSettings();
+    var group = session.Group;
+    var members = session.Members;
+    var pair = settings.WallpaperEngineImports.Count + settings.LocalWallpaperPaths.Count > 2 &&
+      ReferenceEquals(session, _playback) && !reconnect && session.CoverKey is null && session.Retry is null &&
+      session.RecoveryGeneration is null && session.FailedKeys.Count == 0 ? session.Order.PeekQueuedPair() : null;
+    var library = _loadPlaylistLibrary(settings.LibraryPath, null, token);
+    // Only immutable submitted keys and the private settings copy go to the
+    // worker. Keep the physical catalog's precedence over imported references.
+    return Task.Run(async () =>
+    {
+      async Task<Dictionary<string, WallpaperItem>> ReadAsync()
+      {
+        var references = ReadLibraryReferencesAsync(settings, null, token);
+        await Task.WhenAll(library, references).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        return WallpaperLibraryState.Filter(settings, library.Result.Concat(references.Result), group)
+          .ToDictionary(WallpaperLibraryState.KeyFor, StringComparer.OrdinalIgnoreCase);
+      }
+
+      if (pair is { } queued)
+      {
+        var imports = settings.WallpaperEngineImports;
+        var local = settings.LocalWallpaperPaths;
+        bool Wanted(string key) => queued.Contains(key, StringComparer.OrdinalIgnoreCase);
+        settings.WallpaperEngineImports = imports.Where(reference =>
+          WallpaperLibraryState.TryKeyForReference(reference, out var key) && Wanted(key)).ToList();
+        settings.LocalWallpaperPaths = local.Where(Wanted).ToList();
+        var found = await ReadAsync().ConfigureAwait(false);
+        if (queued.All(found.ContainsKey)) return (found, queued);
+        // An unavailable member may change the next choice or the bounds of
+        // failure recovery. Reopen all references before consuming any slot.
+        settings.WallpaperEngineImports = imports;
+        settings.LocalWallpaperPaths = local;
+      }
+      var eligible = await ReadAsync().ConfigureAwait(false);
+      return (eligible, members.Where(eligible.ContainsKey).ToArray());
+    }, token);
+  }
   // The complete, sorted library is the authoritative order for the next Apply.
   // Reuse it when available, even when only on-disk contents/timestamps changed.
   // Filtered results never trim an active queue or its editable membership.
@@ -333,7 +379,7 @@ internal sealed partial class ManagerViewModel
     NotifyPlaylistAvailability();
   }
 
-  private sealed class PlaybackSession(string groupId, WallpaperGroupPlaylist options, string[] members, string? preferred,
+  private sealed partial class PlaybackSession(string groupId, WallpaperGroupPlaylist options, string[] members, string? preferred,
     CancellationToken lifetime, TimeProvider clock, string? previous = null)
   {
     internal readonly string Group = groupId;
@@ -396,8 +442,7 @@ internal sealed partial class ManagerViewModel
         ? Members.SkipWhile(k => !StringComparer.OrdinalIgnoreCase.Equals(k, key)).Skip(1)
         : Array.Empty<string>());
       FailedKeys.Clear();
-      Remaining = DurationFor(key);
-      Stamp = now;
+      BeginInterval(key, now);
       // Keep RecoveryGeneration latched until a new frame commits. The
       // same fault can be reported repeatedly while this timer is running.
       return true;
@@ -484,7 +529,9 @@ internal sealed partial class ManagerViewModel
     NotifyManualWallpaperAction();
     _playbackIntent++;
     DismissPlaylistChoice();
-    CancelPlaylistWarmup(_playback);
+    // A failed replacement keeps the old queue. Preserve the part of its
+    // interval already played since the last tick, just like manual Apply.
+    if (_requestedPlayback is null) SuspendForManualApply();
     CancelSession(_requestedPlayback);
     var options = SelectedPlaylist.Copy();
     var current = _service.CurrentSelection is { } item ? WallpaperLibraryState.KeyFor(item) : null;
@@ -546,7 +593,11 @@ internal sealed partial class ManagerViewModel
     CancelPlaylistWarmup(_playback);
     var session = _requestedPlayback ?? _playback;
     if (session is not null && !session.WasSuspended && PlaylistHoldReason() is null)
-      session.Remaining -= PlaylistClock.GetElapsedTime(session.Stamp, PlaylistClock.GetTimestamp());
+    {
+      var now = PlaylistClock.GetTimestamp();
+      session.Remaining -= PlaylistClock.GetElapsedTime(session.Stamp, now);
+      session.Stamp = now;
+    }
     return session;
   }
   private void ResumeAfterManualFailure(PlaybackSession? session)
@@ -651,8 +702,7 @@ internal sealed partial class ManagerViewModel
         PlaylistHoldReason(session) is not null) return true;
     if (current != previous || session.RepeatVersion != _playlistSettingsVersion ||
         !ReferenceEquals(playing, _service.ActiveSelection)) return false;
-    session.Remaining = session.DurationFor(key);
-    session.Stamp = PlaylistClock.GetTimestamp();
+    session.BeginInterval(key, PlaylistClock.GetTimestamp());
     return true;
   }
 
@@ -674,7 +724,7 @@ internal sealed partial class ManagerViewModel
       // submitted frame before advancing, without charging disconnected time.
       var reconnect = session.CoverKey is null && ReferenceEquals(session, _playback) && session.CurrentKey is not null &&
         session.Remaining > TimeSpan.Zero && _service.CurrentSelection is null;
-      if (!session.WasSuspended && !reconnect) session.Remaining -= elapsed;
+      if (!session.WasSuspended && !reconnect && session.CoverKey is null) session.Remaining -= elapsed;
       session.WasSuspended = false;
       if (!reconnect && session.CoverKey is null && session.Remaining > TimeSpan.Zero)
       {
@@ -683,11 +733,12 @@ internal sealed partial class ManagerViewModel
         return;
       }
       CancelPlaylistWarmup(session);
+      session.ObserveDeadline(now);
       if (!reconnect && session.RepeatSnapshot is not null && await TryExtendRepeatAsync(session, now, token)) return;
 
       switching = _playlistSwitching = true; NotifyPlaylistAvailability();
       var version = _playlistSettingsVersion;
-      var items = await LoadGroupForPlaybackAsync(session.Group, token);
+      var (eligible, keys) = await ReadPlaylistAvailabilityAsync(session, reconnect, token);
       token.ThrowIfCancellationRequested();
       if (HandlePlaybackFailure(session)) return;
       // A deletion, reimport or group edit may have occurred during enumeration.
@@ -695,7 +746,6 @@ internal sealed partial class ManagerViewModel
       if (version != _playlistSettingsVersion || PlaylistHoldReason(session) is not null) return;
       // Scan only for availability. Keep the exact checked row order submitted
       // on Apply, even after resorting, editing metadata or starting a new lap.
-      var eligible = items.ToDictionary(WallpaperLibraryState.KeyFor, StringComparer.OrdinalIgnoreCase);
       if (ReferenceEquals(session, _requestedPlayback) && session.StartKey is { } start && !eligible.ContainsKey(start))
       {
         const string missing = "所选壁纸已不可用，请重新选择。";
@@ -705,7 +755,6 @@ internal sealed partial class ManagerViewModel
       }
       var visible = session.FailedKeys.Count != 0 && _service.ActiveSelection is { } active
         ? WallpaperLibraryState.KeyFor(active) : null;
-      var keys = session.Members.Where(eligible.ContainsKey).ToArray();
       var cover = session.CoverKey is { } failed && eligible.ContainsKey(failed);
       reconnect = reconnect && eligible.ContainsKey(session.CurrentKey!);
       var next = cover ? session.CoverKey : reconnect ? session.CurrentKey :
@@ -734,13 +783,14 @@ internal sealed partial class ManagerViewModel
           StringComparer.OrdinalIgnoreCase.Equals(session.CurrentKey, next) &&
           _service.ActiveSelection is { } playing && StringComparer.OrdinalIgnoreCase.Equals(WallpaperLibraryState.KeyFor(playing), next))
       {
-        session.Remaining = session.DurationFor(next);
-        session.Stamp = PlaylistClock.GetTimestamp();
+        session.BeginInterval(next, PlaylistClock.GetTimestamp());
         if (session.RepeatsSingleItem) session.RecordRepeatCheck(snapshot, version);
         return;
       }
       var presentation = PlaylistPresentation(session, item, next, reconnect || cover || replaced, out var preview);
+      var applyingAt = PlaylistClock.GetTimestamp();
       var result = await ApplySnapshotAsync(item, presentation, token, cover ? ApplySource.PlaybackCover : ApplySource.Playlist);
+      var completedAt = PlaylistClock.GetTimestamp();
       token.ThrowIfCancellationRequested();
       if (result != ApplyResult.Succeeded)
       {
@@ -775,8 +825,17 @@ internal sealed partial class ManagerViewModel
       session.RecoveryGeneration = null;
       session.HandledRollbackError = null;
       session.FailedKeys.Clear();
-      if (!reconnect && !cover) session.Remaining = session.DurationFor(next);
-      session.Stamp = PlaylistClock.GetTimestamp();
+      if (!reconnect && !cover)
+      {
+        var timing = session.CompletedSwitch(PlaylistClock, now, applyingAt, completedAt);
+        session.BeginInterval(next, completedAt);
+        if (timing is not null)
+        {
+          LastPlaylistTiming = timing;
+          Changed(nameof(PlaylistTimingSummary));
+        }
+      }
+      else session.Stamp = completedAt;
       PlaylistStatus = "正在播放 · " + item.Name;
       var unchanged = version == _playlistSettingsVersion;
       if (ReferenceEquals(_requestedPlayback, session)) CommitPlayingGroup(session);
@@ -828,7 +887,7 @@ internal sealed partial class ManagerViewModel
     {
       CancelSession(_requestedPlayback); _requestedPlayback = null;
       SetPlaylistFeedback("播放未应用 · " + message);
-      if (_playback is not null) _playback.Stamp = PlaylistClock.GetTimestamp();
+      if (_playback is not null) ResumeAfterManualFailure(_playback);
       else PlaylistStatus = "";
     }
     else if (ReferenceEquals(_playback, session))

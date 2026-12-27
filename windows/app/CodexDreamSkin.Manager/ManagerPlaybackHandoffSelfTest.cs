@@ -59,6 +59,7 @@ internal static class ManagerPlaybackHandoffSelfTest
 
       var host = new FixtureHost();
       ManagerPlaybackHandoff snapshot;
+      long receiptAt;
       using (var model = Open(host))
       {
         Pump(model.InitializeAsync());
@@ -87,7 +88,7 @@ internal static class ManagerPlaybackHandoffSelfTest
         File.AppendAllText(sidecar, " ");
         Reject(() => ManagerPlaybackHandoff.Claim(token, install));
         File.WriteAllBytes(sidecar, bytes);
-        snapshot = ManagerPlaybackHandoff.Claim(token, install);
+        snapshot = ManagerPlaybackHandoff.Claim(token, install, clock, out receiptAt);
         Require(!File.Exists(sidecar), "Consumed playback handoff was not retired.");
         File.WriteAllBytes(sidecar, bytes);
         Reject(() => ManagerPlaybackHandoff.Claim(token, install));
@@ -96,14 +97,30 @@ internal static class ManagerPlaybackHandoffSelfTest
       host = new FixtureHost();
       using (var model = Open(host))
       {
-        Pump(model.InitializeAsync()); Pump(model.RestoreUpdatePlaybackAsync(snapshot, default));
+        Pump(model.InitializeAsync());
+        clock.Advance(1);
+        host.Hold();
+        var restore = model.RestoreUpdatePlaybackAsync(snapshot, default, receiptAt);
+        Pump(host.Entered); clock.Advance(3); host.Release(); Pump(restore);
         Require(model.PlaylistRunning && host.Played.Single() == paths[0], "Current wallpaper or playlist was not restored.");
+        Require(model.ActivePlaylistRemaining == TimeSpan.FromSeconds(22) && model.LastPlaylistTiming is null,
+          "Receipt handling or restoration time was charged to playback.");
         model.SelectedWallpaper = model.Wallpapers.Single(card => card.Item.Name == "C");
         Require(model.Brightness == 32 && model.CanUndo, "Unapplied per-wallpaper draft was lost.");
         clock.Advance(21); Pump(model.TickPlaylistAsync());
         Require(host.Played.Count == 1, "The playlist jumped before the remaining time elapsed.");
-        clock.Advance(1); Pump(model.TickPlaylistAsync());
+        clock.Advance(1); host.Hold();
+        var switching = model.TickPlaylistAsync();
+        Pump(host.Entered); clock.Advance(2);
+        Require(model.LastPlaylistTiming is null && ReferenceEquals(switching, model.TickPlaylistAsync()),
+          "A pending Apply was counted as complete or began a second switch.");
+        host.Release(); Pump(switching);
         Require(host.Played.SequenceEqual(paths.Take(2)), "The original sequence and 22 remaining seconds were not restored.");
+        Require(model.LastPlaylistTiming == new PlaylistSwitchTiming(TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(22),
+          TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.FromSeconds(2)) &&
+          model.ActivePlaylistRemaining == TimeSpan.FromSeconds(30) && host.MaxConcurrent == 1 &&
+          !model.PlaylistTimingSummary.Contains("photos") && !model.PlaylistTimingSummary.Contains(group.Name),
+          "Upgrade work, dispatch and Apply were not separated, or timing revealed private information.");
         Pump(model.TogglePauseAsync());
         Require(model.ReserveUpdate(), "Paused update was blocked.");
         var paused = ManagerPlaybackHandoff.Claim(Stage(model.SaveUpdatePlayback(Ticket())), install);
@@ -129,6 +146,29 @@ internal static class ManagerPlaybackHandoffSelfTest
       finally { File.Move(missing, paths[1]); }
       var originalQueue = snapshot.Queue ?? throw new InvalidDataException("Missing playback queue.");
       Require(originalQueue.Sort == LibrarySortOrder.Newest && originalQueue.Remaining.Length == 2, "Incomplete order snapshot.");
+      host = new FixtureHost();
+      using (var model = Open(host))
+      {
+        Pump(model.InitializeAsync());
+        var fractional = snapshot with { Queue = originalQueue with { Ticks = TimeSpan.FromMilliseconds(21600).Ticks } };
+        Pump(model.RestoreUpdatePlaybackAsync(fractional, default));
+        clock.Advance(21); Pump(model.TickPlaylistAsync());
+        Require(model.PlaylistPollInterval == TimeSpan.FromMilliseconds(600), "Fractional deadline rounded up to a full poll.");
+        var pollChanges = 0;
+        model.PlaylistPollChanged += () => pollChanges++;
+        clock.AdvanceMilliseconds(150); Pump(model.TogglePauseAsync());
+        clock.AdvanceMilliseconds(300); Pump(model.TogglePauseAsync());
+        Require(pollChanges == 2 && model.PlaylistPollInterval == TimeSpan.FromMilliseconds(450),
+          "A pause and resume between polls corrupted the fractional remainder.");
+        clock.AdvanceMilliseconds(440); Pump(model.TickPlaylistAsync());
+        Require(host.Played.Count == 1 && model.PlaylistPollInterval == TimeSpan.FromMilliseconds(16),
+          "A near deadline switched early or scheduled a zero-delay loop.");
+        clock.AdvanceMilliseconds(90); Pump(model.TickPlaylistAsync());
+        Require(host.Played.SequenceEqual(paths.Take(2)) && model.LastPlaylistTiming is { } timing &&
+          timing.DispatchDelay == TimeSpan.FromMilliseconds(80) && timing.Suspended == TimeSpan.FromMilliseconds(300) &&
+          timing.Budget == TimeSpan.FromMilliseconds(21600) && model.ActivePlaylistRemaining == TimeSpan.FromSeconds(30),
+          "Fractional timing mixed dispatch delay, paused time or the next card's duration.");
+      }
       var legacy = snapshot with { Queue = originalQueue with { Sort = null, Remaining = originalQueue.Remaining.Reverse().ToArray() } };
       host = new FixtureHost();
       using (var model = Open(host))
