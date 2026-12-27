@@ -2,13 +2,13 @@
 
 # codex dream skin
 
-[本版变化](docs/releases/V1.0.1.A34.md) · 原生滚动、轮播故障隔离和窗口重连
+[本版变化](docs/releases/V1.0.1.A35.md) · 离线封面、高清画面自动接续和批量导入
 
 为 Windows 上正常启动的官方 Codex 桌面窗口添加图片与视频壁纸。选择壁纸、调整预览，再点击「应用」；切换壁纸不需要重启官方客户端。
 
 [English](README.en.md) · [下载安装包](https://github.com/PascalePaF/codex-dream-skin/releases) · [版本记录](CUSTOM_CHANGELOG.md) · [问题反馈](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.1.A34**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
+这是由 [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 定制而来的 **Windows 独立壁纸管理器**。本页对应源码版本 **V1.0.1.A35**。可下载安装的版本见 [Releases](https://github.com/PascalePaF/codex-dream-skin/releases)。软件代码采用 MIT 许可证，来源、品牌与独立项目说明见 [NOTICE](NOTICE.md)。
 
 ## 效果图
 
@@ -163,6 +163,8 @@
 Wallpaper Engine Scene 导入生成完整场景的**静态 PNG**，保留场景画布分辨率。软件运行时默认监测已下载项目，首次会处理存量；文件稳定后在后台串行生成静态图和 **10 秒、30 fps 的 4K MP4**。设置中可以关闭监测、只生成图片、修改视频时长或暂停队列。重复启动复用已完成结果，源内容或视频参数变化时重新生成。原有视频按完整源文件保存，不通过放大预览图伪造清晰度。
 
 首次场景生成需要本机已安装的正版 Wallpaper Engine 和下载完整的场景素材，后台在 Wallpaper Engine 运行时创建独立临时渲染窗口，完成或取消后关闭该窗口。它不切换桌面壁纸、不捕获桌面或聊天窗口。视频由该场景窗口实际录制，保持比例和真实播放速度；输出为 30 fps，实际动画流畅度取决于 Wallpaper Engine 的原播放帧率。4K 输出不能增加源素材本来没有的细节，固定时长也不保证无缝循环。视频不录制系统声音。成品可脱离 Wallpaper Engine 使用。在右侧预览里选择「自动」「静态图片」或「动态视频」后点击「应用壁纸」。仅有工坊封面时会标出来源。工坊素材需先由 Steam 下载完成。
+
+场景尚未生成时，静态图片模式可以临时显示工坊封面。自动模式默认等候完整素材，需要时可在「设置 → Wallpaper Engine 自动生成」允许临时封面。完整静态图生成后，管理器会替换正在显示的同一张临时封面。自动模式还可切到录制好的视频，保留原有参数和轮播倒计时。
 
 网页壁纸保留工坊封面。打开 Wallpaper Engine 后，管理器会按视频设置将网页在独立窗口中的画面录成 MP4，之后在同一张卡片上切换封面和视频。录制使用实际窗口的画布，视频保留录制时的视觉变化。大型原生工坊视频直接从 Steam 项目目录播放。程序类型的项目只提供工坊封面。
 
