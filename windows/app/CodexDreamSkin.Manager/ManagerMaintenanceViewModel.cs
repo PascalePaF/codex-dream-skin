@@ -76,6 +76,8 @@ internal sealed partial class ManagerViewModel
     if (status.Reason.Length > 0) mode += " · " + status.Reason;
     if (adaptive && !status.HasGpuReading) mode += " · GPU 暂无读数，按窗口和供电判断";
     static string Pixels(Size size) => $"{size.Width} × {size.Height}";
+    if (video.InStandby)
+      return mode + (video.Resuming ? "\n正在恢复视频，保留上一帧" : "\n视频解码已释放，保留暂停画面");
     var detail = video.IsProxy ? $"副本 {Pixels(video.DecodedSize)}（原片 {Pixels(video.SourceSize)}）" :
       $"原片 {Pixels(video.DecodedSize)}";
     if (video.IsPreparing) detail += " · 正在准备 " + Pixels(video.TargetSize);

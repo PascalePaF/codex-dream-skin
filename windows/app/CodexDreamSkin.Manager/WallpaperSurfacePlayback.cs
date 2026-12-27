@@ -61,7 +61,7 @@ internal sealed partial class WallpaperPreviewSurface
   private bool UseReducedSize(MediaContent video) =>
     WallpaperPlaybackSizing.UseReducedSize(_lowGpuPlayback, _adaptivePlayback, video.HighMemoryDecode);
   private bool CanUseMutedAudio(MediaContent video) => WallpaperPlaybackSizing.AllowMutedAudio(Presentation, UseReducedSize(video));
-  internal bool PlaybackCanBeSilenced => Presentation.IsMuted || _content is { Player: not null, SourceHasAudio: false };
+  internal bool PlaybackCanBeSilenced => Presentation.IsMuted || _content is { ValidatedVideoPath: not null, SourceHasAudio: false };
 
   internal WallpaperPlaybackDiagnostics? PlaybackDiagnostics
   {
@@ -69,7 +69,7 @@ internal sealed partial class WallpaperPreviewSurface
     {
       if (_content?.BorrowedVideo is { } shared)
         return shared.PlaybackDiagnostics is { } info ? info with { IsShared = true } : null;
-      if (_content is not { Player: not null } video) return null;
+      if (_content is not { } video || (video.Player is null && !video.Dormant)) return null;
       var target = _requestedDecode.IsEmpty ? video.DecodedSize : _requestedDecode;
       var preparing = _resolutionChange != null;
       var reason = video.ProxyReason;
@@ -86,7 +86,8 @@ internal sealed partial class WallpaperPreviewSurface
         };
       }
       return new(video.SourceSize, video.DecodedSize, target, video.IsProxy, preparing, video.SourceHasAudio, false, reason)
-        { HighMemoryDecode = video.HighMemoryDecode, Borders = _visual.Borders };
+        { HighMemoryDecode = video.HighMemoryDecode, Borders = _visual.Borders,
+          InStandby = video.Dormant, Resuming = _wake != null };
     }
   }
 
@@ -201,6 +202,7 @@ internal sealed partial class WallpaperPreviewSurface
           !nextTiming.CanSwitch(next.NaturalDuration.TimeSpan, video.Timing, active.NaturalDuration.TimeSpan, out var loop))
         throw new InvalidDataException("播放副本的尺寸、音轨或时长与原片不符。");
 
+      DecoderMemory.Account(next, wanted);
       // Keep the existing picture and sound until the new decoder is producing real
       // frames at the same point of the loop. The second player stays muted until handover.
       // Keep this short-lived clock reference out of the closure shared by

@@ -245,7 +245,7 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
       // A fully decoded still has no asynchronous decoder that could fail after commit.
       if (kind == WallpaperKind.Video && previousWindow is not null && previousTarget is not null && previousWindow.LastFailure is null)
       {
-        previousWindow.Pause();
+        previousWindow.Pause(fallback: true);
         previousWindow.Hide();
         _fallback = new FallbackMedia(previousWindow, previousTarget, previousGeneration, previousPresentation);
       }
@@ -792,7 +792,11 @@ internal sealed class NativeWallpaperHost : IWallpaperHost
     public bool PlaybackCanBeSilenced => _surface?.PlaybackCanBeSilenced == true;
     public SharedWallpaperVideo? SharePlayingVideo() => _surface?.SharePlayingVideo();
     public void Play() { ThrowIfFailed(); _surface?.Play(); }
-    public void Pause() => _surface?.Pause();
+    public void Pause(bool fallback = false)
+    {
+      _surface?.Pause();
+      _surface?.ScheduleStandby(fallback);
+    }
 
     protected override void Dispose(bool disposing)
     {

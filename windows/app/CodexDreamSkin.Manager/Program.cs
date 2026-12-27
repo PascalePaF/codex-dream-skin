@@ -32,6 +32,7 @@ internal static class Program
     Application.EnableVisualStyles();
     Application.SetCompatibleTextRenderingDefault(false);
 
+    if (args is ["--measure-video-standby"]) return ManagerStandbyProbe.Run();
     if (args.Length == 2 && args[0] == "--wallpaper-restore-self-test")
       return ManagerWallpaperRestoreSelfTest.Run(args[1]);
     if (args.Contains("--self-test", StringComparer.OrdinalIgnoreCase)) return SelfTest.Run();

@@ -1046,7 +1046,14 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     }
     catch (OperationCanceledException) { }
     catch (Exception error) { ReportError(error); }
-    finally { if (!_disposed) RefreshStatus(); }
+    finally
+    {
+      if (!_disposed)
+      {
+        RefreshStatus();
+        ObserveManualPlaylistPause();
+      }
+    }
   }
 
   private void SetOperationMessage(string success, PresentationSaveFailure? profileFailure)

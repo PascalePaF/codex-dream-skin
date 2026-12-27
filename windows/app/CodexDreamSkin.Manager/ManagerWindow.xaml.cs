@@ -292,7 +292,7 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
     if (args.PropertyName is nameof(ManagerViewModel.EffectiveLowGpuPlayback) or nameof(ManagerViewModel.AdaptivePlayback))
       _previewSurface.SetPlaybackPolicy(_viewModel.EffectiveLowGpuPlayback, _viewModel.AdaptivePlayback);
     if (args.PropertyName == nameof(ManagerViewModel.PlaybackViewport)) UpdateCompactViewport();
-    if (args.PropertyName == nameof(ManagerViewModel.PlaylistRunning)) _playlistTimer.IsEnabled = _viewModel.PlaylistRunning;
+    if (args.PropertyName == nameof(ManagerViewModel.PlaylistRunning)) UpdatePlaylistTimer();
     if (args.PropertyName == nameof(ManagerViewModel.IsApplying) && _viewModel.IsApplying) ApplicationProgress.ResetForApplication();
     if (args.PropertyName == nameof(ManagerViewModel.SelectedWallpaper) ||
         (args.PropertyName == nameof(ManagerViewModel.IsApplying) && !_viewModel.IsApplying)) UpdatePreview();

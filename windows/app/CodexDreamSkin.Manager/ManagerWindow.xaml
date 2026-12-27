@@ -972,6 +972,8 @@
                         ToolTip="根据持续负载、窗口大小和供电情况选择片源。关闭后沿用手动选项。" />
               <TextBlock x:Name="PlaybackDecisionText" Text="{Binding PlaybackDecision}" Foreground="{DynamicResource MutedBrush}"
                          TextWrapping="Wrap" FontSize="12" LineHeight="19" Margin="23,6,0,14" />
+              <TextBlock x:Name="PlaylistTimingText" Text="{Binding PlaylistTimingSummary}" Foreground="{DynamicResource MutedBrush}"
+                         TextWrapping="Wrap" FontSize="12" LineHeight="19" Margin="23,0,0,14" />
               <CheckBox x:Name="LowGpuPlaybackCheckBox" Content="低 GPU 动态壁纸播放" IsChecked="{Binding LowGpuPlayback, Mode=TwoWay}"
                         IsEnabled="{Binding CanSetManualPlayback}"
                         ToolTip="兼容的 H.264 视频使用长边不超过 1280 像素的副本。有音轨时需在壁纸高级设置中静音。开启声音、原始大小或平铺时保留原片。" Margin="0,0,0,16" />

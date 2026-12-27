@@ -14,6 +14,7 @@ internal sealed record SharedWallpaperVideo(WpfMedia.MediaPlayer Player, Size Si
   internal Func<WallpaperPlaybackDiagnostics?>? ReadDiagnostics { get; init; }
   internal Func<WallpaperBorders?>? ReadBorders { get; init; }
   internal WallpaperPreviewSurface.BorderProbeState? BorderProbe { get; init; }
+  internal WallpaperPreviewSurface.PreviewUsers? Users { get; init; }
   internal WallpaperPlaybackDiagnostics? PlaybackDiagnostics => ReadDiagnostics?.Invoke();
   internal WpfMedia.MediaPlayer CurrentPlayer => LiveDrawing?.Player ?? Player;
   internal Size DecodedSize => CurrentPlayer.NaturalVideoWidth > 0 && CurrentPlayer.NaturalVideoHeight > 0 ?
@@ -48,7 +49,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
   public WallpaperPresentation Presentation { get; private set; } = WallpaperPresentation.Default;
   public string? SourcePath { get; private set; }
   internal Size CompactImageBounds { get; set; }
-  internal bool HasVideo => _content?.Player != null || _content?.BorrowedDrawing != null;
+  internal bool HasVideo => _content?.Player != null || _content?.BorrowedDrawing != null || _content?.Dormant == true;
   internal Size DecodedImageSize => _content?.Drawing is WpfMedia.ImageDrawing { ImageSource: WpfImaging.BitmapSource image }
     ? new Size(image.PixelWidth, image.PixelHeight) : Size.Empty;
   public Size SourcePixelSize => _content?.SourceSize ?? Size.Empty;
@@ -65,6 +66,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
         ReadTiming = () => content.Timing,
         ReadBorders = () => content.Borders ?? content.BorderProbe.Result,
         BorderProbe = content.BorderProbe,
+        Users = content.Users,
         ReadDiagnostics = () => ReferenceEquals(content, _content) ? PlaybackDiagnostics : null,
       } : null;
   internal double ActualPlaybackSpeed => _content?.Player?.SpeedRatio ?? Presentation.PlaybackSpeed;
@@ -267,6 +269,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
       if (revision != _sourceRevision) throw new OperationCanceledException(cancellation);
       if (candidate.Failure is not null) throw candidate.Failure;
       CancelResolutionChange();
+      CancelStandby();
       var previous = _content;
       _content = candidate;
       candidate = null;
@@ -307,6 +310,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
         video.Timing = cached?.Timing ?? default;
         video.SourceHasAudio = cached?.SourceHasAudio ?? player.HasAudio;
         NativeWallpaperHost.ValidateSourceSize(video.SourceSize);
+        DecoderMemory.Account(player, video.DecodedSize);
         drawing.Rect = new Wpf.Rect(0, 0, video.SourceSize.Width, video.SourceSize.Height);
         opened.TrySetResult();
       }
@@ -358,6 +362,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
       { Player = video.Player, Rect = new Wpf.Rect(0, 0, video.Size.Width, video.Size.Height) };
     var drawing = new WpfMedia.DrawingGroup();
     _content = new MediaContent { BorrowedDrawing = live, BorrowedVideo = video, Drawing = drawing, SourceSize = video.Size };
+    if (video.Users is { } users) users.Count++;
     SourcePath = video.SourcePath;
     _visual.SetSource(drawing, video.Size);
     Play();
@@ -434,6 +439,12 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
   {
     VerifyAccess();
     ThrowIfFailed();
+    StopStandbyTimer();
+    if (_content is { Dormant: true } sleeping)
+    {
+      if (_wake == null) Wake(sleeping);
+      return;
+    }
     if (_content is { } content && (!content.Playing || !content.AudioAllowed)) StartPlayback(content, allowAudio: true);
     UpdateBorders();
     UpdatePlaybackResolution();
@@ -442,6 +453,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
   public void Pause()
   {
     VerifyAccess();
+    if (_wake != null) CancelStandby();
     if (_content is not { } content || !content.Playing) return;
     StopBorderProbe();
     CancelResolutionChange();
@@ -523,6 +535,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
   {
     Dispatcher.VerifyAccess();
     ++_sourceRevision;
+    CancelStandby();
     StopBorderProbe();
     CancelResolutionChange();
     _loading?.Cancel();
@@ -651,6 +664,8 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
     public PlaybackTimeline Timing;
     public WallpaperBorders? Borders;
     public readonly BorderProbeState BorderProbe = new();
+    public readonly PreviewUsers Users = new();
+    public bool Dormant;
     public string? CachePath, ValidatedVideoPath;
     public bool ProxyFailed, SourceHasAudio, HighMemoryDecode;
     public string ProxyReason = "";
@@ -676,6 +691,7 @@ internal sealed partial class WallpaperPreviewSurface : System.Windows.Controls.
       Player = null;
       if (BorrowedDrawing != null && Drawing is WpfMedia.DrawingGroup shared) shared.Children.Clear();
       BorrowedDrawing = null;
+      if (BorrowedVideo?.Users is { } users) users.Count--;
       BorrowedVideo = null;
       Drawing = null;
       PlaybackLease?.Dispose();

@@ -152,6 +152,7 @@ internal static class ManagerA16PerformanceSelfTest
     Require(ManagerA7PresentationSelfTest.RenderPixel(preview, 64, 36, 32, 2).G > 130 &&
       surface.SharePlayingVideo()!.CurrentPlayer == shared.CurrentPlayer,
       "The mirrored preview lost the shared movie crop or restarted playback.");
+    ManagerStandbyProbe.CheckLifetime(surface, preview);
   }
 
   private static void CheckLateOneSidedVideo(string root)
@@ -264,7 +265,7 @@ internal static class ManagerA16PerformanceSelfTest
     while (!condition()) await Task.Delay(10, timeout.Token);
   }
 
-  private static void Wait(Task task)
+  internal static void Wait(Task task)
   {
     var dispatcher = Dispatcher.CurrentDispatcher;
     var frame = new DispatcherFrame();

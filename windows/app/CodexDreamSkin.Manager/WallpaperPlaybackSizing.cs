@@ -4,6 +4,8 @@ internal sealed record WallpaperPlaybackDiagnostics(Size SourceSize, Size Decode
   bool IsProxy, bool IsPreparing, bool SourceHasAudio, bool IsShared, string Reason)
 {
   internal bool HighMemoryDecode { get; init; }
+  internal bool InStandby { get; init; }
+  internal bool Resuming { get; init; }
   internal WallpaperBorders Borders { get; init; }
 }
 
