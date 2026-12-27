@@ -151,7 +151,7 @@ internal static class WallpaperImportPreview
     SettingsStore.EnsureNoReparsePoints(path);
     using var lease = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
     if (lease.Length is < 1 or > WorkshopProjectedCover.MaximumCover) throw new InvalidDataException("预览图片大小无效。");
-    var image = WallpaperImageSource.Read(path, new Size(WallpaperThumbnailCache.PixelLimit, WallpaperThumbnailCache.PixelLimit));
+    var image = WallpaperImageSource.Read(path, new Size(WallpaperThumbnailCache.PixelLimit, WallpaperThumbnailCache.PixelLimit), token: cancellation);
     cancellation.ThrowIfCancellationRequested();
     return new(image.Pixels, kind, image.OriginalSize);
   }

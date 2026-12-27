@@ -31,6 +31,7 @@ internal static class ManagerA14WebRecordingSelfTest
     var steam = Path.Combine(root, "steam"); var workshop = Path.Combine(steam, "steamapps", "workshop", "content", "431960");
     var project = Path.Combine(workshop, "9201"); var native = Path.Combine(root, "native"); var cache = Path.Combine(native, "scene-renders");
     Directory.CreateDirectory(project); Directory.CreateDirectory(cache);
+    CheckFadingCover(root, report);
     var path = Path.Combine(project, "project.json"); var source = Path.Combine(project, "index.html");
     var dependency = Path.Combine(project, "local.js"); var cover = Path.Combine(project, "preview.gif");
     void Descriptor(string type, string file) => File.WriteAllText(path, JsonSerializer.Serialize(new { type, file, title = "测试网页", preview = "preview.gif" }));
@@ -111,6 +112,45 @@ internal static class ManagerA14WebRecordingSelfTest
     monitor.UpdateOptions(options with {RecordWebWallpapers=false}); await monitor.PollOnceAsync();
     Require(requests==1 && File.Exists(clip), "Disabling Web recording removed an existing playable video.");
     report.Add("PASS default-on opt-out, closed-engine waiting, existing global pause, auto-group off still records once and switch-off preserves output");
+  }
+
+  private static void CheckFadingCover(string root, List<string> report)
+  {
+    static BitmapFrame Frame(byte red, int height = 28, bool delta = false)
+    {
+      var bytes = new byte[64 * height * 4];
+      for (int p = 0; p < bytes.Length; p += 4)
+      { bytes[p + 2] = red; bytes[p + 3] = 255; }
+      if (delta) bytes[3] = 0;
+      return BitmapFrame.Create(BitmapSource.Create(64, height, 96, 96, PixelFormats.Bgra32, null, bytes, 256));
+    }
+    var opening = Frame(7); var dark = Frame(20); var clear = Frame(152);
+    Require(WorkshopGifCover.Select(new[] { dark, clear }, default) == dark, "Replaced an intentional dim opening.");
+    Require(WorkshopGifCover.Select(new[] { opening, Frame(180, 14), Frame(220, delta: true) }, default) == opening,
+      "A partial or transparent update was used as a standalone cover.");
+    var late = Enumerable.Repeat(opening, 64).Append(clear).ToArray();
+    Require(WorkshopGifCover.Select(late, default) == opening, "Exceeded the GIF frame budget.");
+    try { WorkshopGifCover.Select(late, new CancellationToken(true)); throw new InvalidOperationException("Ignored GIF cancellation."); }
+    catch (OperationCanceledException) { }
+
+    var path = Path.Combine(root, "fade.gif");
+    var gif = new GifBitmapEncoder();
+    for (int i = 0; i < 50; i++) gif.Frames.Add(Frame((byte)(i < 3 ? 0 : i < 26 ? 12 : 152)));
+    using (var output = File.Create(path)) gif.Save(output);
+    var thumbnail = WallpaperImageSource.Read(path, new Size(32, 14));
+    var full = WallpaperImageSource.Read(path);
+    File.Move(path, path + ".closed");
+    static int Red(BitmapSource source)
+    {
+      var data = new byte[4];
+      new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0)
+        .CopyPixels(new System.Windows.Int32Rect(0, 0, 1, 1), data, 4, 0);
+      return data[2];
+    }
+    Require(thumbnail.OriginalSize == new Size(64, 28) && thumbnail.Pixels.PixelWidth == 32 &&
+      thumbnail.Pixels.PixelHeight == 14 && thumbnail.Pixels.IsFrozen && Red(full.Pixels) > 100 &&
+      Red(thumbnail.Pixels) == Red(full.Pixels), "A fading GIF did not yield a matching visible full and compact cover.");
+    report.Add("PASS dark first frame, delta rejection, cancellation, scan bound and detached full/compact 50-frame GIF covers");
   }
 
   private sealed class DirectProgress : IProgress<WallpaperAutoRenderProgress> { public void Report(WallpaperAutoRenderProgress value) { } }

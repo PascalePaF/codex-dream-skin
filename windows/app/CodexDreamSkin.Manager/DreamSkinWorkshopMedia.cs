@@ -229,12 +229,7 @@ internal sealed partial class DreamSkinService
     var decoder = BitmapDecoder.Create(input, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnDemand);
     var first = decoder.Frames[0];
     WallpaperWindowCapture.ValidateDimensions(first.PixelWidth, first.PixelHeight);
-    // Animated covers can start with a blank canvas. Only take full frames,
-    // never a partial GIF update positioned relative to an earlier frame.
-    if (decoder is GifBitmapDecoder && WallpaperStill.Blank(first, token))
-      foreach (var next in decoder.Frames.Skip(1).Take(12))
-        if (next.PixelWidth == first.PixelWidth && next.PixelHeight == first.PixelHeight && !WallpaperStill.Blank(next, token))
-        { first = next; break; }
+    if (decoder is GifBitmapDecoder) first = WorkshopGifCover.Select(decoder.Frames, token);
     var bitmap = new FormatConvertedBitmap(first, PixelFormats.Bgra32, null, 0);
     var pixels = new byte[checked(bitmap.PixelWidth * bitmap.PixelHeight * 4)];
     token.ThrowIfCancellationRequested();

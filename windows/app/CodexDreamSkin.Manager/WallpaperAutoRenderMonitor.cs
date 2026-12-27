@@ -317,7 +317,7 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
             _verifiedSources[job.Key] = current.Fingerprint;
           }
           var requestKey = RequestKey(job, options);
-          if (job.SuppressedKey == requestKey) continue;
+          if (IsSuppressed(job, options)) continue;
           // An earlier recording remains playable while a new recording length
           // is pending, including when generation is paused or WE is closed.
           if (job.CompletedKey.Length > 0 && job.CompletedKey != requestKey &&
@@ -635,11 +635,14 @@ internal sealed class WallpaperAutoRenderMonitor : IAsyncDisposable
     job.LastFailure = Clean(error.Message); job.FailureStage = stage; job.NextAttemptUtc = _clock.UtcNow + Backoff(job.Failures);
   }
   private static TimeSpan Backoff(int failures) => TimeSpan.FromSeconds(Math.Min(1800, 30 * (1 << Math.Clamp(failures - 1, 0, 6))));
-  private static string RequestKey(Job job, WallpaperAutoRenderOptions options) => job.SourceFingerprint.Length == 0 ? "pending"
-    : HashText(job.SourceFingerprint + (job.Kind == WallpaperKind.Image ? $":web-viewport-3840x2160-30-{options.VideoSeconds}-v1" :
+  // Refresh the PNG once. The recorder still keys its movie by source and duration.
+  private static string RequestKey(Job job, WallpaperAutoRenderOptions options, int webRevision = 2) => job.SourceFingerprint.Length == 0 ? "pending"
+    : HashText(job.SourceFingerprint + (job.Kind == WallpaperKind.Image ? $":web-viewport-3840x2160-30-{options.VideoSeconds}-v{webRevision}" :
       job.Kind == WallpaperKind.Video ? ":original-video-v1" :
       options.GenerateVideo ? $":scene-png-4k30-{options.VideoSeconds}-v1" : ":scene-png-v1"));
-  private static bool IsSuppressed(Job job, WallpaperAutoRenderOptions options) => job.SuppressedKey.Length > 0 && job.SuppressedKey == RequestKey(job, options);
+  private static bool IsSuppressed(Job job, WallpaperAutoRenderOptions options) => job.SuppressedKey.Length > 0 &&
+    (job.SuppressedKey == RequestKey(job, options) ||
+     job.Kind == WallpaperKind.Image && job.SuppressedKey == RequestKey(job, options, webRevision: 1));
   private static bool IsPending(Job job, WallpaperAutoRenderOptions options) =>
     (job.Kind != WallpaperKind.Image || (options.RecordWebWallpapers && options.GenerateVideo)) &&
     !IsSuppressed(job, options) && job.CompletedKey != RequestKey(job, options);

@@ -7,7 +7,7 @@ internal sealed record WallpaperImageSource(Imaging.BitmapSource Pixels, Size Or
 {
   // Decode at source resolution for the applied wallpaper and the expanded canvas.
   // Compact views supply a display bound. Keep logical source geometry independent of decoded pixels.
-  internal static WallpaperImageSource Read(string path, Size bounds = default, bool cover = false)
+  internal static WallpaperImageSource Read(string path, Size bounds = default, bool cover = false, CancellationToken token = default)
   {
     using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
     if (stream.Length is < 1 or > RenderedSceneFiles.MaximumBytes)
@@ -25,6 +25,22 @@ internal sealed record WallpaperImageSource(Imaging.BitmapSource Pixels, Size Or
       var x = bounds.Width / (double)original.Width;
       var y = bounds.Height / (double)original.Height;
       scale = Math.Min(1, cover ? Math.Max(x, y) : Math.Min(x, y));
+    }
+    if (decoder is Imaging.GifBitmapDecoder && WorkshopGifCover.Select(decoder.Frames, token) is { } chosen &&
+        !ReferenceEquals(chosen, frame))
+    {
+      Imaging.BitmapSource selected = new Imaging.FormatConvertedBitmap(chosen, Media.PixelFormats.Pbgra32, null, 0);
+      if (scale < 1) selected = new Imaging.TransformedBitmap(selected, new Media.ScaleTransform(
+        Math.Max(1d / size.Width, scale), Math.Max(1d / size.Height, scale)));
+      // Materialize only the requested size before the source stream closes.
+      token.ThrowIfCancellationRequested();
+      int stride = checked(selected.PixelWidth * 4);
+      var data = new byte[checked(stride * selected.PixelHeight)];
+      selected.CopyPixels(data, stride, 0);
+      var detached = Imaging.BitmapSource.Create(selected.PixelWidth, selected.PixelHeight, 96, 96,
+        Media.PixelFormats.Pbgra32, null, data, stride);
+      detached.Freeze();
+      return new WallpaperImageSource(detached, original);
     }
     stream.Position = 0;
     var bitmap = new Imaging.BitmapImage();
