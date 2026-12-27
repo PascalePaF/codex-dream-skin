@@ -25,6 +25,7 @@ internal static class DesktopThemeSelfTest
     using (var dc = wallpaper.RenderOpen())
       dc.DrawRectangle(Media.Brushes.Gray, null, new Wpf.Rect(0, 0, 96, 100));
     Check(WallpaperSwatch.AccentFor(wallpaper) == Media.Color.FromRgb(102, 202, 190), "neutral wallpaper fallback");
+    WallpaperPaletteSelfTest.Run();
 
     foreach (var seed in new[] { accent, Media.Colors.Black, Media.Colors.White, Media.Colors.Blue, Media.Colors.Yellow, Media.Colors.HotPink })
     foreach (var light in new[] { false, true })
@@ -36,8 +37,16 @@ internal static class DesktopThemeSelfTest
       var code = palette.Export(light);
       Check(code.StartsWith("codex-theme-v1:", StringComparison.Ordinal), "missing export prefix");
       using var data = JsonDocument.Parse(code["codex-theme-v1:".Length..]);
+      var theme = data.RootElement.GetProperty("theme");
+      var semantic = theme.GetProperty("semanticColors");
       Check(data.RootElement.GetProperty("variant").GetString() == (light ? "light" : "dark") &&
-        data.RootElement.GetProperty("theme").GetProperty("accent").GetString() == palette.Accent, "wrong export");
+        theme.GetProperty("accent").GetString() == palette.Accent &&
+        theme.GetProperty("accentSource").GetString() == "custom" &&
+        theme.GetProperty("surface").GetString() == palette.Surface &&
+        theme.GetProperty("ink").GetString() == palette.Ink &&
+        semantic.GetProperty("skill").GetString() == palette.Skill &&
+        semantic.GetProperty("diffAdded").GetString() == palette.Added &&
+        semantic.GetProperty("diffRemoved").GetString() == palette.Removed, "wrong export");
     }
 
     var path = Path.Combine(root, "fixture.toml");
