@@ -11,13 +11,15 @@ internal sealed class WallpaperPresentationProfiles
   internal const int MaximumProfiles = WallpaperLibraryState.MaximumItems;
   private readonly WallpaperParameterFile _file;
   internal string FilePath => _file.FilePath;
+  internal string CropPath => _file.CropPath;
   public WallpaperPresentationProfiles(string path) => _file = new(path);
   public Dictionary<string, WallpaperPresentation> Load() =>
-    _file.Load(bytes => bytes is null ? new Dictionary<string, WallpaperPresentation>(StringComparer.OrdinalIgnoreCase) : Deserialize(bytes));
+    _file.Load((bytes, crops) => bytes is null ? new Dictionary<string, WallpaperPresentation>(StringComparer.OrdinalIgnoreCase) : Deserialize(bytes, crops));
   public void Save(IReadOnlyDictionary<string, WallpaperPresentation> profiles) =>
-    _file.Save(() => Serialize(profiles));
+    _file.Save(crops => Serialize(profiles, crops));
+  internal void RestoreMigrationBackup(byte[]? original, byte[]? companion) => _file.RestoreMigrationBackup(original, companion);
 
-  private static Dictionary<string, WallpaperPresentation> Deserialize(byte[] bytes)
+  private static Dictionary<string, WallpaperPresentation> Deserialize(byte[] bytes, WallpaperCropSet crops)
   {
     using var json = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 8 });
     var root = Properties(json.RootElement);
@@ -32,7 +34,7 @@ internal sealed class WallpaperPresentationProfiles
       if (properties.Count != 2 || !properties.TryGetValue("key", out var keyElement) || keyElement.ValueKind != JsonValueKind.String ||
           !properties.TryGetValue("presentation", out var presentation)) throw new InvalidDataException("壁纸参数记录不完整。");
       var key = NormalizeKey(keyElement.GetString()!);
-      var value = ReadPresentation(presentation);
+      var value = crops.Restore(ReadPresentation(presentation));
       if (!result.TryAdd(key, value)) throw new InvalidDataException("壁纸参数包含重复身份，已保留原文件。");
     }
     return result;
@@ -70,7 +72,7 @@ internal sealed class WallpaperPresentationProfiles
       if (!result.TryAdd(property.Name, property.Value)) throw new InvalidDataException("壁纸参数包含重复字段。");
     return result;
   }
-  private static byte[] Serialize(IReadOnlyDictionary<string, WallpaperPresentation> profiles)
+  private static byte[] Serialize(IReadOnlyDictionary<string, WallpaperPresentation> profiles, WallpaperCropSet crops)
   {
     if (profiles.Count > MaximumProfiles) throw new InvalidDataException("保存的壁纸参数数量超过上限。");
     using var output = new MemoryStream();
@@ -84,7 +86,7 @@ internal sealed class WallpaperPresentationProfiles
         if (!keys.Add(key)) throw new InvalidDataException("壁纸参数包含重复身份。");
         pair.Value.Validate();
         writer.WriteStartObject(); writer.WriteString("key", key); writer.WritePropertyName("presentation");
-        using var presentation = JsonDocument.Parse(WallpaperPresentationStorage.Serialize(pair.Value));
+        using var presentation = JsonDocument.Parse(WallpaperPresentationStorage.Serialize(crops.Capture(pair.Value)));
         presentation.RootElement.WriteTo(writer); writer.WriteEndObject(); writer.Flush();
         if (output.Length > MaximumBytes) throw new InvalidDataException("壁纸参数文件超过大小限制，未保存修改。");
       }

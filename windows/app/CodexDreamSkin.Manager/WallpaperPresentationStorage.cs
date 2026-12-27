@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace CodexDreamSkin.Manager;
 
@@ -6,6 +7,11 @@ namespace CodexDreamSkin.Manager;
 // optional and default independently, so an older preference file is unchanged.
 internal static class WallpaperPresentationStorage
 {
+  private static readonly JsonSerializerOptions Options = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+
+  internal static bool IsOptionalCropField(Type type, string name) =>
+    type == typeof(WallpaperPresentation) && name is "cropLeftPercent" or "cropRightPercent" or "cropTopPercent" or "cropBottomPercent";
+
   public static string Serialize(WallpaperPresentation value)
   {
     value.Validate();
@@ -18,7 +24,12 @@ internal static class WallpaperPresentationStorage
       brightness = value.Brightness, contrast = value.Contrast, saturation = value.Saturation, hue = value.Hue,
       gamma = value.Gamma, mediaMode = value.MediaMode.ToString(), playbackSpeed = value.PlaybackSpeed, isMuted = value.IsMuted,
       pauseWhenFullscreen = value.PauseWhenFullscreen, pauseOnBattery = value.PauseOnBattery,
-    });
+      // A35 hands off a hash of these bytes during an in-place update.
+      cropLeftPercent = value.HasManualCrop ? value.CropLeftPercent : (double?)null,
+      cropRightPercent = value.HasManualCrop ? value.CropRightPercent : (double?)null,
+      cropTopPercent = value.HasManualCrop ? value.CropTopPercent : (double?)null,
+      cropBottomPercent = value.HasManualCrop ? value.CropBottomPercent : (double?)null,
+    }, Options);
   }
 
   public static WallpaperPresentation Read(JsonElement root)
@@ -35,6 +46,10 @@ internal static class WallpaperPresentationStorage
       ZoomPercent = Number("zoomPercent", 100, 25, 300),
       OffsetXPercent = Number("offsetXPercent", 0, -100, 100),
       OffsetYPercent = Number("offsetYPercent", 0, -100, 100),
+      CropLeftPercent = Number("cropLeftPercent", 0, 0, WallpaperPresentation.MaximumCropPercent),
+      CropRightPercent = Number("cropRightPercent", 0, 0, WallpaperPresentation.MaximumCropPercent),
+      CropTopPercent = Number("cropTopPercent", 0, 0, WallpaperPresentation.MaximumCropPercent),
+      CropBottomPercent = Number("cropBottomPercent", 0, 0, WallpaperPresentation.MaximumCropPercent),
       Exposure = Number("exposure", 0, -5, 5),
       Temperature = Integer("temperature", 0, -100, 100),
       Tint = Integer("tint", 0, -100, 100),

@@ -15,6 +15,7 @@ internal static class ManagerA11StateSelfTest
     {
       SynchronizationContext.SetSynchronizationContext(null);
       Storage(root); report.Add("PASS bounded full-profile storage / atomic round trip / conflict, corruption, invalid values and reparse rejection");
+      CropStorage(root); report.Add("PASS A35 parameter bytes, crop round trip, rollback, interrupted commits and stale or malformed companions");
       HistoryBounds(); report.Add("PASS history default 20 / maximum 100 / one complete gesture per step / resize and branch semantics");
       Independence(runtime, Path.Combine(root, "independent")).GetAwaiter().GetResult();
       report.Add("PASS A/B defaults and independent drafts / per-wallpaper undo-redo / reset and selection commit / unchanged cards / restart keeps applied snapshots");
@@ -108,6 +109,63 @@ internal static class ManagerA11StateSelfTest
     finally { Directory.Delete(link); }
     Require(!Directory.EnumerateFiles(root, "*.tmp", SearchOption.AllDirectories).Any(), "A failed save left staging files behind.");
   }
+  private static void CropStorage(string root)
+  {
+    const string legacy = """{"schemaVersion":1,"revealPercent":25,"fit":"Fill","displayMode":"Original","zoomPercent":100,"offsetXPercent":0,"offsetYPercent":0,"exposure":0,"temperature":0,"tint":0,"highlights":0,"shadows":0,"whites":0,"blacks":0,"vibrance":0,"brightness":0,"contrast":0,"saturation":0,"hue":0,"gamma":1,"mediaMode":"Auto","playbackSpeed":1,"isMuted":true,"pauseWhenFullscreen":false,"pauseOnBattery":false}""";
+    var plain = WallpaperPresentation.Default;
+    var crop = plain with { CropLeftPercent = 7.5, CropRightPercent = 45, CropTopPercent = .5, CropBottomPercent = 12 };
+    Require(!plain.HasManualCrop && crop.HasManualCrop && crop.WithoutManualCrop() == plain &&
+      ManagerPlaybackHandoff.Parameters(plain) == ManagerPlaybackHandoff.Digest(legacy) &&
+      ManagerPlaybackHandoff.Parameters(crop) != ManagerPlaybackHandoff.Parameters(plain), "A35 update handoff digest changed or lost manual crop.");
+    using (var json = JsonDocument.Parse(WallpaperPresentationStorage.Serialize(crop)))
+      Require(WallpaperPresentationStorage.Read(json.RootElement) == crop, "Cropped preferences did not round trip.");
+    using (var json = JsonDocument.Parse("""{"schemaVersion":1,"fit":"SmartFill","cropLeftPercent":46,"cropTopPercent":2.5,"cropBottomPercent":"1"}"""))
+      Require(WallpaperPresentationStorage.Read(json.RootElement) == plain with { Fit = WallpaperFitMode.SmartFill, CropTopPercent = 2.5 },
+        "Optional preference fallback changed valid fields.");
+    foreach (var invalid in new[] { crop with { CropLeftPercent = -.5 }, crop with { CropRightPercent = 45.1 },
+      crop with { CropTopPercent = double.NaN }, crop with { CropBottomPercent = double.PositiveInfinity } })
+      Reject(() => WallpaperPresentationStorage.Serialize(invalid));
+
+    var key = Path.Combine(root, "crop.png");
+    var file = Path.Combine(root, "cropped.json");
+    var store = new WallpaperPresentationProfiles(file);
+    var profiles = store.Load();
+    profiles[key] = plain; store.Save(profiles);
+    var v1 = File.ReadAllBytes(file);
+    Require(!File.Exists(store.CropPath), "Zero crop created an unnecessary companion.");
+    var stale = new WallpaperPresentationProfiles(file); var untouched = stale.Load();
+    profiles[key] = crop; store.Save(profiles);
+    Require(v1.SequenceEqual(File.ReadAllBytes(file)) && new WallpaperPresentationProfiles(file).Load()[key] == crop,
+      "A crop-only update changed the A35 profile bytes or lost its values.");
+    Reject(() => stale.Save(untouched));
+    var next = crop with { Brightness = 32, CropTopPercent = 5.5 };
+    profiles[key] = next; store.Save(profiles);
+    var current = File.ReadAllBytes(file);
+    var archive = File.ReadAllText(store.CropPath);
+    using (var json = JsonDocument.Parse(archive))
+      Require(json.RootElement.GetProperty("Pages").GetArrayLength() == 2 && !archive.Contains("crop.png"),
+        "A staged update omitted the previous snapshot or exposed a path.");
+    // Simulate termination between the companion and primary atomic moves.
+    File.WriteAllBytes(file, v1);
+    Require(new WallpaperPresentationProfiles(file).Load()[key] == crop, "New crop data was paired with an older snapshot.");
+    File.WriteAllBytes(file, current);
+    Require(new WallpaperPresentationProfiles(file).Load()[key] == next, "Newly committed crop was lost.");
+    File.AppendAllText(file, " ");
+    Require(new WallpaperPresentationProfiles(file).Load()[key] == next.WithoutManualCrop(), "Unrelated file bytes acquired stale crop data.");
+    File.WriteAllBytes(file, current);
+    foreach (var damaged in new[] { archive.Replace("\"Left\":7.5", "\"Left\":46"), archive.Replace("\"Slot\":0", "\"Slot\":2"),
+      archive.Replace("\"SchemaVersion\":1", "\"SchemaVersion\":1,\"SchemaVersion\":1"), "{" })
+    {
+      File.WriteAllText(store.CropPath, damaged);
+      var invalid = new WallpaperPresentationProfiles(file);
+      Reject(() => invalid.Load()); Reject(() => invalid.Save(profiles)); Reject(() => store.Save(profiles));
+      Require(current.SequenceEqual(File.ReadAllBytes(file)) && File.ReadAllText(store.CropPath) == damaged,
+        "An unreadable or externally changed companion was overwritten.");
+    }
+    File.WriteAllText(store.CropPath, archive);
+    profiles[key] = next.WithoutManualCrop(); store.Save(profiles);
+    Require(new WallpaperPresentationProfiles(file).Load()[key] == profiles[key], "Reset crop reappeared after restart.");
+  }
   private static void HistoryBounds()
   {
     var history = new WallpaperEditHistory(WallpaperPresentation.Default);
@@ -170,7 +228,7 @@ internal static class ManagerA11StateSelfTest
       model.RedoSettings(); savedA = model.DraftPresentation;
       Require(cards.SequenceEqual(model.Wallpapers) && thumbnails.SequenceEqual(cards.Select(card => card.Thumbnail)) && f.Host.Requests == 0 && f.Calls.Count == 0,
         "Editing or history operations rebuilt cards, thumbnails or contacted the client.");
-      model.Exposure = 3.5; savedA = model.DraftPresentation;
+      model.Exposure = 3.5; model.CropLeftPercent = 6.5; model.CropBottomPercent = 4; savedA = model.DraftPresentation;
       await model.ApplyAsync();
       model.SelectedWallpaper = f.B; await model.ApplyAsync();
       Require(f.ReadProfiles()[f.A.Item.Path] == savedA && f.ReadProfiles()[f.B.Item.Path] == savedB, "Apply did not persist the two independent snapshots.");

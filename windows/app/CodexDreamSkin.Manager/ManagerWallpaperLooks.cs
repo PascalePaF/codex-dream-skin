@@ -24,7 +24,9 @@ internal sealed partial class ManagerViewModel
   internal static WallpaperPresentation OriginalColors(WallpaperPresentation value) =>
     WithLook(value, WallpaperPresentation.Default with {
       RevealPercent = value.RevealPercent, Fit = value.Fit, ZoomPercent = value.ZoomPercent,
-      OffsetXPercent = value.OffsetXPercent, OffsetYPercent = value.OffsetYPercent
+      OffsetXPercent = value.OffsetXPercent, OffsetYPercent = value.OffsetYPercent,
+      CropLeftPercent = value.CropLeftPercent, CropRightPercent = value.CropRightPercent,
+      CropTopPercent = value.CropTopPercent, CropBottomPercent = value.CropBottomPercent
     });
 
   internal bool CopyLook(WallpaperCard card)

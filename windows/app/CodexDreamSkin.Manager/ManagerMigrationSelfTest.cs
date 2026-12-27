@@ -79,7 +79,8 @@ internal static class ManagerMigrationSelfTest
       LoopIntervalSeconds = 30, ShuffleIntervalSeconds = 604800,
       Members = new() { local.Path, missing.Path }, Durations = new() { [local.Path] = 73 } };
     var sourceStore = new SettingsStore(Path.Combine(source, "settings.json")); sourceStore.Save(initial);
-    var saved = new WallpaperPresentation(67, WallpaperFitMode.Fit) { Highlights = 11, IsMuted = false, MediaMode = WallpaperMediaMode.Still };
+    var saved = new WallpaperPresentation(67, WallpaperFitMode.Fit)
+      { Highlights = 11, IsMuted = false, MediaMode = WallpaperMediaMode.Still, CropTopPercent = 5.5, CropRightPercent = 3 };
     var sourceProfiles = new WallpaperPresentationProfiles(Path.Combine(source, "wallpaper-presentations.json"));
     _ = sourceProfiles.Load();
     sourceProfiles.Save(new Dictionary<string, WallpaperPresentation> { [local.Path] = saved, [workshop.Path] = saved with { RevealPercent = 41 } });
@@ -182,11 +183,18 @@ internal static class ManagerMigrationSelfTest
   private static void CheckPlaylistIntervals(WallpaperMigration.Package valid, List<string> report)
   {
     var legacy = JsonNode.Parse(WallpaperMigration.Encode(valid))!;
+    foreach (var item in legacy["items"]!.AsArray())
+      if (item!["parameters"] is JsonObject parameters)
+      {
+        parameters.Remove("cropTopPercent");
+        parameters.Remove("cropRightPercent");
+      }
     var playback = legacy["groups"]![0]!["playback"]!.AsObject();
     playback["interval"] = 120;
     var parsed = WallpaperMigration.Parse(Encoding.UTF8.GetBytes(legacy.ToJsonString()));
     Require(parsed.Groups[0].Playback is { Interval: 120, LoopInterval: null, ShuffleInterval: null } &&
-      JsonNode.DeepEquals(legacy, JsonNode.Parse(WallpaperMigration.Encode(parsed))), "Legacy group intervals did not round trip.");
+      parsed.Items.All(item => item.Parameters?.HasManualCrop != true) &&
+      JsonNode.DeepEquals(legacy, JsonNode.Parse(WallpaperMigration.Encode(parsed))), "Legacy parameters and group intervals did not round trip.");
 
     var group = new WallpaperGroupPlaylist { IntervalSeconds = 120 };
     var oldHash = ManagerPlaybackHandoff.Digest("""{"Mode":0,"IntervalSeconds":120,"Members":null,"Durations":null}""");
@@ -262,6 +270,9 @@ internal static class ManagerMigrationSelfTest
     Mutate(o => o["groups"]![0]!["playback"]!["shuffleInterval"] = 604801);
     Mutate(o => o["items"]![0]!["identity"]!["sha256"] = @"\\untrusted\media");
     Mutate(o => o["items"]![0]!["parameters"]!["revealPercent"] = 120);
+    Mutate(o => o["items"]![0]!["parameters"]!["cropTopPercent"] = 45.5);
+    Mutate(o => o["items"]![0]!["parameters"]!["cropLeftPercent"] = -1);
+    Mutate(o => o["items"]![0]!["parameters"]!["cropBottomPercent"] = "5");
     Mutate(o => o["items"]![0]!["parameters"]!.AsObject().Remove("fit"));
     Mutate(o => o["statusbar"]!["enabled"] = true);
     Mutate(o => o["statusbar"]!["session"]!["textColor"] = "#isBad!");
@@ -272,15 +283,21 @@ internal static class ManagerMigrationSelfTest
   private static void CheckRollback(string directory, List<string> report)
   {
     foreach (var hadFile in new[] { true, false })
+    foreach (var cropped in new[] { false, true })
     {
-      var root = Path.Combine(directory, hadFile ? "rollback" : "rollback-empty");
+      var root = Path.Combine(directory, (hadFile ? "rollback" : "rollback-empty") + (cropped ? "-crop" : ""));
       Directory.CreateDirectory(root);
       var store = new SettingsStore(Path.Combine(root, "settings.json")); store.Save(new() { LibraryPath = root });
       var target = store.Load(); var profile = new WallpaperPresentationProfiles(Path.Combine(root, "profiles.json"));
       var current = profile.Load();
-      if (hadFile) { current.Add(Path.Combine(root, "old.png"), WallpaperPresentation.Default); profile.Save(current); }
+      if (hadFile)
+      {
+        current.Add(Path.Combine(root, "old.png"), WallpaperPresentation.Default with { CropTopPercent = cropped ? 3.5 : 0 });
+        profile.Save(current);
+      }
       var before = hadFile ? File.ReadAllBytes(profile.FilePath) : null;
-      current.Add(Path.Combine(root, "new.png"), new WallpaperPresentation(12, WallpaperFitMode.Center));
+      var beforeCrops = File.Exists(profile.CropPath) ? File.ReadAllBytes(profile.CropPath) : null;
+      current.Add(Path.Combine(root, "new.png"), new WallpaperPresentation(12, WallpaperFitMode.Center) { CropBottomPercent = cropped ? 8 : 0 });
       var plan = new WallpaperMigration.Plan(target, current, new(Array.Empty<string>(), 0, 0),
         0, 0, 0, 1, 0, false, false, false, false, 0, "");
       var external = new SettingsStore(store.SettingsPath);
@@ -289,7 +306,8 @@ internal static class ManagerMigrationSelfTest
       try { WallpaperMigration.Commit(store, profile, plan, default); }
       catch (IOException error) when (error is not WallpaperMigration.MigrationRollbackException) { failed = true; }
       Require(failed && external.Load().UndoHistoryLimit == 37 &&
-        (before is null ? !File.Exists(profile.FilePath) : before.SequenceEqual(File.ReadAllBytes(profile.FilePath))),
+        (before is null ? !File.Exists(profile.FilePath) : before.SequenceEqual(File.ReadAllBytes(profile.FilePath))) &&
+        (beforeCrops is null ? !File.Exists(profile.CropPath) : beforeCrops.SequenceEqual(File.ReadAllBytes(profile.CropPath))),
         "An intervening save failed to restore the exact prior state.");
       profile.Save(profile.Load());
     }

@@ -62,6 +62,8 @@ internal static class ManagerA10ControlsSelfTest
     new("VibranceEditor", "Vibrance", -100, 100, 1, 0), new("SaturationEditor", "Saturation", -100, 100, 1, 0),
     new("HueEditor", "Hue", -180, 180, 1, 0), new("ZoomEditor", "ZoomPercent", 25, 300, 1, 1, 100),
     new("OffsetXEditor", "OffsetXPercent", -100, 100, 1, 1), new("OffsetYEditor", "OffsetYPercent", -100, 100, 1, 1),
+    new("CropLeftEditor", "CropLeftPercent", 0, 45, .5, 1), new("CropRightEditor", "CropRightPercent", 0, 45, .5, 1),
+    new("CropTopEditor", "CropTopPercent", 0, 45, .5, 1), new("CropBottomEditor", "CropBottomPercent", 0, 45, .5, 1),
     new("SpeedEditor", "PlaybackSpeed", .25, 3, .01, 2, 1),
   };
 
@@ -119,7 +121,7 @@ internal static class ManagerA10ControlsSelfTest
     gamma.Slider.RaiseEvent(new Input.MouseWheelEventArgs(Input.Mouse.PrimaryDevice, 0, 120)
       { RoutedEvent = Input.Mouse.MouseWheelEvent });
     Require(fixture.Model.Gamma == 1, "An unfocused advanced slider consumed the page's scroll wheel.");
-    report.Add("PASS all 17 real two-way bindings, +/- click events, exact 1/0.1/0.01 steps, keyboard command and unfocused wheel");
+    report.Add("PASS all 21 real two-way bindings, +/- click events, exact 1/0.5/0.1/0.01 steps, keyboard command and unfocused wheel");
   }
 
   private static void BoundsAndPendingInput(Fixture fixture, List<string> report)
@@ -166,7 +168,8 @@ internal static class ManagerA10ControlsSelfTest
     Edit(brightness, 3.1); Click(brightness.IncreaseButton);
     Require(fixture.Model.Brightness == 0 && brightness.Editor.IsEditing, "An integer adjustment accepted fractional input.");
     brightness.CancelEdit();
-    foreach (var name in new[] { "ExposureEditor", "TemperatureEditor", "TintEditor", "HighlightsEditor", "ShadowsEditor", "WhitesEditor", "BlacksEditor", "VibranceEditor" })
+    foreach (var name in new[] { "ExposureEditor", "TemperatureEditor", "TintEditor", "HighlightsEditor", "ShadowsEditor", "WhitesEditor",
+      "BlacksEditor", "VibranceEditor", "CropLeftEditor", "CropRightEditor", "CropTopEditor", "CropBottomEditor" })
     {
       var editor = fixture.Editor(name); editor.Editor.BeginEdit(); editor.Editor.Editor.Text = "invalid";
       Require(!fixture.Panel.CommitEdits() && editor.Editor.IsEditing && editor.Editor.Editor.Text == "invalid",
@@ -179,6 +182,7 @@ internal static class ManagerA10ControlsSelfTest
     Edit(tint, 24); Key(tint.Editor.Editor, fixture.Presentation, Input.Key.Escape);
     Require(fixture.Model.Tint == 23 && !tint.Editor.IsEditing, "Escape changed the draft instead of cancelling the edit.");
     fixture.Model.RevealPercent = 47; fixture.Model.FitMode = WallpaperFitMode.Tile;
+    fixture.Model.CropTopPercent = 45; fixture.Model.CropLeftPercent = 12.5;
     fixture.Model.Temperature = 31; fixture.Model.Exposure = 1.8; fixture.Model.Highlights = -28;
     fixture.Model.Shadows = 22; fixture.Model.Whites = 11; fixture.Model.Blacks = -12; fixture.Model.Vibrance = 41;
     fixture.Model.IsMuted = false; fixture.Model.PauseWhenFullscreen = true; fixture.Model.PauseOnBattery = true;
@@ -194,7 +198,7 @@ internal static class ManagerA10ControlsSelfTest
   private static void LayoutAndThemes(Fixture fixture, List<string> report)
   {
     var scroll = (Controls.ScrollViewer)fixture.Panel.FindName("AdvancedScrollViewer");
-    var sections = new[] { "WhiteBalanceSection", "LightSection", "ColorSection", "PositionSection", "PlaybackSection" };
+    var sections = new[] { "WhiteBalanceSection", "LightSection", "ColorSection", "PositionSection", "CropSection", "PlaybackSection" };
     Layout(fixture.Root);
     Require(Media.VisualTreeHelper.GetDpi(fixture.Root).DpiScaleX == 1.5 && scroll.ScrollableHeight > 500,
       "The narrow 150-percent fixture did not exercise the scrolling content.");
@@ -247,7 +251,7 @@ internal static class ManagerA10ControlsSelfTest
         "The reset action is clipped at the bottom of the narrow settings column.");
       Render(fixture, "codex-a10-advanced-" + (light ? "light" : "dark") + "-150dpi-bottom.png");
     }
-    report.Add("PASS all five actual expander headers, every editor reachable in 320x440 DIP at 150%, dark/light rendered pixels and full bottom action");
+    report.Add("PASS all six actual expander headers, every editor reachable in 320x440 DIP at 150%, dark/light rendered pixels and full bottom action");
   }
 
   private static void Render(Fixture fixture, string filename)

@@ -55,6 +55,7 @@ internal static class ManagerWallpaperLooksSelfTest
       model.SelectedWallpaper = Card("A");
       model.Brightness = 32; model.RevealPercent = 66; model.Contrast = 9; model.Temperature = -13;
       model.ZoomPercent = 125; model.OffsetXPercent = 11; model.FitMode = WallpaperFitMode.Fit;
+      model.CropLeftPercent = 5.5; model.CropRightPercent = 9; model.CropTopPercent = 10; model.CropBottomPercent = .5;
       model.DisplayMode = WallpaperDisplayMode.DarkReadingPriority;
       var firstLook = model.DraftPresentation;
       Layout(1440, "codex-looks");
@@ -62,7 +63,8 @@ internal static class ManagerWallpaperLooksSelfTest
         !model.HasPreviousLook, "Unexpected initial commands.");
       window.SetComparingOriginal(true);
       Check(window.IsComparingOriginal && window.PreviewLook == WallpaperPresentation.Default with
-        { RevealPercent = 66, ZoomPercent = 125, OffsetXPercent = 11, Fit = WallpaperFitMode.Fit } &&
+        { RevealPercent = 66, ZoomPercent = 125, OffsetXPercent = 11, Fit = WallpaperFitMode.Fit,
+          CropLeftPercent = 5.5, CropRightPercent = 9, CropTopPercent = 10, CropBottomPercent = .5 } &&
         model.DraftPresentation == firstLook, "Original preview lost the crop or changed the draft.");
       window.SetExpandedPreview(true);
       Check(!window.IsComparingOriginal && window.PreviewLook == firstLook, "Changing preview left comparison enabled.");

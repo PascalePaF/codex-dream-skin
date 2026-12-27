@@ -57,8 +57,9 @@ internal static partial class WallpaperMigration
           if (info.Type == typeof(WallpaperPresentation) && !field.PropertyType.IsEnum &&
               field.PropertyType != typeof(bool) && field.PropertyType != typeof(int) && field.PropertyType != typeof(double))
             throw Invalid();
-          // Older transfers have only the group interval. All original fields remain required.
-          field.IsRequired = !(info.Type == typeof(Playlist) && (field.Name is "loopInterval" or "shuffleInterval"));
+          // Older transfers omit crop and have only the group interval.
+          field.IsRequired = !WallpaperPresentationStorage.IsOptionalCropField(info.Type, field.Name) &&
+            !(info.Type == typeof(Playlist) && (field.Name is "loopInterval" or "shuffleInterval"));
         }
       }
     }}

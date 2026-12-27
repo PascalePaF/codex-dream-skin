@@ -11,7 +11,9 @@ internal static partial class WallpaperMigration
     var directory = LocalPath(Path.Combine(root, "migration-backups", $"{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}"));
     Directory.CreateDirectory(directory);
     var original = Snapshot(profiles.FilePath, WallpaperPresentationProfiles.MaximumBytes);
+    var originalCrops = Snapshot(profiles.CropPath, WallpaperPresentationProfiles.MaximumBytes);
     Backup("wallpaper-presentations.json", original);
+    Backup("wallpaper-presentations.crop.json", originalCrops);
     Backup("manager-settings.json", Snapshot(settings.SettingsPath, SettingsStore.MaximumSettingsBytes));
     token.ThrowIfCancellationRequested();
 
@@ -30,7 +32,7 @@ internal static partial class WallpaperMigration
     {
       if (staged)
       {
-        try { RollbackProfiles(original, profiles, plan.Profiles); }
+        try { RollbackProfiles(original, originalCrops, profiles, plan.Profiles); }
         catch (Exception error)
         {
           throw new MigrationRollbackException(error);
@@ -69,31 +71,14 @@ internal static partial class WallpaperMigration
     file.Write(bytes); file.Flush(flushToDisk: true);
   }
 
-  private static void RollbackProfiles(byte[]? original, WallpaperPresentationProfiles store,
+  private static void RollbackProfiles(byte[]? original, byte[]? originalCrops, WallpaperPresentationProfiles store,
     Dictionary<string, WallpaperPresentation> staged)
   {
     var path = LocalPath(store.FilePath);
-    var written = Snapshot(path, WallpaperPresentationProfiles.MaximumBytes) ?? throw Invalid();
     var current = new WallpaperPresentationProfiles(path).Load();
     if (current.Count != staged.Count || staged.Any(pair => current.GetValueOrDefault(pair.Key) != pair.Value)) throw Invalid();
-
-    void VerifyCurrent()
-    {
-      var now = Snapshot(path, WallpaperPresentationProfiles.MaximumBytes);
-      if (now is null || !written.AsSpan().SequenceEqual(now)) throw Invalid();
-    }
-
-    if (original is null)
-    {
-      VerifyCurrent(); File.Delete(LocalPath(path));
-    }
-    else
-    {
-      var temporary = LocalPath(path + "." + Guid.NewGuid().ToString("N") + ".restore");
-      WriteNew(temporary, original);
-      try { VerifyCurrent(); File.Move(LocalPath(temporary), LocalPath(path), overwrite: true); }
-      finally { if (File.Exists(temporary)) File.Delete(LocalPath(temporary)); }
-    }
+    // Recheck both written byte hashes under the original writer's mutex.
+    store.RestoreMigrationBackup(original, originalCrops);
     _ = store.Load();
   }
 }

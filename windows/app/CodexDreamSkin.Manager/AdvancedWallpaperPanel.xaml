@@ -81,7 +81,7 @@
       </StackPanel>
       <UniformGrid Columns="2" Margin="6,0,6,12">
         <Button x:Name="CopyLookButton" Content="复制参数" Click="OnCopyLook" Padding="2,7" Margin="0,0,4,0"
-                ToolTip="复制调色、构图、显示优化和壁纸透出" IsEnabled="{Binding CanCopyLook}" />
+                ToolTip="复制调色、构图、裁切、显示优化和壁纸透出" IsEnabled="{Binding CanCopyLook}" />
         <Button x:Name="PasteLookButton" Content="粘贴参数" Click="OnPasteLook" Padding="2,7" Margin="4,0,0,0"
                 ToolTip="仅改动预览，保留这张壁纸的播放设置。可一步撤销" IsEnabled="{Binding CanPasteLook}" />
       </UniformGrid>
@@ -132,6 +132,33 @@
                                   Value="{Binding OffsetXPercent, Mode=TwoWay}" />
           <local:DraftNumberSlider x:Name="OffsetYEditor" Label="垂直位置" Minimum="-100" Maximum="100" Step="1" DecimalPlaces="1" Suffix="%"
                                   Value="{Binding OffsetYPercent, Mode=TwoWay}" />
+        </StackPanel>
+      </Expander>
+      <Expander x:Name="CropSection" Header="适配与裁切" Style="{StaticResource AdvancedSection}">
+        <StackPanel IsEnabled="{Binding CanEditParameters}">
+          <DockPanel>
+            <TextBlock Text="适配预览" Style="{DynamicResource FieldLabel}" Margin="0,0,12,0" VerticalAlignment="Center" />
+            <ComboBox x:Name="CropFitSelector" AutomationProperties.Name="适配预览" DisplayMemberPath="Label" SelectedValuePath="Value"
+                      SelectedValue="{Binding FitMode, Mode=TwoWay}" />
+          </DockPanel>
+          <TextBlock x:Name="FitPreviewHint" Text="{Binding FitPreviewHint}" Margin="0,8,0,12"
+                     TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="12" />
+          <DockPanel Margin="0,0,0,6">
+            <Button x:Name="ResetCropButton" DockPanel.Dock="Right" Content="重置裁切" Click="OnResetCrop"
+                    ToolTip="一次清零四边，保留适配、缩放和位置" Style="{DynamicResource PanelCommand}"
+                    IsEnabled="{Binding HasManualCrop, FallbackValue=False}" />
+            <TextBlock Text="手动裁切" Style="{DynamicResource FieldLabel}" Margin="0" VerticalAlignment="Center" />
+          </DockPanel>
+          <TextBlock Text="按原图宽高裁切后再适配。任一边大于 0% 时，四边都以手动值为准。点击应用才改变播放，原文件始终保留。"
+                     TextWrapping="Wrap" Margin="0,0,0,12" Foreground="{DynamicResource MutedBrush}" FontSize="12" />
+          <local:DraftNumberSlider x:Name="CropLeftEditor" Label="左侧" Minimum="0" Maximum="45" Step="0.5" DecimalPlaces="1" Suffix="%"
+                                  Value="{Binding CropLeftPercent, Mode=TwoWay}" />
+          <local:DraftNumberSlider x:Name="CropRightEditor" Label="右侧" Minimum="0" Maximum="45" Step="0.5" DecimalPlaces="1" Suffix="%"
+                                  Value="{Binding CropRightPercent, Mode=TwoWay}" />
+          <local:DraftNumberSlider x:Name="CropTopEditor" Label="顶部" Minimum="0" Maximum="45" Step="0.5" DecimalPlaces="1" Suffix="%"
+                                  Value="{Binding CropTopPercent, Mode=TwoWay}" />
+          <local:DraftNumberSlider x:Name="CropBottomEditor" Label="底部" Minimum="0" Maximum="45" Step="0.5" DecimalPlaces="1" Suffix="%"
+                                  Value="{Binding CropBottomPercent, Mode=TwoWay}" />
         </StackPanel>
       </Expander>
       <Expander x:Name="PlaybackSection" Header="播放与自动暂停" Style="{StaticResource AdvancedSection}">

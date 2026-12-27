@@ -92,7 +92,7 @@ internal sealed partial class ManagerViewModel
       if (revision <= _savedEditorRevision || revision < Volatile.Read(ref _editorRevision)) return null;
       try
       {
-        _editorFile.Save(() => EditorMemory.Encode(snapshot));
+        _editorFile.Save(crops => EditorMemory.Encode(snapshot, crops));
         Volatile.Write(ref _savedEditorRevision, revision);
         return null;
       }

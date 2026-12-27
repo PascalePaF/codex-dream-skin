@@ -10,9 +10,10 @@ internal sealed class WallpaperParameterFile
   internal const int MaximumBytes = 8 * 1024 * 1024;
   private static readonly object StorageLock = new();
   private readonly string _mutexName;
-  private byte[]? _baseline;
+  private byte[]? _baseline, _cropBaseline;
   private bool _loaded;
   internal string FilePath { get; }
+  internal string CropPath => Path.ChangeExtension(FilePath, ".crop.json");
 
   internal WallpaperParameterFile(string path)
   {
@@ -20,57 +21,94 @@ internal sealed class WallpaperParameterFile
     _mutexName = @"Local\CodexDreamSkin.WallpaperProfiles." + Convert.ToHexString(
       SHA256.HashData(Encoding.UTF8.GetBytes(FilePath.ToUpperInvariant())));
   }
-  internal T Load<T>(Func<byte[]?, T> parse)
+  internal T Load<T>(Func<byte[]?, WallpaperCropSet, T> parse)
   {
     lock (StorageLock)
     {
       using var access = Acquire();
       _loaded = false;
-      var bytes = ReadExisting();
-      var result = parse(bytes);
-      _baseline = bytes is null ? null : SHA256.HashData(bytes); _loaded = true;
+      var bytes = ReadExisting(FilePath);
+      var companion = ReadExisting(CropPath);
+      var hash = bytes is null ? null : SHA256.HashData(bytes);
+      var crops = WallpaperCropSet.Read(companion, hash);
+      var result = parse(bytes, crops);
+      crops.CheckConsumed();
+      _baseline = hash; _cropBaseline = companion is null ? null : SHA256.HashData(companion);
+      _loaded = true;
       return result;
     }
   }
-  internal void Save(Func<byte[]> serialize)
+  internal void Save(Func<WallpaperCropSet, byte[]> serialize)
   {
     lock (StorageLock)
     {
       using var access = Acquire();
-      if (!_loaded) throw new IOException("壁纸参数文件尚未成功读取，已保留原文件。请修复后重新打开管理器。");
-      var original = ReadExisting();
-      if (!MatchesBaseline(original)) throw new IOException("壁纸参数已被其他程序修改，未覆盖原文件。请重新打开管理器。");
-      var bytes = serialize();
+      var previous = WallpaperCropSet.Read(CheckBaseline(), _baseline);
+      var crops = new WallpaperCropSet();
+      var bytes = serialize(crops);
       if (bytes.Length is <= 0 or > MaximumBytes) throw new InvalidDataException("参数文件超过大小限制，未保存修改。");
-      var directory = Path.GetDirectoryName(FilePath)!;
-      SettingsStore.EnsureNoReparsePoints(directory); Directory.CreateDirectory(directory);
-      SettingsStore.EnsureNoReparsePoints(directory);
-      var temporary = FilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-      try
-      {
-        using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
-        { file.Write(bytes); file.Flush(flushToDisk: true); }
-        var current = ReadExisting();
-        if ((current is null) != (original is null) || (original is not null && !original.AsSpan().SequenceEqual(current)))
-          throw new IOException("保存期间壁纸参数发生变化，未覆盖原文件。");
-        SettingsStore.EnsureNoReparsePoints(temporary);
-        File.Move(temporary, FilePath, overwrite: original is not null);
-        _baseline = SHA256.HashData(bytes);
-      }
-      finally
-      {
-        if (File.Exists(temporary)) { SettingsStore.EnsureNoReparsePoints(temporary); File.Delete(temporary); }
-      }
+      var companion = crops.Encode(SHA256.HashData(bytes), previous, _baseline, _cropBaseline is not null);
+      Replace(CropPath, companion, ref _cropBaseline);
+      Replace(FilePath, bytes, ref _baseline);
     }
   }
-  private bool MatchesBaseline(byte[]? bytes) => bytes is null ? _baseline is null :
-    _baseline is not null && SHA256.HashData(bytes).AsSpan().SequenceEqual(_baseline);
-  private byte[]? ReadExisting()
+  // Migration captured these exact bytes before staging and verified the
+  // staged profiles. Restore the primary first to select the retained page.
+  internal void RestoreMigrationBackup(byte[]? original, byte[]? companion)
   {
-    SettingsStore.EnsureNoReparsePoints(FilePath);
+    lock (StorageLock)
+    {
+      using var access = Acquire();
+      CheckBaseline();
+      Replace(FilePath, original, ref _baseline);
+      Replace(CropPath, companion, ref _cropBaseline);
+    }
+  }
+  private byte[]? CheckBaseline()
+  {
+    if (!_loaded) throw new IOException("壁纸参数文件尚未成功读取，已保留原文件。请修复后重新打开管理器。");
+    var companion = ReadExisting(CropPath);
+    if (!MatchesBaseline(ReadExisting(FilePath), _baseline) || !MatchesBaseline(companion, _cropBaseline))
+      throw new IOException("壁纸参数已被其他程序修改，未覆盖原文件。请重新打开管理器。");
+    return companion;
+  }
+  private static bool MatchesBaseline(byte[]? bytes, byte[]? baseline) => bytes is null ? baseline is null :
+    baseline is not null && SHA256.HashData(bytes).AsSpan().SequenceEqual(baseline);
+  private void Replace(string path, byte[]? bytes, ref byte[]? baseline)
+  {
+    if (MatchesBaseline(bytes, baseline)) return;
+    if (bytes is null)
+    {
+      CheckBaseline(); SettingsStore.EnsureNoReparsePoints(path); File.Delete(path); baseline = null;
+      return;
+    }
+    if (bytes.Length is <= 0 or > MaximumBytes) throw new InvalidDataException("参数文件超过大小限制，未保存修改。");
+    var directory = Path.GetDirectoryName(path)!;
+    SettingsStore.EnsureNoReparsePoints(directory); Directory.CreateDirectory(directory);
+    SettingsStore.EnsureNoReparsePoints(directory);
+    var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+    var created = false;
     try
     {
-      using var stream = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+      using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+      { created = true; file.Write(bytes); file.Flush(flushToDisk: true); }
+      CheckBaseline();
+      SettingsStore.EnsureNoReparsePoints(temporary);
+      File.Move(temporary, path, overwrite: baseline is not null);
+      created = false;
+      baseline = SHA256.HashData(bytes);
+    }
+    finally
+    {
+      if (created && File.Exists(temporary)) { SettingsStore.EnsureNoReparsePoints(temporary); File.Delete(temporary); }
+    }
+  }
+  private static byte[]? ReadExisting(string path)
+  {
+    SettingsStore.EnsureNoReparsePoints(path);
+    try
+    {
+      using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
       if (stream.Length is <= 0 or > MaximumBytes) throw new InvalidDataException("壁纸参数文件为空或过大，已保留原文件。");
       var bytes = new byte[(int)stream.Length]; stream.ReadExactly(bytes);
       if (stream.ReadByte() != -1) throw new IOException("读取期间壁纸参数文件发生变化。");

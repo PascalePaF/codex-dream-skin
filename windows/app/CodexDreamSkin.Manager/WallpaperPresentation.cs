@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace CodexDreamSkin.Manager;
 
@@ -18,6 +19,14 @@ internal sealed record WallpaperPresentation(int RevealPercent, WallpaperFitMode
   public double ZoomPercent { get; init; } = 100;
   public double OffsetXPercent { get; init; }
   public double OffsetYPercent { get; init; }
+  internal const double MaximumCropPercent = 45;
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public double CropLeftPercent { get; init; }
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public double CropRightPercent { get; init; }
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public double CropTopPercent { get; init; }
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public double CropBottomPercent { get; init; }
+  internal bool HasManualCrop => CropLeftPercent != 0 || CropRightPercent != 0 || CropTopPercent != 0 || CropBottomPercent != 0;
+  internal WallpaperPresentation WithoutManualCrop() => !HasManualCrop ? this : this with
+    { CropLeftPercent = 0, CropRightPercent = 0, CropTopPercent = 0, CropBottomPercent = 0 };
   public double Exposure { get; init; }
   public int Temperature { get; init; }
   public int Tint { get; init; }
@@ -47,6 +56,10 @@ internal sealed record WallpaperPresentation(int RevealPercent, WallpaperFitMode
     Range(ZoomPercent, 25, 300, nameof(ZoomPercent));
     Range(OffsetXPercent, -100, 100, nameof(OffsetXPercent));
     Range(OffsetYPercent, -100, 100, nameof(OffsetYPercent));
+    Range(CropLeftPercent, 0, MaximumCropPercent, nameof(CropLeftPercent));
+    Range(CropRightPercent, 0, MaximumCropPercent, nameof(CropRightPercent));
+    Range(CropTopPercent, 0, MaximumCropPercent, nameof(CropTopPercent));
+    Range(CropBottomPercent, 0, MaximumCropPercent, nameof(CropBottomPercent));
     Range(Exposure, -5, 5, nameof(Exposure));
     Range(Temperature, -100, 100, nameof(Temperature));
     Range(Tint, -100, 100, nameof(Tint));

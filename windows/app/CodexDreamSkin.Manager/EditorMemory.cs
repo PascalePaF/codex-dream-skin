@@ -31,7 +31,7 @@ internal sealed class EditorMemory
     PropertyNamingPolicy = JsonNamingPolicy.CamelCase, MaxDepth = 8,
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
     TypeInfoResolver = new DefaultJsonTypeInfoResolver { Modifiers =
-      { info => { foreach (var field in info.Properties) field.IsRequired = true; } } }
+      { info => { foreach (var field in info.Properties) field.IsRequired = !WallpaperPresentationStorage.IsOptionalCropField(info.Type, field.Name); } } }
   };
 
   internal static bool ValidName(string? name) =>
@@ -40,7 +40,7 @@ internal sealed class EditorMemory
     id is { Length: >= 1 and <= 128 } && !id.Any(char.IsControl) && !string.IsNullOrWhiteSpace(id);
   private static InvalidDataException Invalid() => new("壁纸草稿和预设文件无效，已保留原文件。");
 
-  internal static EditorMemory Load(byte[]? bytes)
+  internal static EditorMemory Load(byte[]? bytes, WallpaperCropSet? crops = null)
   {
     var memory = new EditorMemory();
     if (bytes is null) return memory;
@@ -80,17 +80,37 @@ internal sealed class EditorMemory
         memory.PlaylistTimings[id] = new WallpaperGroupPlaylist { Mode = value.Mode,
           IntervalSeconds = WallpaperGroupPlaylist.ResolveInterval(value.Mode, value.Seconds, value.Loop, value.Shuffle) };
       }
+      if (crops?.HasRows == true)
+      {
+        if (memory.CustomDefault is not null) memory.CustomDefault = crops.Restore(memory.CustomDefault);
+        MapCrops(memory.Drafts, crops.Restore);
+        MapCrops(memory.Presets, crops.Restore);
+      }
       return memory;
     }
     catch (Exception error) when (error is JsonException or ArgumentException or FormatException or OverflowException)
     { throw Invalid(); }
   }
 
-  internal static byte[] Encode(Snapshot snapshot)
+  // Use a stable order independent of the editor dictionaries' insertion
+  // history. The snapshot owns its copies, never mutate the live editor.
+  private static void MapCrops(Dictionary<string, WallpaperPresentation> items, Func<WallpaperPresentation, WallpaperPresentation> map)
+  {
+    foreach (var key in items.Keys.Order(StringComparer.Ordinal).ToArray()) items[key] = map(items[key]);
+  }
+  internal static byte[] Encode(Snapshot snapshot, WallpaperCropSet? crops = null)
   {
     if (snapshot.Drafts.Count > WallpaperLibraryState.MaximumItems || snapshot.Presets.Count > MaxPresets ||
         snapshot.PlaylistTimings.Count > WallpaperLibraryState.MaximumGroups + 3)
       throw new InvalidDataException("壁纸草稿或预设数量超过上限，已保留原文件。");
+    if (crops is not null && (snapshot.CustomDefault?.HasManualCrop == true ||
+        snapshot.Drafts.Values.Any(v => v.HasManualCrop) || snapshot.Presets.Values.Any(v => v.HasManualCrop)))
+    {
+      snapshot = snapshot with { Drafts = new(snapshot.Drafts), Presets = new(snapshot.Presets),
+        CustomDefault = snapshot.CustomDefault is null ? null : crops.Capture(snapshot.CustomDefault) };
+      MapCrops(snapshot.Drafts, crops.Capture);
+      MapCrops(snapshot.Presets, crops.Capture);
+    }
     return JsonSerializer.SerializeToUtf8Bytes(snapshot, Options);
   }
 }

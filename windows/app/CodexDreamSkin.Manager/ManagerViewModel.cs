@@ -193,6 +193,46 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     get => _draft.OffsetYPercent;
     set => SetDraft(_draft with { OffsetYPercent = value });
   }
+  public double CropLeftPercent
+  {
+    get => _draft.CropLeftPercent;
+    set => SetDraft(_draft with { CropLeftPercent = value });
+  }
+  public double CropRightPercent
+  {
+    get => _draft.CropRightPercent;
+    set => SetDraft(_draft with { CropRightPercent = value });
+  }
+  public double CropTopPercent
+  {
+    get => _draft.CropTopPercent;
+    set => SetDraft(_draft with { CropTopPercent = value });
+  }
+  public double CropBottomPercent
+  {
+    get => _draft.CropBottomPercent;
+    set => SetDraft(_draft with { CropBottomPercent = value });
+  }
+  public bool HasManualCrop => _draft.HasManualCrop;
+  public string FitPreviewHint => FitMode switch
+  {
+    WallpaperFitMode.Fill => "等比铺满窗口，超出窗口的部分会被裁掉。",
+    WallpaperFitMode.SmartFill when HasManualCrop => "按手动裁切的范围等比铺满，已暂停自动识别黑边。",
+    WallpaperFitMode.SmartFill => "先尝试识别并去除素材黑边，再等比铺满窗口。",
+    WallpaperFitMode.MirrorFit when HasManualCrop => "手动裁切后用镜像延展画面边缘，已暂停自动识别黑边。",
+    WallpaperFitMode.MirrorFit => "先尝试去除素材黑边，再用镜像延展画面边缘。",
+    WallpaperFitMode.Fit => "等比适应窗口，画面比例不同时会留边。",
+    WallpaperFitMode.Stretch => "沿两个方向拉伸到窗口大小，画面比例可能改变。",
+    WallpaperFitMode.Center => "按原始像素居中，超出窗口的部分不可见。",
+    WallpaperFitMode.Tile => "按原始像素重复排列画面。",
+    _ => ""
+  };
+  internal void ResetManualCrop()
+  {
+    if (!CanEditParameters || !HasManualCrop) return;
+    FinishSettingsEdit();
+    SetDraft(_draft.WithoutManualCrop(), notifyAll: true);
+  }
   public int Brightness
   {
     get => _draft.Brightness;
@@ -285,10 +325,16 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     if (next == _draft) return;
     try { next.Validate(); }
     catch (ArgumentException error) { Changed(property); ReportError(error); return; }
+    var fitChanged = _draft.Fit != next.Fit || _draft.HasManualCrop != next.HasManualCrop;
     CurrentSettingsHistory?.Set(next);
     _draft = next;
     if (remember) RememberEditedParameters();
-    if (notifyAll) NotifyPresentationProperties(); else Changed(property);
+    if (notifyAll) NotifyPresentationProperties();
+    else
+    {
+      Changed(property);
+      if (fitChanged) { Changed(nameof(HasManualCrop)); Changed(nameof(FitPreviewHint)); }
+    }
     DraftChanged(); NotifySettingsHistory();
   }
   public void ResetAdvancedSettings()
@@ -398,7 +444,8 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   private void NotifyPresentationProperties()
   {
     foreach (var name in new[] { nameof(RevealPercent), nameof(FitMode), nameof(DisplayMode), nameof(DisplayExplanation), nameof(RevealWarning), nameof(MediaMode), nameof(MediaModeAvailable), nameof(MediaModeHint), nameof(ZoomPercent),
-      nameof(OffsetXPercent), nameof(OffsetYPercent), nameof(Brightness), nameof(Contrast),
+      nameof(OffsetXPercent), nameof(OffsetYPercent), nameof(HasManualCrop), nameof(FitPreviewHint), nameof(CropLeftPercent), nameof(CropRightPercent),
+      nameof(CropTopPercent), nameof(CropBottomPercent), nameof(Brightness), nameof(Contrast),
       nameof(Exposure), nameof(Temperature), nameof(Tint), nameof(Highlights), nameof(Shadows),
       nameof(Whites), nameof(Blacks), nameof(Vibrance),
       nameof(Saturation), nameof(Hue), nameof(Gamma), nameof(PlaybackSpeed), nameof(IsMuted),

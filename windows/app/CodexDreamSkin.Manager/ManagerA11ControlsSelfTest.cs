@@ -23,6 +23,7 @@ internal static class ManagerA11ControlsSelfTest
     try
     {
       using (var fixture = new Fixture(runtime, Path.Combine(directory, "buttons"))) ButtonHistory(fixture, report);
+      using (var fixture = new Fixture(runtime, Path.Combine(directory, "crop"))) CropHistory(fixture, report);
       using (var fixture = new Fixture(runtime, Path.Combine(directory, "drag"))) DragHistory(fixture, report);
       using (var fixture = new Fixture(runtime, Path.Combine(directory, "interrupt"))) InterruptedGesture(fixture, report);
       using (var fixture = new Fixture(runtime, Path.Combine(directory, "layout"))) FixedFooter(fixture, report);
@@ -72,6 +73,50 @@ internal static class ManagerA11ControlsSelfTest
     fixture.Panel.CancelEdits(); Require(!fixture.Panel.HasPendingTextEdit, "Panel cancellation retained pending text state.");
     fixture.AssertNoExternalWork();
     report.Add("PASS real VM undo/redo bindings, one history step per +/- click, disabled actions, hints and pending-text contract");
+  }
+
+  private static void CropHistory(Fixture fixture, List<string> report)
+  {
+    var model = fixture.Model;
+    var card = model.SelectedWallpaper;
+    var panel = fixture.Panel;
+    var picker = panel.CropFitSelector;
+    var reset = panel.ResetCropButton;
+    picker.BringIntoView(); Layout(fixture.Root);
+    Require(!reset.IsEnabled && picker.Items.Count == ManagerViewModel.FitChoices.Count &&
+      Equals(picker.SelectedValue, model.FitMode), "Fit and crop controls did not start with the current draft.");
+    model.ZoomPercent = 145; model.OffsetYPercent = -8; model.IsMuted = false; model.PlaybackSpeed = 1.25;
+    var before = model.DraftPresentation;
+    foreach (var mode in Enum.GetValues<WallpaperFitMode>())
+    {
+      picker.SetCurrentValue(Primitives.Selector.SelectedValueProperty, mode); Drain();
+      Require(model.DraftPresentation == before with { Fit = mode } && panel.FitPreviewHint.Text == model.FitPreviewHint &&
+        panel.FitPreviewHint.Text.Length > 0 && model.SelectedWallpaper == card, "Fit preview changed other parameters or selected media.");
+    }
+    model.FitMode = WallpaperFitMode.SmartFill; Drain();
+    var initial = model.DraftPresentation;
+    var autoHint = panel.FitPreviewHint.Text;
+    var left = fixture.Editor("CropLeftEditor"); left.BringIntoView(); Layout(fixture.Root);
+    var thumb = Thumb(left); Start(thumb); Delta(thumb, 13); Delta(thumb, 9); Complete(thumb); Drain();
+    var afterDrag = model.DraftPresentation;
+    Require(afterDrag.CropLeftPercent > 0 && afterDrag.CropLeftPercent % .5 == 0 && reset.IsEnabled &&
+      panel.FitPreviewHint.Text != autoHint, "Manual crop did not take over from automatic edges.");
+    Click(fixture.Undo); Drain();
+    Require(model.DraftPresentation == initial && !reset.IsEnabled && panel.FitPreviewHint.Text == autoHint,
+      "A crop gesture did not undo as a single edit.");
+    Click(fixture.Redo); Drain(); Require(model.DraftPresentation == afterDrag, "Crop drag redo changed placement.");
+    model.CropRightPercent = 45; model.CropTopPercent = 12.5; model.CropBottomPercent = 3;
+    var crop = model.DraftPresentation;
+    Click(reset); Drain();
+    Require(model.DraftPresentation == initial && !reset.IsEnabled && !model.HasManualCrop, "Reset affected unrelated parameters.");
+    Click(fixture.Undo); Drain();
+    Require(model.DraftPresentation == crop && reset.IsEnabled, "One undo failed to restore all four sides.");
+    model.SelectedWallpaper = fixture.OtherWallpaper; Drain();
+    Require(model.DraftPresentation == WallpaperPresentation.Default && !reset.IsEnabled && !model.CanUndo, "Crop leaked to another wallpaper.");
+    model.SelectedWallpaper = card; Drain(); Click(fixture.Redo); Drain();
+    Require(model.DraftPresentation == initial && !reset.IsEnabled, "Reselecting the wallpaper lost crop history.");
+    fixture.AssertNoExternalWork();
+    report.Add("PASS seven fit previews, grouped crop drag, one-step four-edge reset, per-wallpaper history and unchanged playback");
   }
 
   private static void DragHistory(Fixture fixture, List<string> report)
@@ -171,7 +216,7 @@ internal static class ManagerA11ControlsSelfTest
       Require(!otherEditor.IsEditingGesture && fixture.EditStarts == fixture.EditEnds, name + " was omitted from bulk gesture completion.");
     }
     fixture.AssertNoExternalWork();
-    report.Add("PASS active Thumb.CancelDrag before undo/selection change, idempotent completion, late-event isolation and all 17 editors terminated");
+    report.Add("PASS active Thumb.CancelDrag before undo/selection change, idempotent completion, late-event isolation and all 21 editors terminated");
   }
 
   private static void FixedFooter(Fixture fixture, List<string> report)
@@ -219,12 +264,12 @@ internal static class ManagerA11ControlsSelfTest
       Render(fixture, "codex-a11-controls-" + (light ? "light" : "dark") + "-150dpi-top.png");
     }
     fixture.AssertNoExternalWork();
-    report.Add("PASS separate fixed footer at every scroll position, all 17 rows and Reset reachable, 320x440 DIP dark/light at 150%, rendered footer pixels");
+    report.Add("PASS separate fixed footer at every scroll position, all 21 rows and Reset reachable, 320x440 DIP dark/light at 150%, rendered footer pixels");
   }
 
   private static readonly string[] EditorNames = { "TemperatureEditor", "TintEditor", "ExposureEditor", "BrightnessEditor", "ContrastEditor",
     "HighlightsEditor", "ShadowsEditor", "WhitesEditor", "BlacksEditor", "GammaEditor", "VibranceEditor", "SaturationEditor", "HueEditor",
-    "ZoomEditor", "OffsetXEditor", "OffsetYEditor", "SpeedEditor" };
+    "ZoomEditor", "OffsetXEditor", "OffsetYEditor", "CropLeftEditor", "CropRightEditor", "CropTopEditor", "CropBottomEditor", "SpeedEditor" };
   private static Primitives.Thumb Thumb(DraftNumberSlider editor)
   {
     editor.Slider.ApplyTemplate();

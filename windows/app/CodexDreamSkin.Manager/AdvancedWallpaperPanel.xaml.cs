@@ -19,9 +19,11 @@ public partial class AdvancedWallpaperPanel : System.Windows.Controls.UserContro
   public AdvancedWallpaperPanel()
   {
     InitializeComponent();
+    CropFitSelector.ItemsSource = ManagerViewModel.FitChoices;
     _editors = new[] { TemperatureEditor, TintEditor, ExposureEditor, BrightnessEditor, ContrastEditor,
       HighlightsEditor, ShadowsEditor, WhitesEditor, BlacksEditor, GammaEditor, VibranceEditor,
-      SaturationEditor, HueEditor, ZoomEditor, OffsetXEditor, OffsetYEditor, SpeedEditor };
+      SaturationEditor, HueEditor, ZoomEditor, OffsetXEditor, OffsetYEditor,
+      CropLeftEditor, CropRightEditor, CropTopEditor, CropBottomEditor, SpeedEditor };
     foreach (var editor in _editors)
     {
       editor.ValidationFailed += (_, message) => ValidationFailed?.Invoke(this, message);
@@ -41,6 +43,12 @@ public partial class AdvancedWallpaperPanel : System.Windows.Controls.UserContro
   }
   private void OnReset(object sender, RoutedEventArgs args)
   { CancelEdits(); ResetRequested?.Invoke(this, EventArgs.Empty); }
+  private void OnResetCrop(object sender, RoutedEventArgs args)
+  {
+    if (DataContext is not ManagerViewModel model || !CommitEdits()) return;
+    EndEditingGestures();
+    model.ResetManualCrop();
+  }
   private void OnCopyLook(object sender, RoutedEventArgs args) => CopyLookRequested?.Invoke(this, EventArgs.Empty);
   private void OnPasteLook(object sender, RoutedEventArgs args) => PasteLookRequested?.Invoke(this, EventArgs.Empty);
   private void OnPlaylistRequested(object sender, RoutedEventArgs args) => PlaylistRequested?.Invoke(this, EventArgs.Empty);

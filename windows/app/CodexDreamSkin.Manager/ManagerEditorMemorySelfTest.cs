@@ -49,7 +49,7 @@ internal static class ManagerEditorMemorySelfTest
       vm.Temperature = 28; committed = vm.DraftPresentation;
       f.Host.Hold(); var applying = vm.ApplyAsync(); Pump(f.Host.Entered.WaitAsync(TimeSpan.FromSeconds(8)));
       vm.UndoSettings(); Check(vm.DraftPresentation == baseline);
-      vm.SelectedWallpaper = f.B; vm.PlaybackSpeed = 1.5; vm.Blacks = -27;
+      vm.SelectedWallpaper = f.B; vm.PlaybackSpeed = 1.5; vm.Blacks = -27; vm.CropRightPercent = 11.5;
       f.Host.Release(); Pump(applying);
       Check(f.Host.Presentation == committed && f.ReadProfiles()[f.A.Key] == committed && f.ReadProfiles().Count == 1);
       vm.SelectedWallpaper = f.A;
@@ -93,10 +93,10 @@ internal static class ManagerEditorMemorySelfTest
       Pump(f.Initialize()); var vm = f.Model;
       vm.SelectedWallpaper = f.A; vm.Temperature = -12; Pump(vm.ApplyAsync());
       vm.SelectedWallpaper = f.C; vm.SelectedWallpaper = f.B;
-      vm.Temperature = 52; vm.RevealPercent = 34; vm.PauseOnBattery = true; warm = vm.DraftPresentation;
+      vm.Temperature = 52; vm.RevealPercent = 34; vm.PauseOnBattery = true; vm.CropTopPercent = 12.5; warm = vm.DraftPresentation;
       Check(vm.SaveParameterPreset(" Warm ", false) && !vm.SaveParameterPreset("warm", false));
       Check(!vm.SaveParameterPreset(new string('长', 33), false) && !vm.SaveParameterPreset("  ", false));
-      vm.Temperature = -20; vm.ZoomPercent = 126; custom = vm.DraftPresentation;
+      vm.Temperature = -20; vm.ZoomPercent = 126; vm.CropLeftPercent = .5; custom = vm.DraftPresentation;
       Check(vm.SaveParameterPreset("冷色", false) && vm.ParameterPresetNames.Count == 2);
       vm.SetDefaultParameters(); vm.SelectedWallpaper = f.C;
       Check(vm.DraftPresentation == custom && vm.HasCustomDefault && !vm.CanUndo);
@@ -106,6 +106,10 @@ internal static class ManagerEditorMemorySelfTest
       vm.UseDefaultParameters(); Check(vm.DraftPresentation == custom); vm.RestoreParameters();
       Check(f.Host.Requests == 1 && f.ReadProfiles().Count == 1 && f.Host.Presentation.Temperature == -12);
     }
+    var legacyBytes = File.ReadAllBytes(Path.Combine(root, "native", EditorMemory.FileName));
+    var legacy = EditorMemory.Load(legacyBytes);
+    Check(legacy.CustomDefault == custom.WithoutManualCrop() && legacy.Presets["Warm"] == warm.WithoutManualCrop() &&
+      !System.Text.Encoding.UTF8.GetString(legacyBytes).Contains("\"cropTopPercent\":", StringComparison.Ordinal));
     using (var f = new Fixture(runtime, root))
     {
       Pump(f.Initialize()); var vm = f.Model; vm.SelectedWallpaper = f.C;
