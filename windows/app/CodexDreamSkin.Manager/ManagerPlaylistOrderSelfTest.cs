@@ -86,6 +86,21 @@ internal static class ManagerPlaylistOrderSelfTest
       report.Add("PASS name loop A B C D repeated in order across two laps despite a metadata and sort change");
       model.StopPlaylist();
       CheckOrder(LibrarySortOrder.Name, names);
+      // A transient null from WPF must preserve the user selection. Exercise the
+      // unselected start before any Choose call instead of trying to clear a draft.
+      Require(model.SelectedWallpaper is null, "Expected a genuinely unselected preview.");
+      model.PlaylistMode = PlaylistMode.ReverseOnce;
+      model.PlaylistEntries.Single(row => row.Key == names[3]).Included = false;
+      Require(model.PlaybackStartLabel == "首张 · C" && model.PreviewGroupSummary.Contains("倒序"),
+        $"Reverse preview did not start from the last checked member: {model.PlaybackStartLabel} / {model.PreviewGroupSummary}");
+      host.Played.Clear();
+      Pump(model.ApplyPreviewAsync());
+      Require(model.ActivePlaybackSummary.Contains("倒序播放一次") && model.ActivePlaybackSummary.Contains("名称") &&
+        store.Load().GroupPlaylists[group.Id].Mode == PlaylistMode.ReverseOnce, "The active or saved reverse mode was incorrect.");
+      Next(); Next(); Next();
+      Require(!model.PlaylistRunning && host.Played.SequenceEqual(names.Take(3).Reverse()) &&
+        model.Wallpapers.Single(c => c.IsCurrent).Key == names[0], "Reverse once replayed, skipped or removed the final frame.");
+      model.SelectPlaylistMembers(true);
       void Choose(string path) => model.SelectedWallpaper = model.Wallpapers.Single(c => c.Key == path);
       void Start(PlaylistMode mode, string path)
       {
@@ -113,18 +128,7 @@ internal static class ManagerPlaylistOrderSelfTest
       Require(host.Played.Count == 1 && model.PlaylistRunning, "Repeat One restarted the stream or advanced.");
       report.Add("PASS selected C plays C D stop, selected D stops at D, loop C D A B C D A, Repeat One stays on B");
       model.SelectedWallpaper = null;
-      model.PlaylistMode = PlaylistMode.ReverseOnce;
-      model.PlaylistEntries.Single(row => row.Key == names[3]).Included = false;
-      Require(model.PlaybackStartLabel == "首张 · C" && model.PreviewGroupSummary.Contains("倒序"),
-        "Reverse preview did not start from the last checked member.");
-      host.Played.Clear();
-      Pump(model.ApplyPreviewAsync());
-      Require(model.ActivePlaybackSummary.Contains("倒序播放一次") && model.ActivePlaybackSummary.Contains("名称") &&
-        store.Load().GroupPlaylists[group.Id].Mode == PlaylistMode.ReverseOnce, "The active or saved reverse mode was incorrect.");
-      Next(); Next(); Next();
-      Require(!model.PlaylistRunning && host.Played.SequenceEqual(names.Take(3).Reverse()) &&
-        model.Wallpapers.Single(c => c.IsCurrent).Key == names[0], "Reverse once replayed, skipped or removed the final frame.");
-      model.SelectPlaylistMembers(true);
+      Require(model.SelectedWallpaper?.Key == names[1], "A null from rebinding erased the selected start.");
       Start(PlaylistMode.ReverseOnce, names[1]);
       Next(); Next();
       Require(!model.PlaylistRunning && host.Played.SequenceEqual(new[] { names[1], names[0] }), "Reverse once ignored B or wrapped past A.");
