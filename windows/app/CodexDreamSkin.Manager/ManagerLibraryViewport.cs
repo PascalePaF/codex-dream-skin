@@ -77,7 +77,11 @@ public partial class ManagerWindow
       var bounds = Bounds(index);
       if (bounds.IsEmpty || WallpaperItems.Items[index] is not WallpaperCard card) continue;
       if (bounds.Top > nearby.Bottom) break;
-      if (nearby.IntersectsWith(bounds)) candidates.Add((card, visible.IntersectsWith(bounds), Math.Abs(bounds.Top + bounds.Height / 2 - height / 2)));
+      if (!nearby.IntersectsWith(bounds)) continue;
+      if (WallpaperItems.ItemContainerGenerator.ContainerFromIndex(index) is FrameworkElement item &&
+          !ResponsiveWallpaperPanel.GetCardReady(item))
+        ResponsiveWallpaperPanel.SetCardReady(item, true);
+      candidates.Add((card, visible.IntersectsWith(bounds), Math.Abs(bounds.Top + bounds.Height / 2 - height / 2)));
     }
     _viewModel.PrioritizeWallpaperThumbnails(candidates.OrderByDescending(value => value.Visible).ThenBy(value => value.Distance)
       .Take(96).Select(value => value.Card).ToArray());

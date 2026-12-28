@@ -108,6 +108,18 @@ internal static class ManagerWallpaperLooksSelfTest
         Check(locate.IsEnabled && locate.ActualWidth >= 60 && position.X >= 0 && position.Y == original.Y &&
           position.X + locate.ActualWidth < original.X && original.X + window.CompareOriginalButton.ActualWidth <= window.SmallPreviewContent.ActualWidth + 1,
           $"Locate button clipped or misplaced at width {width}.");
+        var scroll = window.PreviewBodyScroll;
+        var header = window.PreviewHeader;
+        var advanced = window.AdvancedToggleButton.TranslatePoint(new Wpf.Point(), window.SmallPreviewContent);
+        var frame = window.SmallPreviewFrame.TranslatePoint(new Wpf.Point(), window.SmallPreviewContent);
+        scroll.ScrollToEnd(); Drain(); Layout(width, "codex-looks-scrolled");
+        Check(scroll.VerticalOffset > 0 && window.SmallPreviewFrame.TranslatePoint(new Wpf.Point(), window.SmallPreviewContent).Y < frame.Y &&
+              window.LocateCurrentButton.TranslatePoint(new Wpf.Point(), window.SmallPreviewContent) == position &&
+              window.CompareOriginalButton.TranslatePoint(new Wpf.Point(), window.SmallPreviewContent) == original &&
+              window.AdvancedToggleButton.TranslatePoint(new Wpf.Point(), window.SmallPreviewContent) == advanced &&
+              header.ActualHeight <= scroll.TranslatePoint(new Wpf.Point(), window.SmallPreviewContent).Y,
+          $"Sticky preview commands moved or overlapped the body at width {width}.");
+        scroll.ScrollToVerticalOffset(0); Drain(); Layout(width, "codex-looks-restored");
       }
       model.SelectedGroup = model.Groups.Single(group => group.Id == second.Id);
       Pump(model.ReloadLibraryAsync()); model.SelectedWallpaper = Card("C"); model.Brightness = 17;

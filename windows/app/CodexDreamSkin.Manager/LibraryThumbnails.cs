@@ -79,9 +79,12 @@ internal sealed class LibraryThumbnails(WallpaperThumbnailCache cache, IReadOnly
     return true;
   }
 
-  internal void Warm(CancellationToken token)
+  internal void Warm(CancellationToken token, bool resetViewport = false)
   {
     if (_disposed) return;
+    // The view scrolls a new group to the top. Never spend its first frame
+    // warming cards near a previous scroll position shared by both groups.
+    if (resetViewport) _nearest = [];
     if (_nearest.Length > 0)
     {
       var retained = page.ToHashSet();

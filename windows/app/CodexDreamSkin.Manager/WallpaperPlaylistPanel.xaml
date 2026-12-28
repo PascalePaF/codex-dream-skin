@@ -14,16 +14,16 @@
         <TextBlock Text="分组播放" Style="{DynamicResource PanelHeading}"/>
       </DockPanel>
       <StackPanel Grid.Row="1" IsEnabled="{Binding CanEditPlaylist}">
-        <TextBlock Text="播放方式" Style="{DynamicResource FieldLabel}"/>
-        <ComboBox x:Name="ModeSelector" ItemsSource="{Binding PlaybackOrders}" IsSynchronizedWithCurrentItem="False" DisplayMemberPath="Label" SelectedValuePath="Value" AutomationProperties.Name="播放方式"
+        <TextBlock Text="播放顺序" Style="{DynamicResource FieldLabel}" Margin="0,0,0,5"/>
+        <ComboBox x:Name="ModeSelector" ItemsSource="{Binding PlaybackOrders}" IsSynchronizedWithCurrentItem="False" ItemTemplate="{DynamicResource PlaybackOrderTemplate}" SelectedValuePath="Value" AutomationProperties.Name="播放顺序"
                   SelectedValue="{Binding PlaylistMode, Mode=TwoWay}"/>
         <local:PlaylistIntervals x:Name="GroupInterval" Margin="0,0,0,9"/>
       </StackPanel>
       <Border Grid.Row="2" Height="1" Background="{DynamicResource LineBrush}" Margin="0,2,0,10"/>
       <DockPanel Grid.Row="3" Margin="0,0,0,6">
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" IsEnabled="{Binding CanEditPlaylist}">
-          <Button Content="全选" Click="OnAll" MinHeight="27" Padding="5,2" FontSize="12"/>
-          <Button Content="清空" Click="OnNone" MinHeight="27" Padding="5,2" FontSize="12" Margin="4,0,0,0"/>
+          <Button Content="全选" Click="OnAll" MinHeight="27" Padding="7,2" FontSize="12" Style="{DynamicResource QuietButton}" Foreground="{DynamicResource BrandTextBrush}"/>
+          <Button Content="清空" Click="OnNone" MinHeight="27" Padding="7,2" FontSize="12" Style="{DynamicResource QuietButton}" Margin="4,0,0,0"/>
         </StackPanel>
         <TextBlock Text="{Binding PlaylistGroupName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
       </DockPanel>

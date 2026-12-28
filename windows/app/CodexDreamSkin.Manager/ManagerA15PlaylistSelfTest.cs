@@ -278,8 +278,16 @@ internal static class ManagerA15PlaylistSelfTest
         !window.ApplyButton.IsEnabled, "The single-wallpaper default or group selector was unavailable.");
       Choose(first.Id);
       Check(model.SelectedGroup?.Id == first.Id && model.PlaylistEntries.Count == 2 &&
-        window.QuickOrderSelector.Items.Count == 4 && window.ApplyButton.Content as string == "应用播放",
+        window.ApplyButton.Content as string == "应用播放",
         "The preview group did not move both selectors to the same library group.");
+      PlaybackOrderChoice[] choices = [
+        new(PlaylistMode.Shuffle, "随机播放"), new(PlaylistMode.Loop, "顺序播放"),
+        new(PlaylistMode.ReverseLoop, "倒序播放"), new(PlaylistMode.RepeatOne, "单个循环"),
+        new(PlaylistMode.Sequential, "顺序播放一次"), new(PlaylistMode.ReverseOnce, "倒序播放一次")
+      ];
+      Check(window.QuickOrderSelector.Items.Cast<PlaybackOrderChoice>().SequenceEqual(choices) &&
+        panel.ModeSelector.Items.Cast<PlaybackOrderChoice>().SequenceEqual(choices),
+        "Preview and group playback must offer the same six modes in display order.");
       model.SelectPlaylistMembers(true);
       model.CommitPlaylistInterval("120");
       model.CommitMemberInterval(model.PlaylistEntries[0], "");
@@ -296,6 +304,12 @@ internal static class ManagerA15PlaylistSelfTest
       Check(model.CanApplyPreview && panel.IntervalEditor.Text == "7 天",
         "A boundary time or shared field was unavailable.");
       window.SetAdvancedOpen(true); window.SetPlaylistOpen(true); Pump(model.PlaylistListingReady); Drain();
+      Order(PlaylistMode.ReverseLoop);
+      Check(panel.ModeSelector.SelectedValue is PlaylistMode.ReverseLoop, "Group selector lost the reverse loop draft.");
+      panel.ModeSelector.SetCurrentValue(Controls.Primitives.Selector.SelectedValueProperty, PlaylistMode.ReverseOnce); Drain();
+      Check(window.QuickOrderSelector.SelectedValue is PlaylistMode.ReverseOnce && host.Played.Count == count,
+        "Reverse once was not shared with preview, or changing the draft started playback.");
+      Order(PlaylistMode.Loop);
       Enter(panel.IntervalEditor, "30 秒");
       Check(intervals.IntervalEditor.Text == "30 秒" && host.Played.Count == count &&
         Saved().GroupPlaylists[first.Id].LoopIntervalSeconds is null, "A draft started playback, persisted or failed to synchronize.");
@@ -308,7 +322,7 @@ internal static class ManagerA15PlaylistSelfTest
         applied.LoopIntervalSeconds is null && applied.ShuffleIntervalSeconds is null && !model.IsPlaylistChoicePending,
         "One click with no selected card did not start the configured group.");
       Order(PlaylistMode.Shuffle);
-      Check(intervals.IntervalEditor.Text == "30 秒" && model.ActivePlaybackSummary.Contains("循环") &&
+      Check(intervals.IntervalEditor.Text == "30 秒" && model.ActivePlaybackSummary.Contains("顺序播放 ·") &&
         model.PreviewGroupSummary.Contains("待应用"), "An edit changed the running mode or lost the shared duration.");
       Enter(intervals.IntervalEditor, "45 秒");
       Advance(29); Check(host.Played.Count == count, "Loop advanced early.");
@@ -374,7 +388,7 @@ internal static class ManagerA15PlaylistSelfTest
         SavedFor(1)?.Brightness == 31 && model.Brightness == 32,
         "Direct Apply did not isolate the submitted member, another member's draft and edits made during Apply.");
       Drain();
-      Check(window.ActivePlaybackLabel.Text.Contains("循环") && model.Wallpapers.Single(c => c.IsCurrent).Key == paths[1],
+      Check(window.ActivePlaybackLabel.Text.Contains("顺序播放 ·") && model.Wallpapers.Single(c => c.IsCurrent).Key == paths[1],
         "Active member badge or active playback label failed to follow the accepted selection.");
       RenderPlaylist(view, new Wpf.Size(1260, 920), "codex-start-at-selection");
       Click(window.QuickStopButton); Drain();
@@ -512,6 +526,7 @@ internal static class ManagerA15PlaylistSelfTest
     using (var editor = Open())
     {
       editor.PreviewPlaybackGroupId = second; Pump(editor.PlaylistListingReady);
+      editor.PlaylistMode = PlaylistMode.ReverseOnce;
       Check(editor.CommitPlaylistInterval("41"), "Could not edit the second group's default.");
       editor.PreviewPlaybackGroupId = first; Pump(editor.PlaylistListingReady);
       editor.PlaylistMode = PlaylistMode.Shuffle;
@@ -531,7 +546,8 @@ internal static class ManagerA15PlaylistSelfTest
       Check(editor.PlaylistDetailInterval == "75 秒", "An unapplied individual duration replaced the last saved duration.");
       editor.DiscardPlaylistDraft();
       editor.PreviewPlaybackGroupId = second; Pump(editor.PlaylistListingReady);
-      Check(editor.PlaylistIntervalText == "41 秒" && editor.HasPlaylistChanges, "Discard removed a different group's edits.");
+      Check(editor.PlaylistMode == PlaylistMode.ReverseOnce && editor.PlaylistIntervalText == "41 秒" &&
+        editor.HasPlaylistChanges, "Restart or discard removed a different group's reverse draft.");
       editor.PreviewPlaybackGroupId = "";
     }
     using (var editor = Open())

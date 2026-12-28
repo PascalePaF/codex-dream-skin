@@ -256,8 +256,47 @@ internal static class ManagerPlaybackHandoffSelfTest
       var restored = new PlaylistOrder(PlaylistMode.Shuffle, null, Random.Shared);
       restored.Resume(first, sequence.RemainingKeys);
       Require(restored.Next(paths) == sequence.Next(paths) && restored.Next(paths) == sequence.Next(paths), "Lost shuffle order.");
+      foreach (var mode in new[] { PlaylistMode.ReverseLoop, PlaylistMode.ReverseOnce })
+      {
+        ManagerPlaybackHandoff reverse;
+        host = new FixtureHost();
+        using (var model = Open(host))
+        {
+          Pump(model.InitializeAsync());
+          model.PreviewPlaybackGroupId = group.Id;
+          model.SortOrder = LibrarySortOrder.Name;
+          Pump(model.ReloadLibraryAsync()); Pump(model.PlaylistListingReady);
+          model.SelectedWallpaper = model.Wallpapers.Single(card => card.Key == paths[2]);
+          model.PlaylistMode = mode;
+          model.CommitPlaylistInterval("30");
+          Pump(model.ApplyPreviewAsync());
+          clock.Advance(7);
+          Require(model.PlaylistRunning && model.ReserveUpdate(), "Unable to stage reverse playback.");
+          reverse = ManagerPlaybackHandoff.Claim(Stage(model.SaveUpdatePlayback(Ticket())), install);
+          Require(reverse.Queue is { } queue && queue.Members.SequenceEqual(paths.Select(ManagerPlaybackHandoff.Key)) &&
+            queue.Remaining.SequenceEqual(paths.Take(2).Reverse().Select(ManagerPlaybackHandoff.Key)),
+            "The snapshot mixed up library order and the unplayed reverse tail.");
+          model.ReleaseUpdateReservation();
+        }
+        host = new FixtureHost();
+        using (var model = Open(host))
+        {
+          Pump(model.InitializeAsync()); Pump(model.RestoreUpdatePlaybackAsync(reverse, default));
+          Require(model.PlaylistRunning && model.ActivePlaylistRemaining == TimeSpan.FromSeconds(23),
+            "Reverse handoff restarted the timer or dropped the group.");
+          clock.Advance(23); Pump(model.TickPlaylistAsync());
+          clock.Advance(30); Pump(model.TickPlaylistAsync());
+          Require(host.Played.SequenceEqual(paths.Reverse()), "An update reversed the remaining queue twice.");
+          clock.Advance(30); Pump(model.TickPlaylistAsync());
+          Require(mode == PlaylistMode.ReverseLoop
+            ? model.PlaylistRunning && host.Played.SequenceEqual(paths.Reverse().Append(paths[2]))
+            : !model.PlaylistRunning && host.Played.SequenceEqual(paths.Reverse()),
+            "A restored reverse queue lost its lap boundary.");
+          Pump(model.ThumbnailsReady);
+        }
+      }
       File.WriteAllText(Path.Combine(Path.GetTempPath(), "codex-playback-handoff.log"),
-        "PASS hidden draft, unchanged selection, single-use digest, tamper, identity, remaining 22 s, missing future member, shuffle, unsaved adjustment, paused state, changed source, decoder rollback and startup selection");
+        "PASS hidden draft, unchanged selection, single-use digest, tamper, identity, remaining 22 s, missing future member, shuffle, unsaved adjustment, paused state, changed source, decoder rollback, startup selection and both reverse modes");
     }
     finally
     {

@@ -291,6 +291,8 @@ internal static class ManagerA13ThumbnailSelfTest
         viewport.IntersectsWith(tile.TransformToAncestor(list).TransformBounds(new Wpf.Rect(tile.RenderSize)))).ToArray();
       Require(visible.Length > 0 && visible.All(card => card.Thumbnail is { IsFrozen: true }) &&
         model.Wallpapers.Any(card => card.Thumbnail is null), "A restored viewport skipped a visible row or retained the entire page.");
+      Require(visible.All(card => list.ItemContainerGenerator.ContainerFromItem(card) is Wpf.FrameworkElement item &&
+          ResponsiveWallpaperPanel.GetCardReady(item)), "A visible card still has the deferred template.");
     }
     report.Add("PASS restored offscreen WPF viewport matches full row scan at bottom, middle and top");
   }

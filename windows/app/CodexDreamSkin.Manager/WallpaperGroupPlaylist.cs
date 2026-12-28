@@ -3,7 +3,33 @@ using System.Text.Json.Serialization;
 
 namespace CodexDreamSkin.Manager;
 
-internal enum PlaylistMode { Loop, Sequential, Shuffle, RepeatOne }
+// Numeric values are part of transfers and update handoffs.
+// The order in the two pickers is independent of these identifiers.
+internal enum PlaylistMode { Loop = 0, Sequential = 1, Shuffle = 2, RepeatOne = 3, ReverseLoop = 4, ReverseOnce = 5 }
+
+internal static class PlaylistTraversal
+{
+  internal static bool IsReverse(this PlaylistMode mode) => mode is PlaylistMode.ReverseLoop or PlaylistMode.ReverseOnce;
+  internal static bool IsOrdered(this PlaylistMode mode) => mode is PlaylistMode.Loop or PlaylistMode.Sequential || mode.IsReverse();
+  internal static bool CyclesGroup(this PlaylistMode mode) => mode is PlaylistMode.Loop or PlaylistMode.ReverseLoop or PlaylistMode.Shuffle;
+
+  // A40 rejects the entire local file for any unknown enum value. On disk
+  // separate direction from the existing mode without changing values 0–3.
+  internal static PlaylistMode ForwardEquivalent(this PlaylistMode mode) => mode switch
+  {
+    PlaylistMode.ReverseLoop => PlaylistMode.Loop,
+    PlaylistMode.ReverseOnce => PlaylistMode.Sequential,
+    _ => mode
+  };
+
+  internal static PlaylistMode FromStorage(PlaylistMode stored, bool reverse) => (stored, reverse) switch
+  {
+    (PlaylistMode.Loop, true) => PlaylistMode.ReverseLoop,
+    (PlaylistMode.Sequential, true) => PlaylistMode.ReverseOnce,
+    (_, false) when !stored.IsReverse() => stored,
+    _ => throw new InvalidDataException("分组播放方向无效。")
+  };
+}
 
 internal sealed class WallpaperGroupPlaylist
 {
@@ -16,7 +42,15 @@ internal sealed class WallpaperGroupPlaylist
   public int? LoopIntervalSeconds { get; set; }
   [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
   public int? ShuffleIntervalSeconds { get; set; }
-  public PlaylistMode Mode { get; set; }
+  [JsonPropertyName("Mode")]
+  public PlaylistMode StoredMode { get; set; }
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+  public bool Reverse { get; set; }
+  internal PlaylistMode Mode
+  {
+    get => PlaylistTraversal.FromStorage(StoredMode, Reverse);
+    set { StoredMode = value.ForwardEquivalent(); Reverse = value.IsReverse(); }
+  }
   // Null includes the whole group when Apply is pressed. A running queue
   // keeps its submitted membership. An empty list selects no wallpapers.
   public List<string>? Members { get; set; }
@@ -115,6 +149,7 @@ internal sealed class PlaylistOrder(PlaylistMode mode, string? startKey, Random 
         if (eligible.Contains(key)) return key;
     }
     if (mode == PlaylistMode.Loop) return keys[0];
+    if (mode == PlaylistMode.ReverseLoop) return keys[^1];
     // Only a two-item shuffle has a known first pick before the next draw.
     if (mode == PlaylistMode.Shuffle && keys.Count == 2)
     {
@@ -131,6 +166,23 @@ internal sealed class PlaylistOrder(PlaylistMode mode, string? startKey, Random 
     _last = current;
     foreach (var key in remaining) _remaining.Enqueue(key);
   }
+
+  // Members stay in the submitted library sort. Only a fresh lap or a
+  // decoder rollback needs a traversal. Resume already receives the queue
+  // in playback order, including when an update interrupted a reverse lap.
+  private IEnumerable<string> Traverse(IReadOnlyList<string> keys, string? start)
+  {
+    var step = mode.IsReverse() ? -1 : 1;
+    for (var i = step < 0 ? keys.Count - 1 : 0; i >= 0 && i < keys.Count; i += step)
+    {
+      if (start is not null && !StringComparer.OrdinalIgnoreCase.Equals(start, keys[i])) continue;
+      start = null;
+      yield return keys[i];
+    }
+  }
+
+  internal void ResumeAtSurvivor(string current, IReadOnlyList<string> keys) =>
+    Resume(current, mode == PlaylistMode.Shuffle ? Array.Empty<string>() : Traverse(keys, current).Skip(1));
 
   public string? Next(IReadOnlyList<string> keys) => TakeNext(keys, null, _last);
 
@@ -161,7 +213,7 @@ internal sealed class PlaylistOrder(PlaylistMode mode, string? startKey, Random 
       _remaining.Enqueue(_remaining.Dequeue());
     while (_remaining.TryDequeue(out var next))
       if (eligible.Contains(next) && Available(next)) return _last = next;
-    if (_started && mode == PlaylistMode.Sequential) return null;
+    if (_started && !mode.CyclesGroup()) return null;
     _started = true;
     var start = first ? startKey : null;
     if (mode == PlaylistMode.Shuffle)
@@ -189,15 +241,12 @@ internal sealed class PlaylistOrder(PlaylistMode mode, string? startKey, Random 
     }
     else
     {
-      // Sequential ends at the last checked member. Loop picks up at the
-      // beginning on the next traversal, without repeating the selected tail.
-      var index = 0;
-      if (start is not null)
-        while (!StringComparer.OrdinalIgnoreCase.Equals(keys[index], start)) index++;
-      if (failed != null)
-        while (index < keys.Count && !Available(keys[index])) index++;
-      for (; index < keys.Count; index++) _remaining.Enqueue(keys[index]);
+      // Keep later slots even when the same video failed in the previous
+      // lap. Exclusions only apply to the first successful switch.
+      foreach (var key in Traverse(keys, start))
+        if (_remaining.Count > 0 || Available(key)) _remaining.Enqueue(key);
     }
-    return _last = _remaining.Dequeue();
+    if (!_remaining.TryDequeue(out var candidate)) return null;
+    return _last = candidate;
   }
 }

@@ -20,6 +20,10 @@ internal sealed class EditorMemory
   // A15 requires both legacy properties on disk, including when null. Preserve
   // that envelope for rollback while storing a single interval from now on.
   internal sealed record Timing(PlaylistMode Mode, int Seconds, int? Loop = null, int? Shuffle = null);
+  // A40 strictly checks every draft field, but ignores timing keys for
+  // absent groups. Custom group IDs cannot contain ':'. A downgrade can
+  // therefore drop just a pending reverse draft, never the entire editor.
+  private const string ReversePrefix = "reverse:";
   internal sealed record Snapshot(int SchemaVersion, WallpaperPresentation? CustomDefault,
     Dictionary<string, WallpaperPresentation> Drafts, Dictionary<string, WallpaperPresentation> Presets,
     string PreviewGroupId, Dictionary<string, Timing> PlaylistTimings);
@@ -73,12 +77,16 @@ internal sealed class EditorMemory
         if (value is null || !ValidName(name) || !memory.Presets.TryAdd(name, value)) throw Invalid();
         value.Validate();
       }
-      foreach (var (id, value) in state.PlaylistTimings)
+      foreach (var (key, value) in state.PlaylistTimings)
       {
-        if (!ValidGroup(id) || value is null || !Enum.IsDefined(value.Mode) ||
+        var reverse = key.StartsWith(ReversePrefix, StringComparison.Ordinal);
+        var id = reverse ? key[ReversePrefix.Length..] : key;
+        if (!ValidGroup(key) || !ValidGroup(id) || id.StartsWith(ReversePrefix, StringComparison.Ordinal) ||
+            memory.PlaylistTimings.ContainsKey(id) || value is null || !Enum.IsDefined(value.Mode) ||
             !WallpaperGroupPlaylist.ValidIntervals(value.Seconds, value.Loop, value.Shuffle)) throw Invalid();
-        memory.PlaylistTimings[id] = new WallpaperGroupPlaylist { Mode = value.Mode,
-          IntervalSeconds = WallpaperGroupPlaylist.ResolveInterval(value.Mode, value.Seconds, value.Loop, value.Shuffle) };
+        var mode = PlaylistTraversal.FromStorage(value.Mode, reverse);
+        memory.PlaylistTimings[id] = new WallpaperGroupPlaylist { Mode = mode,
+          IntervalSeconds = WallpaperGroupPlaylist.ResolveInterval(mode, value.Seconds, value.Loop, value.Shuffle) };
       }
       if (crops?.HasRows == true)
       {
@@ -111,6 +119,10 @@ internal sealed class EditorMemory
       MapCrops(snapshot.Drafts, crops.Capture);
       MapCrops(snapshot.Presets, crops.Capture);
     }
+    if (snapshot.PlaylistTimings.Values.Any(timing => timing.Mode.IsReverse()))
+      snapshot = snapshot with { PlaylistTimings = snapshot.PlaylistTimings.ToDictionary(
+        entry => entry.Value.Mode.IsReverse() ? ReversePrefix + entry.Key : entry.Key,
+        entry => entry.Value with { Mode = entry.Value.Mode.ForwardEquivalent() }, StringComparer.Ordinal) };
     return JsonSerializer.SerializeToUtf8Bytes(snapshot, Options);
   }
 }

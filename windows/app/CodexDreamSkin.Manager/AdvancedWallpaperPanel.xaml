@@ -59,21 +59,27 @@
   </UserControl.Resources>
   <Grid>
     <Grid.RowDefinitions><RowDefinition /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-  <ScrollViewer x:Name="AdvancedScrollViewer" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                CanContentScroll="False" Padding="0">
-    <StackPanel x:Name="AdvancedSections" Margin="12,20,12,16">
-      <DockPanel Margin="6,0,6,14">
+  <DockPanel>
+    <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1" Padding="18,16,18,10">
+      <DockPanel>
         <Button x:Name="PlaylistPaneButton" DockPanel.Dock="Right" Content="播放" AutomationProperties.Name="打开分组播放"
+                ContentTemplate="{DynamicResource ActionWithIcon}" Tag="&#xE768;"
+                Background="{DynamicResource SelectionBrush}" Foreground="{DynamicResource BrandTextBrush}" BorderBrush="{DynamicResource SelectionBrush}"
                 Click="OnPlaylistRequested" Style="{DynamicResource PanelCommand}" />
         <TextBlock Text="高级设置" Style="{DynamicResource PanelHeading}" />
       </DockPanel>
+    </Border>
+  <ScrollViewer x:Name="AdvancedScrollViewer" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                CanContentScroll="False" Padding="0">
+    <StackPanel x:Name="AdvancedSections" Margin="12,12,12,16">
       <StackPanel Margin="6,0,6,12">
-        <TextBlock Text="推荐参数" Style="{DynamicResource FieldLabel}" />
+        <TextBlock Text="推荐参数" Style="{DynamicResource FieldLabel}" Margin="0,0,0,6" />
         <UniformGrid Columns="3">
           <UniformGrid.Style><Style TargetType="UniformGrid"><Style.Triggers>
             <DataTrigger Binding="{Binding SelectedWallpaper}" Value="{x:Null}"><Setter Property="IsEnabled" Value="False" /></DataTrigger>
           </Style.Triggers></Style></UniformGrid.Style>
           <Button x:Name="AutoColorsButton" Content="自动调色" Tag="{x:Static local:WallpaperColorPreset.Auto}"
+                  Background="{DynamicResource SelectionBrush}" Foreground="{DynamicResource BrandTextBrush}" BorderBrush="{DynamicResource SelectionBrush}"
                   Padding="3,7" Margin="0,0,4,0" Click="OnColorPreset" ToolTip="保留手动曝光。需要提亮时调整亮度，并保护高光层次。" />
           <Button Content="柔和" Tag="{x:Static local:WallpaperColorPreset.Soft}" Padding="3,7" Margin="2,0" Click="OnColorPreset" />
           <Button Content="鲜明" Tag="{x:Static local:WallpaperColorPreset.Vivid}" Padding="3,7" Margin="4,0,0,0" Click="OnColorPreset" />
@@ -173,6 +179,7 @@
       <Button x:Name="ResetAdvancedButton" Content="复位高级参数" Click="OnReset" Margin="8,16,8,0" />
     </StackPanel>
   </ScrollViewer>
+  </DockPanel>
     <Border x:Name="AdvancedHistoryBar" Grid.Row="1" Background="{DynamicResource SurfaceBrush}"
             BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="12,10">
       <Grid>

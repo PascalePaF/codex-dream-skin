@@ -156,7 +156,7 @@ internal sealed class StatusbarForeground
   internal static bool CanPresent(StatusbarWindowTarget target, Rectangle screenArea)
   {
     if (!CanRemainAttached(target, screenArea)) return false;
-    // Our own owned controls can receive point hits. Inspect windows lying between them
+    // Our own controls can receive point hits. Inspect windows lying between them
     // and Codex as well so a partly covered button cannot leak onto another application.
     var center = new Point(screenArea.Left + screenArea.Width / 2, screenArea.Top + screenArea.Height / 2);
     if (!HitBelongsToOwner(center, target.Handle)) return false;
@@ -171,15 +171,29 @@ internal sealed class StatusbarForeground
     return above == IntPtr.Zero;
   }
 
+  // A native cross-process owner would couple the editor's input to the manager's
+  // UI thread. Only the exact, visible strip (and its own popover) is exempt from
+  // occlusion checks. Both the locator worker and the UI thread read this map.
+  private static readonly Dictionary<nint, nint> Strips = new();
+
+  internal static void Associate(nint strip, nint target)
+  {
+    lock (Strips)
+    {
+      if (target == 0) Strips.Remove(strip);
+      else Strips[strip] = target;
+    }
+  }
+
   internal static bool IsOurOverlay(IntPtr window, IntPtr owner)
   {
-    if (window == IntPtr.Zero || NativeWallpaperWindows.GetWindowThreadProcessId(window, out var process) == 0 ||
-        process != (uint)Environment.ProcessId) return false;
-    for (int depth = 0; depth < 3; depth++)
+    for (int depth = 0; depth < 2 && window != 0; depth++)
     {
+      if (NativeWallpaperWindows.GetWindowThreadProcessId(window, out var process) == 0 ||
+          process != (uint)Environment.ProcessId) return false;
+      lock (Strips)
+        if (Strips.TryGetValue(window, out var target)) return target == owner;
       window = NativeWallpaperWindows.GetWindow(window, 4); // GW_OWNER
-      if (window == owner) return true;
-      if (window == IntPtr.Zero) break;
     }
     return false;
   }

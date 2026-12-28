@@ -48,7 +48,7 @@ internal static class ManagerPlaylistWarmupSelfTest
       for (var i = 0; i < 20; i++)
       {
         var remaining = order.RemainingKeys;
-        var known = mode != PlaylistMode.RepeatOne && (mode == PlaylistMode.Loop || remaining.Length != 0);
+        var known = mode is PlaylistMode.Loop or PlaylistMode.ReverseLoop || remaining.Length != 0;
         var next = control.Next(keys);
         for (var count = 0; count < 4; count++)
           Require(order.PeekNext(keys) == (known ? next : null), "Peek guessed an undrawn shuffle or missed a queued member.");
@@ -63,6 +63,17 @@ internal static class ManagerPlaylistWarmupSelfTest
     resumed.Resume("B", []);
     Require(resumed.PeekNext(["A", "B"]) == "A" && resumed.PeekNext(["B"]) == null &&
       resumed.Next(["A", "B"]) == "A", "A two-card shuffle or singleton changed at the boundary.");
+    var reverse = new PlaylistOrder(PlaylistMode.ReverseLoop, null, new Random(7));
+    Require(reverse.Next(keys) == "D" && reverse.PeekQueuedPair() is ["C", "B"] &&
+      reverse.PeekNext(["A", "B", "D"]) == "B" && reverse.Next(keys) == "C",
+      "Reverse warm-up lost a missing candidate or began at the wrong boundary.");
+    reverse.ResumeAtSurvivor("C", keys);
+    Require(reverse.Next(keys) == "B" && reverse.Next(keys) == "A" && reverse.PeekNext(keys) == "D",
+      "A decoder rollback lost reverse direction.");
+    var tail = new PlaylistOrder(PlaylistMode.ReverseOnce, "C", new Random(7));
+    Require(tail.Next(keys) == "C" && tail.Next(keys) == "B" &&
+      tail.NextAfterFailure(["B", "C", "D"], new HashSet<string> { "B" }, "C") is null,
+      "Reverse once wrapped when B failed and the last candidate disappeared.");
   }
 
   private static void CheckWarmup(RuntimeProvisioner runtime, string root)

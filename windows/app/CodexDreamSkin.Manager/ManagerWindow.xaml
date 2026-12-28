@@ -114,6 +114,15 @@
           </Setter.Value></Setter>
         </Style>
         <local:ArtworkCaption x:Key="CardCaption" />
+        <!-- The expanded tooltip is only built for the hovered card. -->
+        <DataTemplate x:Key="WallpaperInfo">
+          <StackPanel MaxWidth="440">
+            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            <TextBlock Text="{Binding Detail}" FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap"/>
+            <TextBlock Text="{Binding Item.Path}" FontSize="12" Margin="0,3,0,0" TextWrapping="Wrap"/>
+            <TextBlock Text="点击复制壁纸名称" FontSize="12" Margin="0,8,0,0" Foreground="{DynamicResource BrandTextBrush}"/>
+          </StackPanel>
+        </DataTemplate>
         <Style x:Key="SidebarPageButton" TargetType="Button" BasedOn="{StaticResource QuietButton}">
           <Setter Property="HorizontalContentAlignment" Value="Left" />
           <Setter Property="Height" Value="42" />
@@ -168,7 +177,8 @@
       <Grid x:Name="SidebarContent" Margin="14,20,14,16">
         <Grid.RowDefinitions><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
         <DockPanel>
-          <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,18">
+          <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,10">
+            <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,0,0,8"/>
             <Button x:Name="StatusbarTabButton" Content="Codex 状态栏" Style="{StaticResource SidebarPageButton}" Click="OnStatusbarTab" />
             <Button x:Name="SettingsButton" Content="设置" Style="{StaticResource SidebarPageButton}" Click="OnSettings" />
             <Button x:Name="ManagerThemeButton" HorizontalContentAlignment="Left" Click="OnToggleManagerTheme" Height="42">
@@ -206,6 +216,8 @@
                      DragLeave="OnGroupDragLeave" Drop="OnGroupDrop">
               <ListBox.ItemContainerStyle>
                 <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+                  <Setter Property="Padding" Value="12,8,8,8"/>
+                  <Setter Property="Margin" Value="0,2"/>
                   <Style.Triggers>
                     <DataTrigger Binding="{Binding DataContext.IsSettingsPage, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="True">
                       <Setter Property="Tag" Value="inactive" />
@@ -309,7 +321,7 @@
                   Background="{DynamicResource CanvasBrush}" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
                   ShowsPreview="False" DragCompleted="OnPaneDragCompleted" />
 
-    <Grid x:Name="LibraryPage" Grid.Row="1" Grid.Column="2" Margin="20,24,14,18" AllowDrop="True" IsEnabled="{Binding CanEditLibrary}"
+    <Grid x:Name="LibraryPage" Grid.Row="1" Grid.Column="2" Margin="16,16,12,14" AllowDrop="True" IsEnabled="{Binding CanEditLibrary}"
           DragEnter="OnLibraryDragOver" DragOver="OnLibraryDragOver" DragLeave="OnLibraryDragLeave" Drop="OnLibraryDrop">
       <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
       <Border x:Name="StatusbarOffer" Margin="0,0,0,18" CornerRadius="12" Padding="16,14"
@@ -333,8 +345,8 @@
           </WrapPanel>
         </StackPanel>
       </Border>
-      <Grid x:Name="LibraryToolbar" Grid.Row="1" Margin="0,0,0,12">
-        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="54" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+      <Grid x:Name="LibraryToolbar" Grid.Row="1" Margin="0,0,0,10">
+        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="50" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
         <local:WrappingActionBar LeadingCount="1">
           <TextBlock x:Name="LibraryGroupHeading" Style="{StaticResource PageHeading}" MaxWidth="204" Margin="0,0,0,5"
                      Text="{Binding SelectedGroup.Name, TargetNullValue=壁纸库}" ToolTip="{Binding SelectedGroup.Name}" />
@@ -445,18 +457,21 @@
             <Button x:Name="CancelColorSaveButton" Content="取消" Click="OnCancelColorSave" Padding="10,5" Margin="6,0,0,0" />
           </WrapPanel>
         </StackPanel>
-        <Grid Grid.Row="4" Margin="1,9,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition /></Grid.ColumnDefinitions>
-          <TextBlock Text="{Binding LibraryCountText}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource MutedBrush}" />
-          <Button x:Name="GenerationSummaryButton" Grid.Column="1" Style="{StaticResource QuietButton}" Padding="6,4" Margin="8,0,0,0"
+        <Grid Grid.Row="4" Margin="0,4,0,0" SizeChanged="OnLibraryMetaSizeChanged">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto"/><ColumnDefinition /></Grid.ColumnDefinitions>
+          <Border Background="{DynamicResource SelectionBrush}" Padding="9,4" CornerRadius="6" VerticalAlignment="Center">
+            <TextBlock Text="{Binding LibraryCountText}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource BrandTextBrush}" />
+          </Border>
+          <Button x:Name="GenerationSummaryButton" Grid.Column="2" Style="{StaticResource QuietButton}" Padding="4,4" Margin="6,0,0,0"
                   HorizontalContentAlignment="Stretch" ToolTip="{Binding GenerationStatusText}" Click="OnGenerationSettings">
             <TextBlock x:Name="GenerationSummaryLabel" Text="{Binding GenerationSummaryText}" FontSize="12" TextTrimming="CharacterEllipsis"
                        TextAlignment="Right" Foreground="{DynamicResource MutedBrush}" />
           </Button>
-        </Grid>
-        <WrapPanel Grid.Row="5" x:Name="LibraryPager" HorizontalAlignment="Center" Margin="0,5,0,0"
+        <WrapPanel Grid.Column="1" x:Name="LibraryPager" HorizontalAlignment="Center" Margin="8,0,0,0"
                    Visibility="{Binding HasLibraryPages, Converter={StaticResource BoolVisibility}}" IsEnabled="{Binding CanSelectLibraryItems}">
           <Button x:Name="PreviousLibraryPageButton" Click="OnPreviousLibraryPage" IsEnabled="{Binding CanGoBackPage}"
-                  Content="上一页" Padding="9,5" />
+                  Content="上一页" Padding="8,4" Style="{StaticResource QuietButton}" />
           <Border CornerRadius="6" Margin="8,0,4,0" Background="{DynamicResource SelectionBrush}" VerticalAlignment="Center"
                   ToolTip="点击输入页码，按 Enter 跳转">
             <local:InlineEditText x:Name="LibraryPageEditor" Text="{Binding CurrentLibraryPage, Mode=OneWay}"
@@ -467,8 +482,9 @@
             <Run Text="/ " /><Run Text="{Binding LibraryPageCount, Mode=OneWay}" /><Run Text=" 页" />
           </TextBlock>
           <Button x:Name="NextLibraryPageButton" Click="OnNextLibraryPage" IsEnabled="{Binding CanGoForwardPage}"
-                  Content="下一页" Padding="9,5" />
+                  Content="下一页" Padding="8,4" Style="{StaticResource QuietButton}" />
         </WrapPanel>
+        </Grid>
       </Grid>
       <ListBox x:Name="WallpaperItems" Grid.Row="2" ItemsSource="{Binding LibraryPageCards}" SelectedItem="{Binding SelectedWallpaper, Mode=TwoWay}"
                IsHitTestVisible="{Binding CanSelectLibraryItems}"
@@ -480,6 +496,20 @@
         <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem" BasedOn="{StaticResource WallpaperTile}">
           <Setter Property="Padding" Value="0" /><Setter Property="Margin" Value="0" />
           <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}" />
+          <Style.Triggers>
+            <MultiTrigger>
+              <MultiTrigger.Conditions>
+                <Condition Property="local:ResponsiveWallpaperPanel.CardReady" Value="False"/>
+                <Condition Property="IsKeyboardFocusWithin" Value="False"/>
+                <Condition Property="IsSelected" Value="False"/>
+              </MultiTrigger.Conditions>
+              <Setter Property="Template"><Setter.Value>
+                <ControlTemplate TargetType="ListBoxItem">
+                  <Border Background="{DynamicResource CardSurfaceBrush}" CornerRadius="11"/>
+                </ControlTemplate>
+              </Setter.Value></Setter>
+            </MultiTrigger>
+          </Style.Triggers>
         </Style></ListBox.ItemContainerStyle>
         <ListBox.ItemTemplate><DataTemplate>
           <Grid>
@@ -517,12 +547,7 @@
                       Padding="12,9,10,10" HorizontalContentAlignment="Stretch" Background="Transparent"
                       ToolTipService.InitialShowDelay="450" ToolTipService.ShowDuration="8000"
                       AutomationProperties.Name="{Binding Name, StringFormat='复制壁纸名称 · {0}'}">
-                <Button.ToolTip><ToolTip><StackPanel>
-                  <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
-                  <TextBlock Text="{Binding Detail}" FontSize="12" Margin="0,3,0,0" />
-                  <TextBlock Text="{Binding Item.Path}" FontSize="12" Margin="0,3,0,0" MaxWidth="440" TextWrapping="Wrap" />
-                  <TextBlock Text="点击复制壁纸名称" FontSize="12" Margin="0,6,0,0" />
-                </StackPanel></ToolTip></Button.ToolTip>
+                <Button.ToolTip><ToolTip Content="{Binding}" ContentTemplate="{StaticResource WallpaperInfo}"/></Button.ToolTip>
                 <Button.Template>
                   <ControlTemplate TargetType="Button">
                     <Border x:Name="Caption" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
@@ -557,10 +582,13 @@
                 </Grid>
               </Button>
             </StackPanel>
-            <Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="8" Padding="7,3" CornerRadius="6"
-                    Background="#E00F554C" IsHitTestVisible="False"
+            <Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="9" Padding="8,4" CornerRadius="7"
+                    Background="#ED103F39" IsHitTestVisible="False"
                     Visibility="{Binding IsCurrent, Converter={StaticResource BoolVisibility}}">
-              <TextBlock Text="当前壁纸" Foreground="White" FontSize="11" FontWeight="SemiBold" />
+                  <StackPanel Orientation="Horizontal">
+                    <Ellipse Width="6" Height="6" Fill="#7AF2C7" Margin="0,0,5,0"/>
+                    <TextBlock Text="当前壁纸" Foreground="White" FontSize="11" FontWeight="SemiBold" />
+                  </StackPanel>
             </Border>
             <CheckBox x:Name="WallpaperBatchCheckBox" IsChecked="{Binding IsMarked, Mode=OneWay}" Click="OnWallpaperMarked"
                       Visibility="{Binding DataContext.IsBatchMode, RelativeSource={RelativeSource AncestorType=ListBox}, Converter={StaticResource BoolVisibility}}"
@@ -616,9 +644,10 @@
 
     <Border x:Name="SmallPreviewPage" Grid.Row="1" Grid.Column="4" Background="{DynamicResource SurfaceBrush}"
             BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0">
-      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel x:Name="SmallPreviewContent" Margin="18,16,18,14">
-          <Grid Margin="0,0,0,12" SizeChanged="OnPreviewHeaderSizeChanged">
+      <Grid x:Name="SmallPreviewContent" Margin="18,16,18,14">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1" Padding="0,0,0,10">
+          <Grid x:Name="PreviewHeader" SizeChanged="OnPreviewHeaderSizeChanged">
             <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
             <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
             <TextBlock Text="预览" Style="{StaticResource PanelHeading}" />
@@ -642,8 +671,13 @@
                        Style="{StaticResource PanelCommand}" AutomationProperties.Name="按住对比原图"
                        ToolTip="按住暂时关闭调色和显示优化，松开恢复。构图与透出不变。" />
             </StackPanel>
-            <Button x:Name="AdvancedToggleButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE9E9;" Grid.Column="2" Content="高级" Style="{StaticResource PanelCommand}" Click="OnToggleAdvanced" />
+            <Button x:Name="AdvancedToggleButton" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE9E9;" Grid.Column="2" Content="高级" Style="{StaticResource PanelCommand}" Click="OnToggleAdvanced"
+                    Background="{DynamicResource SelectionBrush}" Foreground="{DynamicResource BrandTextBrush}" BorderBrush="{DynamicResource SelectionBrush}" />
           </Grid>
+        </Border>
+        <ScrollViewer x:Name="PreviewBodyScroll" Grid.Row="1" Margin="0,10,-7,0"
+                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="0,0,5,4">
           <local:WallpaperAspectFrame x:Name="CompactPreviewAspect"><local:ArtworkFrame x:Name="SmallPreviewFrame" Background="{DynamicResource PreviewCanvasBrush}" CornerRadius="11"
              Cursor="Hand" MouseLeftButtonUp="OnExpandPreview" ToolTip="放大预览">
             <Grid>
@@ -732,7 +766,7 @@
                     IsEnabled="{Binding CanReturnToLook}" ToolTip="{Binding PreviousLookHint}" Click="OnReturnLook"
                     ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE7A7;" Content="回到上次应用" />
           </StackPanel>
-          <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,15,0,12"/>
+          <Border Background="{DynamicResource CanvasBrush}" CornerRadius="10" Padding="10" Margin="0,12,0,0">
           <StackPanel x:Name="QuickPlaylist" AutomationProperties.Name="简易播放">
             <DockPanel>
               <TextBlock Text="播放分组" Style="{StaticResource FieldLabel}" Margin="0,0,12,0"/>
@@ -745,21 +779,24 @@
               <DockPanel Margin="0,9,0,0">
                 <TextBlock Text="播放顺序" Style="{StaticResource FieldLabel}" Margin="0,0,12,0"/>
                 <ComboBox x:Name="QuickOrderSelector" AutomationProperties.Name="播放顺序" IsSynchronizedWithCurrentItem="False"
-                          ItemsSource="{Binding PlaybackOrders}" SelectedValuePath="Value" DisplayMemberPath="Label"
+                          ItemsSource="{Binding PlaybackOrders}" SelectedValuePath="Value" ItemTemplate="{DynamicResource PlaybackOrderTemplate}"
                           SelectedValue="{Binding PlaylistMode, Mode=TwoWay}" IsEnabled="{Binding CanEditPlaylist}"/>
               </DockPanel>
               <local:PlaylistIntervals x:Name="QuickIntervals"/>
-              <TextBlock x:Name="PreviewQueueLabel" Text="{Binding PreviewGroupSummary}" Margin="0,5,0,0" FontSize="12" TextWrapping="Wrap"
-                         Foreground="{DynamicResource AccentBrush}"/>
+              <TextBlock x:Name="PreviewQueueLabel" Text="{Binding PreviewGroupSummary}" Margin="0,6,0,0" FontSize="12" TextWrapping="Wrap"
+                         Foreground="{DynamicResource BrandTextBrush}"/>
               <Button Content="勾选这张加入轮播" Click="OnIncludePreviewInPlayback" Margin="0,6,0,0"
                       Style="{DynamicResource PanelCommand}" IsEnabled="{Binding CanEditPlaylist}"
                       Visibility="{Binding PreviewExcluded, Converter={StaticResource BoolVisibility}}"/>
             </StackPanel>
-            <TextBlock x:Name="ActivePlaybackLabel" Text="{Binding ActivePlaybackSummary}" FontSize="12" Margin="0,5,0,0"
-                       Visibility="{Binding PlaylistRunning, Converter={StaticResource BoolVisibility}}" TextWrapping="Wrap"
-                       Foreground="{DynamicResource MutedBrush}"/>
+            <DockPanel Margin="0,8,0,0" Visibility="{Binding PlaylistRunning, Converter={StaticResource BoolVisibility}}">
+              <Ellipse Width="7" Height="7" Fill="{DynamicResource StatusSuccessDotBrush}" Margin="1,0,7,0"/>
+              <TextBlock x:Name="ActivePlaybackLabel" Text="{Binding ActivePlaybackSummary}" FontSize="12"
+                         TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}"/>
+            </DockPanel>
           </StackPanel>
-          <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,12,0,10"/>
+          </Border>
+          <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,16,0,10"/>
           <Grid Margin="0,0,0,6"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="72" /></Grid.ColumnDefinitions>
             <TextBlock Text="壁纸透出" FontWeight="SemiBold" />
             <Border Grid.Column="1" HorizontalAlignment="Right" Background="{DynamicResource SelectionBrush}" CornerRadius="7" Width="64" IsHitTestVisible="False" />
@@ -790,7 +827,8 @@
           </DockPanel>
           <TextBlock Text="{Binding DisplayExplanation}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" FontSize="12" Margin="0,8,0,0" />
         </StackPanel>
-      </ScrollViewer>
+        </ScrollViewer>
+      </Grid>
     </Border>
 
     <Border x:Name="ExpandedPreviewPage" Grid.Row="1" Grid.Column="2" Grid.ColumnSpan="3" Background="{DynamicResource CanvasBrush}" Visibility="Collapsed">
@@ -911,7 +949,7 @@
         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
           <Grid Margin="0,0,0,20"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
             <TextBlock Text="设置" FontSize="24" FontWeight="SemiBold" />
-            <Button x:Name="BackToLibraryButton" Grid.Column="1" Content="返回壁纸库" Style="{StaticResource PanelCommand}" Click="OnBackToLibrary" />
+            <Button x:Name="BackToLibraryButton" Grid.Column="1" Content="返回壁纸库" ContentTemplate="{StaticResource ActionWithIcon}" Tag="&#xE72B;" Style="{StaticResource PanelCommand}" Click="OnBackToLibrary" />
           </Grid>
         <Grid Grid.Row="1">
           <Grid.ColumnDefinitions><ColumnDefinition x:Name="SettingsOutlineColumn" Width="160" /><ColumnDefinition Width="18" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>

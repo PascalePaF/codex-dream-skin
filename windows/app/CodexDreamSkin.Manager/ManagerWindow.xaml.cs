@@ -461,6 +461,16 @@ public partial class ManagerWindow : System.Windows.Window, IDisposable
   }
 
   private WallpaperMediaMode _previewMode;
+  private void OnLibraryMetaSizeChanged(object sender, SizeChangedEventArgs args)
+  {
+    if (!args.WidthChanged) return;
+    var stacked = args.NewSize.Width < 520;
+    System.Windows.Controls.Grid.SetRow(LibraryPager, stacked ? 1 : 0);
+    System.Windows.Controls.Grid.SetColumn(LibraryPager, stacked ? 0 : 1);
+    System.Windows.Controls.Grid.SetColumnSpan(LibraryPager, stacked ? 3 : 1);
+    LibraryPager.Margin = stacked ? new Thickness(0, 5, 0, 0) : new Thickness(8, 0, 0, 0);
+  }
+
   private void UpdatePreview()
   {
     if (_disposed) return;

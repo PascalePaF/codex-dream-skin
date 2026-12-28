@@ -7,7 +7,7 @@
       <TextBlock Style="{DynamicResource FieldLabel}" Text="播放间隔" Margin="0,0,12,0" VerticalAlignment="Center"/>
       <TextBox x:Name="IntervalEditor" MinWidth="96" MaxWidth="120" HorizontalAlignment="Right" Height="32" MaxLength="32" Padding="8,3"
                VerticalContentAlignment="Center" AutomationProperties.Name="播放间隔"
-               ToolTip="循环、顺序和随机共用此间隔。可输入 30 秒、5 分钟、1.5 小时或 7 天。"
+               ToolTip="切换到下一张前的停留时间。支持 30 秒至 7 天，单个循环不切换壁纸。"
                Text="{Binding PlaylistIntervalInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                LostKeyboardFocus="FormatInterval" PreviewKeyDown="IntervalKey"/>
     </DockPanel>

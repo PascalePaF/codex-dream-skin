@@ -16,6 +16,7 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
   private StatusbarChip? _hover, _pressed, _open;
   private int _held;
   private nint _foreground;
+  private nint _registeredHandle;
   private bool _observingMouse;
   private Bitmap? _surface, _staging;
   private nint _surfaceDc;
@@ -48,10 +49,11 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
       var next = !dpiChanged && _slot == slot && _pills.SpeedText == dashboard.SpeedValue &&
         _pills.CacheText == dashboard.CachedInputValue ? _pills : StatusbarPills.Arrange(slot, type, dashboard);
       if (!next.Available || !StatusbarForeground.CanRemainAttached(target, next.Bounds)) { if (Visible) Hide(); return; }
-      // A verified new slot in the same composer can move when its input wraps. Owned windows follow the real z-order even under an IME.
-      if ((!sameOwner || !Visible || dpiChanged) && !StatusbarForeground.CanPresent(target, next.Bounds))
+      // Only show on a verified surface. Windows above the editor (including an IME)
+      // stay above the strip even when the editor itself is reactivated.
+      if (!StatusbarForeground.CanPresent(target, next.Bounds))
       {
-        if (Visible && !slot.Contains(_pills.Bounds)) Hide();
+        if (Visible) Hide();
         return;
       }
       var palette = knownPalette ?? StatusbarPalette.ForWindow(target.Handle);
@@ -73,10 +75,44 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
       _transparentBackground = transparentBackground;
       // UpdateLayeredWindow moves/resizes the HWND directly. Synchronize WinForms without issuing a second native resize.
       if (Bounds != next.Bounds) UpdateBounds();
-      if (!Visible) Show(new TargetOwner(target.Handle));
+      if (!Visible) ShowDetached(target.Handle);
+      if (!PlaceAbove(target.Handle)) { Hide(); return; }
       if (_open.HasValue) UpdateDetails();
     }
     finally { if (dpiChanged && !ReferenceEquals(type, _type)) type.Dispose(); }
+  }
+
+  internal void ShowDetached(nint target)
+  {
+    Show();
+    if (Visible) RegisterStrip(target);
+  }
+
+  private void RegisterStrip(nint target)
+  {
+    if (_registeredHandle != 0) StatusbarForeground.Associate(_registeredHandle, 0);
+    _registeredHandle = target == 0 ? 0 : Handle;
+    if (_registeredHandle != 0) StatusbarForeground.Associate(_registeredHandle, target);
+  }
+
+  protected override void OnHandleDestroyed(EventArgs e)
+  {
+    RegisterStrip(0);
+    base.OnHandleDestroyed(e);
+  }
+
+  private bool PlaceAbove(nint target)
+  {
+    if (_registeredHandle != Handle) RegisterStrip(target);
+    nint previous = NativeWallpaperWindows.GetWindow(target, 3); // GW_HWNDPREV
+    if (previous == Handle) return true;
+    const long topmost = 8;
+    if ((NativeWallpaperWindows.GetWindowLongPtr(target, -20).ToInt64() & topmost) != 0) return false;
+    // Stay in the normal band. Never activate the strip or reposition another process.
+    if (previous != 0 && (NativeWallpaperWindows.GetWindowLongPtr(previous, -20).ToInt64() & topmost) != 0)
+      previous = 0;
+    const uint orderOnly = 0x0001 | 0x0002 | 0x0010 | 0x0200;
+    return NativeWallpaperWindows.SetWindowPos(Handle, previous, 0, 0, 0, 0, orderOnly);
   }
 
   internal StatusbarChip? ChipAt(Point point) =>
@@ -309,7 +345,7 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
   protected override void OnVisibleChanged(EventArgs e)
   {
     base.OnVisibleChanged(e);
-    if (!Visible) { _hover = null; _pressed = null; Dismiss(); }
+    if (!Visible) { RegisterStrip(0); _hover = null; _pressed = null; Dismiss(); }
   }
 
   protected override void WndProc(ref Message message)
@@ -395,5 +431,4 @@ internal sealed class CodexStatusbarWindow : NonActivatingStatusbarForm, IMessag
   [DllImport("user32.dll")] private static extern bool RegisterRawInputDevices(ref RawDevice mouse, uint count, uint size);
   [DllImport("user32.dll")] private static extern uint GetRegisteredRawInputDevices([Out] RawDevice[] devices, ref uint count, uint size);
   [DllImport("user32.dll")] private static extern uint GetRawInputData(nint raw, uint command, out MousePacket packet, ref uint size, uint headerSize);
-  private sealed record TargetOwner(IntPtr Handle) : IWin32Window;
 }

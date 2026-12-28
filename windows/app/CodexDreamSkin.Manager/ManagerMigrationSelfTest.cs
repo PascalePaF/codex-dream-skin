@@ -201,8 +201,11 @@ internal static class ManagerMigrationSelfTest
     Require(ManagerPlaybackHandoff.Options(group) == oldHash && group.EffectiveIntervalSeconds == 120,
       "The A13 playback handoff cannot be resumed.");
     var editor = new EditorMemory().Capture();
+    Require((int)PlaylistMode.Loop == 0 && (int)PlaylistMode.Sequential == 1 && (int)PlaylistMode.Shuffle == 2 &&
+      (int)PlaylistMode.RepeatOne == 3 && group.Mode == PlaylistMode.Loop, "Legacy modes or the default were renumbered.");
     foreach (var (mode, expected) in new[] { (PlaylistMode.Loop, 70), (PlaylistMode.Shuffle, 90),
-        (PlaylistMode.Sequential, 120), (PlaylistMode.RepeatOne, 120) })
+        (PlaylistMode.Sequential, 120), (PlaylistMode.RepeatOne, 120),
+        (PlaylistMode.ReverseLoop, 120), (PlaylistMode.ReverseOnce, 120) })
     {
       var previous = new WallpaperGroupPlaylist { Mode = mode, IntervalSeconds = 120,
         LoopIntervalSeconds = 70, ShuffleIntervalSeconds = 90, Members = ["A"], Durations = new() { ["A"] = 73 } };
@@ -213,6 +216,21 @@ internal static class ManagerMigrationSelfTest
         current.Members!.Single() == "A" && current.Durations!["A"] == 73 &&
         !ReferenceEquals(previous.Members, current.Members) && !ReferenceEquals(previous.Durations, current.Durations) &&
         ManagerPlaybackHandoff.Options(previous) == hash, "Upgrading a playlist changed membership, overrides or the legacy handoff.");
+      var fallback = mode switch
+      {
+        PlaylistMode.ReverseLoop => PlaylistMode.Loop, PlaylistMode.ReverseOnce => PlaylistMode.Sequential, _ => mode
+      };
+      var encoded = JsonSerializer.SerializeToUtf8Bytes(current);
+      var disk = JsonNode.Parse(encoded)!.AsObject();
+      Require(disk["Mode"]!.GetValue<int>() == (int)fallback && disk.ContainsKey("Reverse") == (mode != fallback) &&
+        JsonSerializer.Deserialize<WallpaperGroupPlaylist>(encoded)!.HasSameOptions(current),
+        "Saved playback changed an old mode or lost the new direction.");
+      // Model A40's settings reader, which drops unrecognized properties.
+      disk.Remove("Reverse");
+      var legacyGroup = JsonSerializer.Deserialize<WallpaperGroupPlaylist>(disk.ToJsonString())!;
+      Require(legacyGroup.Mode == fallback && legacyGroup.IntervalSeconds == expected &&
+        legacyGroup.Members!.Single() == "A" && legacyGroup.Durations!["A"] == 73,
+        "An older reader would reject the group or lose its timing or membership.");
       foreach (var next in Enum.GetValues<PlaylistMode>())
       {
         current.Mode = next;
@@ -225,7 +243,23 @@ internal static class ManagerMigrationSelfTest
         imported.ShuffleInterval is null && imported.Durations.Single().Seconds == 73, "Old transfer chose the wrong interval.");
 
       editor.PlaylistTimings[AllGroupId] = new(mode, 120, 70, 90);
-      var memory = EditorMemory.Load(EditorMemory.Encode(editor));
+      var draft = EditorMemory.Encode(editor);
+      var timings = JsonNode.Parse(draft)!["playlistTimings"]!.AsObject();
+      var key = mode == fallback ? AllGroupId : "reverse:" + AllGroupId;
+      Require(timings.Count == 1 && timings[key]!.AsObject().Count == 4 &&
+        timings[key]!["mode"]!.GetValue<int>() == (int)fallback, "An A40 editor would reject the draft.");
+      if (mode != fallback)
+      {
+        var duplicate = JsonNode.Parse(draft)!;
+        duplicate["playlistTimings"]![AllGroupId] = JsonNode.Parse(timings[key]!.ToJsonString());
+        try
+        {
+          EditorMemory.Load(Encoding.UTF8.GetBytes(duplicate.ToJsonString()));
+          throw new InvalidOperationException("Accepted two directions for a single draft.");
+        }
+        catch (InvalidDataException) { }
+      }
+      var memory = EditorMemory.Load(draft);
       var remembered = memory.PlaylistTimings[AllGroupId];
       var roundTrip = EditorMemory.Load(EditorMemory.Encode(memory.Capture()));
       Require(remembered.Mode == mode && remembered.IntervalSeconds == expected &&
@@ -239,7 +273,7 @@ internal static class ManagerMigrationSelfTest
       throw new InvalidOperationException("An invalid inactive draft interval was silently discarded.");
     }
     catch (InvalidDataException) { }
-    report.Add("PASS legacy settings, handoff identity, editor and transfers use the active interval in all modes and preserve per-item times");
+    report.Add("PASS all six modes, A40 storage compatibility, draft conflict detection, handoff identity, transfers and per-item intervals");
   }
 
   private static void RejectInvalid(WallpaperMigration.Package valid, List<string> report)

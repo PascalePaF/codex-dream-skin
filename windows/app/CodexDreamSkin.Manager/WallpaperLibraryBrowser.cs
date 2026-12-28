@@ -1,6 +1,35 @@
 namespace CodexDreamSkin.Manager;
 
-internal sealed record LibraryListing(LibraryScope Scope, (WallpaperItem Item, WallpaperThumbnailSource Source)[] Entries);
+internal sealed record LibraryEntry(string Key, WallpaperItem Item, WallpaperThumbnailSource Source);
+internal sealed record LibraryListing(LibraryScope Scope, LibraryEntry[] Entries)
+{
+  internal LibraryGroupIndex? Index { get; init; }
+}
+
+// A single metadata snapshot for browsing. Never used for Apply, file
+// operations or batch processing. Only group membership changes on this path.
+internal sealed class LibraryGroupIndex(AppSettings settings, LibraryScope scope, LibraryEntry[] entries)
+{
+  // At most one result array per known group. Entries contain no pixels and
+  // the number of member references is bounded by the library settings.
+  private readonly Dictionary<string, LibraryEntry[]> _groups = new(StringComparer.Ordinal);
+  // When the editor needs an unfiltered view, expire it with the grid index.
+  internal LibraryGroupIndex? CompletePlaylist { get; set; }
+
+  internal bool Matches(string libraryPath, LibraryScope destination) =>
+    settings.LibraryPath == libraryPath && scope == (destination with { Group = scope.Group });
+
+  internal LibraryListing Select(LibraryScope destination)
+  {
+    if (destination.Group == WallpaperLibraryState.AllGroupId) return new(destination, entries) { Index = this };
+    if (!_groups.TryGetValue(destination.Group, out var subset))
+    {
+      var includes = WallpaperLibraryState.GroupMembership(settings, destination.Group);
+      _groups.Add(destination.Group, subset = entries.Where(entry => includes(entry.Key)).ToArray());
+    }
+    return new(destination, subset) { Index = this };
+  }
+}
 
 // Only the interactive browser supersedes older requests. Background checks,
 // playlist reads and migrations have their own cancellation lifetimes.
@@ -41,7 +70,7 @@ internal sealed class WallpaperLibraryBrowser(
   }
 
   internal async Task<LibraryListing> ReadAsync(AppSettings settings, LibraryScope scope, WallpaperItem? locate,
-    CancellationToken token)
+    CancellationToken token, bool indexGroups = false)
   {
     token.ThrowIfCancellationRequested();
     if (locate is not null) scope = scope.Include(settings, locate);
@@ -51,15 +80,19 @@ internal sealed class WallpaperLibraryBrowser(
     token.ThrowIfCancellationRequested();
     return await Task.Run(() =>
     {
-      var members = WallpaperLibraryState.Filter(settings, catalog.Result.Concat(references.Result), scope.Group);
+      // Keep the normal per-group size check for oversized directories. Do
+      // not turn a valid small group into an over-limit "all" listing.
+      var buildIndex = indexGroups && catalog.Result.Count <= WallpaperLibraryState.MaximumItems - references.Result.Length;
+      var members = WallpaperLibraryState.Filter(settings, catalog.Result.Concat(references.Result),
+        buildIndex ? WallpaperLibraryState.AllGroupId : scope.Group);
       var entries = LibraryQuery.Apply(members, scope.Kind, scope.Origin, scope.Sort, scope.FavoritesOnly, settings.FavoriteWallpaperKeys)
         .Select(item =>
         {
           token.ThrowIfCancellationRequested();
-          return (item, WallpaperThumbnailSource.FromCatalog(item));
+          return new LibraryEntry(WallpaperLibraryState.KeyFor(item), item, WallpaperThumbnailSource.FromCatalog(item));
         }).ToArray();
       token.ThrowIfCancellationRequested();
-      return new LibraryListing(scope, entries);
+      return buildIndex ? new LibraryGroupIndex(settings, scope, entries).Select(scope) : new LibraryListing(scope, entries);
     }, token).ConfigureAwait(false);
   }
 

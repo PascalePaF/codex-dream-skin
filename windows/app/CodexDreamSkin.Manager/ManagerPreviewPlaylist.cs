@@ -7,8 +7,9 @@ internal sealed partial class ManagerViewModel
   // In group mode the two selectors edit one target. An already submitted
   // playback session owns its own group, order and timing until the next Apply.
   public IReadOnlyList<PlaybackOrderChoice> PlaybackOrders { get; } = [
-    new(PlaylistMode.Loop, "顺序循环"), new(PlaylistMode.Sequential, "顺序播放一次"),
-    new(PlaylistMode.Shuffle, "随机"), new(PlaylistMode.RepeatOne, "单个循环")
+    new(PlaylistMode.Shuffle, "随机播放"), new(PlaylistMode.Loop, "顺序播放"),
+    new(PlaylistMode.ReverseLoop, "倒序播放"), new(PlaylistMode.RepeatOne, "单个循环"),
+    new(PlaylistMode.Sequential, "顺序播放一次"), new(PlaylistMode.ReverseOnce, "倒序播放一次")
   ];
   private string _previewGroupId = "";
   public IReadOnlyList<LibraryGroup> PreviewPlaybackGroups { get; private set; } = [new("", "仅当前壁纸")];
@@ -59,7 +60,8 @@ internal sealed partial class ManagerViewModel
       if (PlaylistMode == PlaylistMode.Shuffle) return CanContinueShuffle ? "继续本轮随机播放" : "随机选择首张";
       var start = PlaylistMode == PlaylistMode.RepeatOne
         ? _playlistEntries.FirstOrDefault(row => row.Included && StringComparer.OrdinalIgnoreCase.Equals(row.Key, _currentWallpaperKey)) : null;
-      start ??= _playlistEntries.FirstOrDefault(row => row.Included);
+      start ??= PlaylistMode.IsReverse() ? _playlistEntries.LastOrDefault(row => row.Included)
+        : _playlistEntries.FirstOrDefault(row => row.Included);
       return start is null ? "尚未勾选壁纸" : $"首张 · {start.Name}";
     }
   }
@@ -76,7 +78,7 @@ internal sealed partial class ManagerViewModel
       if (entry is { Included: false }) return "所选壁纸未勾选，暂不参与轮播";
       var count = _playlistEntries.Count(row => row.Included);
       if (count == 0) return "请在分组播放中勾选壁纸";
-      var hint = count == 1 && PlaylistMode is PlaylistMode.Shuffle or PlaylistMode.Loop
+      var hint = count == 1 && PlaylistMode.CyclesGroup()
         ? "仅 1 张，无法切换" : RequestedOrderHint;
       return $"{count} 张 · {hint}" + (PendingPlaybackEdit ? " · 待应用" : "");
     }
@@ -148,7 +150,7 @@ internal sealed partial class ManagerViewModel
     {
       if ((_requestedPlayback ?? _playback) is not { } active) return "";
       var group = Groups.FirstOrDefault(g => g.Id == active.Group)?.Name ?? "分组";
-      var sort = active.Options.Mode is PlaylistMode.Sequential or PlaylistMode.Loop ? $" · {SortLabel(active.Sort)}" : "";
+      var sort = active.Options.Mode.IsOrdered() ? $" · {SortLabel(active.Sort)}" : "";
       var recovering = (active.RecoveryGeneration is not null && active.HandledRollbackError is null) || active.FailedKeys.Count > 0;
       var state = _requestedPlayback is not null ? "等待开始" : recovering ? "等待恢复" :
         IsPaused || WallpaperAutomaticallyPaused ? "已暂停" : "当前播放";
@@ -161,6 +163,8 @@ internal sealed partial class ManagerViewModel
   {
     PlaylistMode.Sequential => SelectedWallpaper is null ? $"按{SortLabel(SortOrder)}播放一遍" : $"从所选按{SortLabel(SortOrder)}播到末尾",
     PlaylistMode.Loop => SelectedWallpaper is null ? $"按{SortLabel(SortOrder)}循环" : $"从所选按{SortLabel(SortOrder)}循环",
+    PlaylistMode.ReverseLoop => SelectedWallpaper is null ? $"按{SortLabel(SortOrder)}倒序循环" : $"从所选按{SortLabel(SortOrder)}倒序循环",
+    PlaylistMode.ReverseOnce => SelectedWallpaper is null ? $"按{SortLabel(SortOrder)}倒序播放一遍" : $"从所选按{SortLabel(SortOrder)}倒序播到首张",
     PlaylistMode.Shuffle => CanContinueShuffle ? "继续随机，不重复" :
       SelectedWallpaper is null ? "每轮随机且不重复" : "先播所选，再随机",
     _ => SelectedWallpaper is null ? "单张循环" : "只循环所选壁纸"
@@ -184,7 +188,7 @@ internal sealed partial class ManagerViewModel
   }
   private bool PendingPlaybackEdit => HasPlaylistChanges || _playback is { } active &&
     (active.Group != PlaylistTargetId || active.Options.Mode != PlaylistMode ||
-      (PlaylistMode is PlaylistMode.Sequential or PlaylistMode.Loop && active.Sort != SortOrder));
+      (PlaylistMode.IsOrdered() && active.Sort != SortOrder));
   private void NotifyPlaybackSummary()
   {
     Changed(nameof(PlaybackStartLabel)); Changed(nameof(PreviewGroupSummary)); Changed(nameof(ActivePlaybackSummary)); Changed(nameof(PreviewApplyHint));

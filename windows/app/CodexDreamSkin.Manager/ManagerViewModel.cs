@@ -35,6 +35,11 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   private Exception? _presentationLoadError;
   private long _presentationRevision, _savedPresentationRevision;
   private readonly WallpaperLibraryBrowser _library;
+  private LibraryGroupIndex? _libraryIndex;
+  private long _libraryIndexVersion, _libraryIndexCreated;
+  internal Func<long> LibraryClock { get; init; } = static () => Environment.TickCount64;
+  internal long LibraryIndexLifetimeMs { get; init; } = 30_000;
+  internal Task GroupNavigationReady { get; private set; } = Task.CompletedTask;
   private readonly WallpaperThumbnailCache _thumbnailCache;
   private readonly LibraryThumbnails _thumbnails;
   internal bool UsesViewportThumbnailBudget => _thumbnails.UsesViewport;
@@ -120,7 +125,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     new FitChoice(WallpaperFitMode.Tile, "平铺"), new FitChoice(WallpaperFitMode.SmartFill, "智能铺满"),
     new FitChoice(WallpaperFitMode.MirrorFit, "镜像延展"),
   };
-  public ObservableCollection<WallpaperCard> Wallpapers { get; } = new();
+  public LibraryCardCollection Wallpapers { get; } = new();
   internal SharedWallpaperVideo? VideoForPreview(WallpaperCard card) => _service.VideoForPreview(card.Item, DraftPresentation);
   public ObservableCollection<LibraryGroup> Groups { get; } = new();
   public Task ThumbnailsReady => _thumbnails.Ready;
@@ -141,7 +146,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     {
       if (value is null || _selectedGroup?.Id == value.Id) return;
       _selectedGroup = value; BeginLibraryScope(); PlaylistGroupChanged(); Changed(); IsSettingsPage = false;
-      _ = ReloadLibraryAsync();
+      GroupNavigationReady = LoadLibraryScopeAsync(reportErrors: true, locate: null, switchGroup: true);
     }
   }
   public string SearchText
@@ -829,18 +834,35 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
 
   public Task<bool> ReloadLibraryAsync(bool reportErrors = true) => LoadLibraryScopeAsync(reportErrors, null);
 
-  private async Task<bool> LoadLibraryScopeAsync(bool reportErrors, WallpaperItem? locate, bool debounce = false)
+  private async Task<bool> LoadLibraryScopeAsync(bool reportErrors, WallpaperItem? locate, bool debounce = false,
+    bool switchGroup = false)
   {
     if (_disposed) return false;
     var token = _library.BeginRead();
     try
     {
       if (debounce) await Task.Delay(250, token);
+      // Let the group selector finish its change and coalesce rapid switches.
+      // Old cards stay non-interactive until this request has been committed.
+      if (switchGroup) await Task.Yield();
       token.ThrowIfCancellationRequested();
       var draftRevision = _draftRevision;
       var page = CurrentLibraryPage;
-      var (scope, items) = await _library.ReadAsync(CloneSettings(), CurrentScope, locate, token);
+      var requested = CurrentScope;
+      var version = _playlistSettingsVersion;
+      LibraryListing listing;
+      if (switchGroup && _libraryIndex is { } index && _libraryIndexVersion == version &&
+          LibraryClock() - _libraryIndexCreated < LibraryIndexLifetimeMs && index.Matches(LibraryPath, requested))
+        listing = index.Select(requested);
+      else
+      {
+        // Explicit refresh, edits, location and search always observe disk.
+        // A failed or superseded refresh cannot resurrect an older index.
+        _libraryIndex = null;
+        listing = await _library.ReadAsync(CloneSettings(), requested, locate, token, indexGroups: LibraryIndexLifetimeMs > 0);
+      }
       if (_disposed || token.IsCancellationRequested) return false;
+      var (scope, items) = listing;
       if (locate is not null)
       {
         if (!CanLocateCurrent || IsSettingsPage || _draftRevision != draftRevision || page != CurrentLibraryPage ||
@@ -862,9 +884,16 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
           Changed(nameof(SelectedGroup));
         }
       }
-      ReconcileWallpapers(items);
+      if (listing.Index is { } scanned && !ReferenceEquals(scanned, _libraryIndex))
+      {
+        _libraryIndex = scanned;
+        _libraryIndexVersion = version;
+        _libraryIndexCreated = LibraryClock();
+      }
+      var resetViewport = _libraryScopePending;
+      ReconcileWallpapers(items, switchGroup);
       SyncPlaylistWithLibrary(scope.CompleteGroup);
-      WarmLibraryThumbnails(token);
+      WarmLibraryThumbnails(token, resetViewport);
       return true;
     }
     catch (OperationCanceledException) { }
@@ -873,7 +902,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     return false;
   }
 
-  private void ReconcileWallpapers(IReadOnlyList<(WallpaperItem Item, WallpaperThumbnailSource Source)> items)
+  private void ReconcileWallpapers(IReadOnlyList<LibraryEntry> items, bool switchGroup)
   {
     var previousCount = Wallpapers.Count;
     var existing = Wallpapers.ToDictionary(card => card.Key, StringComparer.OrdinalIgnoreCase);
@@ -884,19 +913,19 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
     foreach (var entry in items)
     {
       var source = LibraryThumbnails.Source(entry.Source, items.Count);
-      if (existing.TryGetValue(WallpaperLibraryState.KeyFor(entry.Item), out var card))
+      if (existing.TryGetValue(entry.Key, out var card))
       {
         if (card.Refresh(entry.Item, source) && ReferenceEquals(card, SelectedWallpaper)) refreshPreview = true;
       }
-      else card = new WallpaperCard(entry.Item, source);
+      else card = new WallpaperCard(entry.Item, source, entry.Key);
       _thumbnails.Reuse(card, items.Count);
       card.IsSelected = card.Key.Equals(SelectedWallpaper?.Key, StringComparison.OrdinalIgnoreCase);
       card.IsCurrent = StringComparer.OrdinalIgnoreCase.Equals(card.Key, _currentWallpaperKey);
       next.Add(card);
     }
 
-    SynchronizeCards(Wallpapers, next);
-    RefreshLibraryPage();
+    SynchronizeCards(Wallpapers, next, switchGroup);
+    RefreshLibraryPage(switchGroup);
     if (previousCount != Wallpapers.Count) Changed(nameof(LibraryCountText));
     ReconcileBatchSelection();
     if (refreshPreview) Changed(nameof(SelectedWallpaper));
@@ -934,7 +963,7 @@ internal sealed partial class ManagerViewModel : ObservableState, IDisposable
   }
 
   internal bool SetLibraryThumbnailVisibility(bool visible) => _thumbnails.SetVisible(visible);
-  private void WarmLibraryThumbnails(CancellationToken token) => _thumbnails.Warm(token);
+  private void WarmLibraryThumbnails(CancellationToken token, bool resetViewport = false) => _thumbnails.Warm(token, resetViewport);
   internal void PrioritizeWallpaperThumbnails(IReadOnlyList<WallpaperCard> cards) => _thumbnails.Prioritize(cards);
 
   public async Task ApplyAsync()

@@ -71,6 +71,16 @@ internal static class ManagerA9LibrarySelfTest
     Require(model.Wallpapers.Count == 1005 && model.LibraryPageCount == 7 && list.Items.Count == size &&
       model.ThumbnailStatistics.Decodes <= 96 && model.Wallpapers.Skip(size).All(card => card.Thumbnail is null),
       "The large result was truncated, realized beyond one page or decoded cards outside the viewport.");
+    var ready = Enumerable.Range(0, size).Count(i =>
+      list.ItemContainerGenerator.ContainerFromIndex(i) is Wpf.FrameworkElement item &&
+      ResponsiveWallpaperPanel.GetCardReady(item));
+    Require(ready > 0 && ready < size, "The first page eagerly built every tile or failed to materialize the first row.");
+    if (Environment.GetEnvironmentVariable("CDS_GROUP_BENCHMARK") == "1")
+    {
+      var path = Path.Combine(Path.GetTempPath(), "cds-library-cards.txt");
+      SettingsStore.EnsureNoReparsePoints(path);
+      File.WriteAllText(path, $"WPF initial page: {ready} of {size} full templates, {size - ready} deferred.");
+    }
     CheckPlaylist();
     var oldest = model.Wallpapers[^1];
     Require(oldest.Name == "same" && model.IsFavorite(oldest), "The oldest physical favorite was truncated.");

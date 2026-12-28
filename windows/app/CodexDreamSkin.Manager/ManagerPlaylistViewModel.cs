@@ -2,11 +2,11 @@ namespace CodexDreamSkin.Manager;
 
 internal enum PlaylistParameterChoice { Ask, Preview, Saved, Direct }
 
-internal sealed class PlaylistEntry(WallpaperItem item, bool included, Action<PlaylistEntry, bool> change) : ObservableState
+internal sealed class PlaylistEntry(string key, WallpaperItem item, bool included, Action<PlaylistEntry, bool> change) : ObservableState
 {
   internal WallpaperItem Item { get; } = item;
   public string Name => Item.Name;
-  public string Key { get; } = WallpaperLibraryState.KeyFor(item);
+  public string Key { get; } = key;
   private bool _included = included;
   public bool Included { get => _included; set { if (value != _included) change(this, value); } }
   internal void Mark(bool value) => Set(ref _included, value, nameof(Included));
@@ -114,7 +114,8 @@ internal sealed partial class ManagerViewModel
     // Clearing a selection that belongs to the previous group must preserve
     // its editor history. A search within this group never clears a draft.
     if (UsePreviewGroup && SelectedWallpaper is { } selected && PlaylistTargetId is { } group &&
-        WallpaperLibraryState.Filter(CloneSettings(), [selected.Item], group).Count == 0)
+        (_settings.ExcludedWallpaperKeys.Contains(selected.Key, StringComparer.OrdinalIgnoreCase) ||
+          !WallpaperLibraryState.GroupMembership(_settings, group)(selected.Key)))
       ClearDraft(resetPresentation: true);
     Changed(nameof(PlaylistGroupName)); Changed(nameof(PlaylistEntries));
     NotifyPlaylistInputs();
@@ -134,7 +135,8 @@ internal sealed partial class ManagerViewModel
     try
     {
       await WaitForLibraryGroupAsync(groupId, scan.Token);
-      var items = await LoadGroupForPlaybackAsync(groupId, scan.Token, SortOrder);
+      scan.Token.ThrowIfCancellationRequested();
+      var items = await ReadPlaylistEditorAsync(groupId, scan.Token);
       scan.Token.ThrowIfCancellationRequested();
       if (groupId != PlaylistTargetId || !ReferenceEquals(_playlistScan, scan)) return;
       SetPlaylistEntries(items);
@@ -156,6 +158,32 @@ internal sealed partial class ManagerViewModel
       scan.Dispose();
     }
   }
+  // Preview only. A filtered grid must never shrink the playlist. Attach at
+  // most one complete listing to that exact, short-lived browsing index.
+  // Explicit refresh, a settings change or expiry discards the association.
+  // Apply and every actual switch still verify the files independently.
+  private async Task<IEnumerable<(string Key, WallpaperItem Item)>> ReadPlaylistEditorAsync(string groupId, CancellationToken token)
+  {
+    var scope = CurrentScope;
+    if (_libraryIndex is not { } index || scope.Group != groupId || _libraryIndexVersion != _playlistSettingsVersion ||
+        LibraryClock() - _libraryIndexCreated >= LibraryIndexLifetimeMs || !index.Matches(LibraryPath, scope))
+    {
+      var items = await LoadGroupForPlaybackAsync(groupId, token, scope.Sort);
+      return items.Select(item => (WallpaperLibraryState.KeyFor(item), item));
+    }
+    var full = new LibraryScope("", groupId, LibraryKindFilter.All, LibraryOriginFilter.All, scope.Sort, false);
+    LibraryListing listing;
+    if (scope.CompleteGroup) listing = index.Select(scope);
+    else if (index.CompletePlaylist is { } playlist) listing = playlist.Select(full);
+    else
+    {
+      listing = await _library.ReadAsync(CloneSettings(), full, null, token, indexGroups: true);
+      token.ThrowIfCancellationRequested();
+      if (ReferenceEquals(_libraryIndex, index)) index.CompletePlaylist = listing.Index;
+    }
+    return listing.Entries.Select(entry => (entry.Key, entry.Item));
+  }
+
   private async Task<IReadOnlyList<WallpaperItem>> LoadGroupForPlaybackAsync(string groupId, CancellationToken token,
     LibrarySortOrder sort = LibrarySortOrder.Name)
   {
@@ -231,16 +259,15 @@ internal sealed partial class ManagerViewModel
     _playlistScan = null;
     _playlistLoading = false;
     _playlistListingVersion = _playlistSettingsVersion;
-    SetPlaylistEntries(Wallpapers.Select(card => card.Item));
+    SetPlaylistEntries(Wallpapers.Select(card => (card.Key, card.Item)));
     if (_pendingPlaylistPreview is { } pending && !_playlistEntries.Any(row =>
         row.Included && StringComparer.OrdinalIgnoreCase.Equals(row.Key, pending.Key))) DismissPlaylistChoice();
     NotifyPlaylistAvailability();
   }
-  private void SetPlaylistEntries(IEnumerable<WallpaperItem> items)
+  private void SetPlaylistEntries(IEnumerable<(string Key, WallpaperItem Item)> items)
   {
     var keys = SelectedPlaylist.Members?.ToHashSet(StringComparer.OrdinalIgnoreCase);
-    var entries = items.Select(item => new PlaylistEntry(item, keys?.Contains(WallpaperLibraryState.KeyFor(item)) ?? true,
-      SetPlaylistMember)).ToArray();
+    var entries = items.Select(row => new PlaylistEntry(row.Key, row.Item, keys?.Contains(row.Key) ?? true, SetPlaylistMember)).ToArray();
     if (entries.Length == _playlistEntries.Count && entries.Zip(_playlistEntries).All(pair =>
       pair.First.Key == pair.Second.Key && pair.First.Name == pair.Second.Name && pair.First.Included == pair.Second.Included)) return;
     var previousDetailKey = PlaylistDetail?.Key;
@@ -388,7 +415,7 @@ internal sealed partial class ManagerViewModel
     internal readonly string[] Members = members;
     internal readonly string? StartKey = preferred;
     internal bool RepeatsSingleItem => Options.Mode == PlaylistMode.RepeatOne ||
-      (Members.Length == 1 && Options.Mode is PlaylistMode.Loop or PlaylistMode.Shuffle);
+      (Members.Length == 1 && Options.Mode.CyclesGroup());
     internal PlaylistRepeatSnapshot? RepeatSnapshot { get; private set; }
     internal long RepeatVersion { get; private set; }
     internal long RepeatCheckedAt { get; private set; }
@@ -429,7 +456,7 @@ internal sealed partial class ManagerViewModel
     internal bool HoldSurvivor(WallpaperItem item, WallpaperPresentation presentation, IReadOnlyList<string> available, long now)
     {
       var key = WallpaperLibraryState.KeyFor(item);
-      if (Options.Mode is not (PlaylistMode.Loop or PlaylistMode.Shuffle) ||
+      if (!Options.Mode.CyclesGroup() ||
           FailedKeys.Contains(key) || !available.Contains(key, StringComparer.OrdinalIgnoreCase) ||
           (RecoveryGeneration is null && !StringComparer.OrdinalIgnoreCase.Equals(key, CurrentKey))) return false;
       CurrentKey = key;
@@ -438,9 +465,7 @@ internal sealed partial class ManagerViewModel
       // Re-anchor the next lap at the surviving image. A failed candidate
       // is not the visible member and must never become the shuffle anchor.
       Retry = null;
-      Order.Resume(key, Options.Mode == PlaylistMode.Loop
-        ? Members.SkipWhile(k => !StringComparer.OrdinalIgnoreCase.Equals(k, key)).Skip(1)
-        : Array.Empty<string>());
+      Order.ResumeAtSurvivor(key, Members);
       FailedKeys.Clear();
       BeginInterval(key, now);
       // Keep RecoveryGeneration latched until a new frame commits. The

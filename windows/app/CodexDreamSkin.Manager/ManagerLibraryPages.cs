@@ -1,6 +1,24 @@
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 
 namespace CodexDreamSkin.Manager;
+
+internal sealed class LibraryCardCollection : ObservableCollection<WallpaperCard>
+{
+  // WPF collection views support a single Reset, not multi-item Add/Remove.
+  // The new list is complete before observers see it, with no transient empty state.
+  internal void ReplaceAll(IReadOnlyList<WallpaperCard> next)
+  {
+    CheckReentrancy();
+    var previousCount = Count;
+    Items.Clear();
+    foreach (var card in next) Items.Add(card);
+    if (previousCount != Count) OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
+    OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+    OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+  }
+}
 
 internal sealed partial class ManagerViewModel
 {
@@ -8,7 +26,7 @@ internal sealed partial class ManagerViewModel
   // Only this page creates WPF containers. Decoded images have a smaller viewport budget.
   internal const int LibraryPageSize = 160;
   private bool _libraryScopePending;
-  public ObservableCollection<WallpaperCard> LibraryPageCards { get; } = new();
+  public LibraryCardCollection LibraryPageCards { get; } = new();
   public int CurrentLibraryPage { get; private set; } = 1;
   public int LibraryPageCount => Math.Max(1, (Wallpapers.Count + LibraryPageSize - 1) / LibraryPageSize);
   public bool HasLibraryPages => LibraryPageCount > 1;
@@ -81,18 +99,23 @@ internal sealed partial class ManagerViewModel
     WarmLibraryThumbnails(_lifetime.Token);
   }
 
-  private void RefreshLibraryPage()
+  private void RefreshLibraryPage(bool switchGroup = false)
   {
     var reset = _libraryScopePending;
     CurrentLibraryPage = reset ? 1 : Math.Min(CurrentLibraryPage, LibraryPageCount);
     var page = Wallpapers.Skip((CurrentLibraryPage - 1) * LibraryPageSize).Take(LibraryPageSize).ToArray();
-    if (LibraryPageCards.Count > 0)
-    {
-      var retained = page.ToHashSet();
-      foreach (var card in LibraryPageCards)
-        if (!retained.Contains(card) && !ReferenceEquals(card, SelectedWallpaper)) card.Thumbnail = null;
-    }
-    SynchronizeCards(LibraryPageCards, page);
+    var retained = page.ToHashSet();
+    var leaving = LibraryPageCards.Where(card => !retained.Contains(card)).ToArray();
+    var common = LibraryPageCards.Count - leaving.Length;
+    var largest = Math.Max(page.Length, LibraryPageCards.Count);
+    // Going between All and a handful of favorites may share one tile yet
+    // retire nearly a full page. Keep incremental updates for similar groups
+    // and all single-file edits so their surviving containers stay intact.
+    SynchronizeCards(LibraryPageCards, page, switchGroup && largest > 16 && common * 4 < largest);
+    // Detach the old tiles before dropping their pixels. Otherwise a group
+    // switch also rebinds every outgoing image to null on its way out.
+    foreach (var card in leaving)
+      if (!ReferenceEquals(card, SelectedWallpaper)) card.Thumbnail = null;
     foreach (var card in page) card.IsSelected = card.Key.Equals(SelectedWallpaper?.Key, StringComparison.OrdinalIgnoreCase);
     if (reset)
     {
@@ -107,19 +130,24 @@ internal sealed partial class ManagerViewModel
     Changed(nameof(BatchSelectionLabel)); Changed(nameof(SelectAllResultsLabel));
   }
 
-  private static void SynchronizeCards(ObservableCollection<WallpaperCard> target, IReadOnlyList<WallpaperCard> next)
+  private static void SynchronizeCards(LibraryCardCollection target, IReadOnlyList<WallpaperCard> next,
+    bool batch)
   {
     if (target.SequenceEqual(next)) return;
-    // A large logical index has no item containers. Avoid quadratic moves on a
-    // complete re-sort, while maintaining stable card instances and drafts.
-    if (Math.Max(next.Count, target.Count) > LibraryPageSize)
+    // The logical index has no item containers. One update also avoids
+    // refreshing the empty-library view once per result during navigation.
+    if (batch || Math.Max(next.Count, target.Count) > LibraryPageSize)
     {
-      target.Clear();
-      foreach (var card in next) target.Add(card);
+      target.ReplaceAll(next);
       return;
     }
     // Removing absent cards first preserves surviving containers and scrolling.
     var retained = next.ToHashSet();
+    if (next.Count + target.Count > 16 && !target.Any(retained.Contains))
+    {
+      target.ReplaceAll(next);
+      return;
+    }
     for (var index = target.Count - 1; index >= 0; index--)
       if (!retained.Contains(target[index])) target.RemoveAt(index);
     for (var index = 0; index < next.Count; index++)

@@ -112,6 +112,34 @@ internal static class ManagerPlaylistOrderSelfTest
       Next(); Next();
       Require(host.Played.Count == 1 && model.PlaylistRunning, "Repeat One restarted the stream or advanced.");
       report.Add("PASS selected C plays C D stop, selected D stops at D, loop C D A B C D A, Repeat One stays on B");
+      model.SelectedWallpaper = null;
+      model.PlaylistMode = PlaylistMode.ReverseOnce;
+      model.PlaylistEntries.Single(row => row.Key == names[3]).Included = false;
+      Require(model.PlaybackStartLabel == "首张 · C" && model.PreviewGroupSummary.Contains("倒序"),
+        "Reverse preview did not start from the last checked member.");
+      host.Played.Clear();
+      Pump(model.ApplyPreviewAsync());
+      Require(model.ActivePlaybackSummary.Contains("倒序播放一次") && model.ActivePlaybackSummary.Contains("名称") &&
+        store.Load().GroupPlaylists[group.Id].Mode == PlaylistMode.ReverseOnce, "The active or saved reverse mode was incorrect.");
+      Next(); Next(); Next();
+      Require(!model.PlaylistRunning && host.Played.SequenceEqual(names.Take(3).Reverse()) &&
+        model.Wallpapers.Single(c => c.IsCurrent).Key == names[0], "Reverse once replayed, skipped or removed the final frame.");
+      model.SelectPlaylistMembers(true);
+      Start(PlaylistMode.ReverseOnce, names[1]);
+      Next(); Next();
+      Require(!model.PlaylistRunning && host.Played.SequenceEqual(new[] { names[1], names[0] }), "Reverse once ignored B or wrapped past A.");
+      Start(PlaylistMode.ReverseOnce, names[0]);
+      Next();
+      Require(!model.PlaylistRunning && host.Played.Count == 1, "Reverse once repeated after starting at the first member.");
+      Start(PlaylistMode.ReverseLoop, names[2]);
+      model.PlaylistMode = PlaylistMode.Sequential;
+      Require(model.ActivePlaybackSummary.Contains("倒序播放") && model.PreviewGroupSummary.Contains("待应用"),
+        "An unapplied draft replaced the active reverse mode.");
+      for (var i = 0; i < 6; i++) Next();
+      Require(model.PlaylistRunning && host.Played.SequenceEqual(names.Take(3).Reverse().Concat(names.Reverse())) &&
+        model.SelectedWallpaper?.Key == names[2] && model.Wallpapers.Single(c => c.IsCurrent).Key == names[0],
+        "Reverse loop did not wrap to D or changed the editor selection.");
+      report.Add("PASS reverse starts at last checked C, once stops on A, selected B A stop, loop C B A D C B A despite pending draft");
       Start(PlaylistMode.Shuffle, names[2]);
       for (var i = 1; i < 32; i++)
       {
@@ -412,7 +440,7 @@ internal static class ManagerPlaylistOrderSelfTest
     File.Move(paths[3] + ".offline", paths[3]);
     report.Add("PASS membership change during recovery retains A and retries B after a full interval");
 
-    foreach (var mode in new[] { PlaylistMode.Loop, PlaylistMode.Shuffle })
+    foreach (var mode in new[] { PlaylistMode.Loop, PlaylistMode.ReverseLoop, PlaylistMode.Shuffle })
     {
       Begin(mode);
       foreach (var path in paths.Skip(1)) File.WriteAllBytes(path, [3, 2, 1]);
@@ -422,7 +450,8 @@ internal static class ManagerPlaylistOrderSelfTest
         "A failing lap must try each other file once and retain the good frame.");
       foreach (var path in paths.Skip(1)) WriteImage(path, 2);
       Tick();
-      Require(host.Played.Count == 2 && host.Played[1] != paths[0] && (mode != PlaylistMode.Loop || host.Played[1] == paths[1]),
+      Require(host.Played.Count == 2 && host.Played[1] != paths[0] && (mode != PlaylistMode.Loop || host.Played[1] == paths[1]) &&
+        (mode != PlaylistMode.ReverseLoop || host.Played[1] == paths[^1]),
         "The visible picture was needlessly replayed after the other files recovered.");
     }
     report.Add("PASS loop and shuffle retry immediately after the survivor interval without repeating the visible image");
@@ -670,7 +699,7 @@ internal static class ManagerPlaylistOrderSelfTest
     Require(!model.PlaylistRunning && host.Attempted.Count == 4, "Stop resurrected a failed queue.");
     report.Add("PASS failed explicit start keeps old cursor, manual Stop cancels recovery");
     foreach (var entry in model.PlaylistEntries.Skip(2)) entry.Included = false;
-    foreach (var mode in new[] { PlaylistMode.Loop, PlaylistMode.Shuffle })
+    foreach (var mode in new[] { PlaylistMode.Loop, PlaylistMode.ReverseLoop, PlaylistMode.Shuffle })
     {
       Begin(mode);
       host.RejectVideo = _ => true;
@@ -683,7 +712,7 @@ internal static class ManagerPlaylistOrderSelfTest
       Require(host.Played.SequenceEqual(new[] { paths[0], paths[1], paths[0] }), "Two-card playlist lost its retry or cursor.");
     }
     report.Add("PASS two-card loop and shuffle keep the good video, wait a full interval, retry and continue");
-    foreach (var mode in new[] { PlaylistMode.Loop, PlaylistMode.Shuffle })
+    foreach (var mode in new[] { PlaylistMode.Loop, PlaylistMode.ReverseLoop, PlaylistMode.Shuffle })
     {
       Begin(mode); Tick(30);
       host.InterruptVideo(rollback: true);

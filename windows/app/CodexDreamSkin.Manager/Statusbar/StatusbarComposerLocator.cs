@@ -142,7 +142,7 @@ internal sealed partial class StatusbarComposerLocator : IDisposable
         var generation = _generation;
         var previousTitle = _attachment.Title;
         var token = _lifetime.Token;
-        _ = Task.Run(() => Refresh(target, generation, previous, previousTitle, foreground, token));
+        _ = Task.Run(() => Refresh(target, generation, previous, previousTitle, token));
       }
       revision = _attachment.Revision;
       title = VisibleConversationTitle = _attachment.Title;
@@ -173,7 +173,7 @@ internal sealed partial class StatusbarComposerLocator : IDisposable
   }
 
   private void Refresh(StatusbarWindowTarget target, long generation, Layout? previous, string? previousTitle,
-    bool foreground, CancellationToken token)
+    CancellationToken token)
   {
     bool acquired = false;
     Observation result = default;
@@ -189,7 +189,11 @@ internal sealed partial class StatusbarComposerLocator : IDisposable
         _lastHandle = target.Handle;
         _lastPid = target.ProcessId;
       }
-      if (previous == null && !foreground && !StatusbarForeground.HasExposedContent(target)) return;
+      // Opening the manager over a known conversation must not keep querying
+      // Chromium's provider through the covering window. Recheck after queuing.
+      if (NativeWallpaperWindows.GetForegroundWindow() != target.Handle &&
+          !(previous == null ? StatusbarForeground.HasExposedContent(target)
+                             : StatusbarForeground.CanPresent(target, previous.ProbeArea))) return;
       result = Measure(target, previous, previousTitle, token);
     }
     catch (Exception ex) when (ex is OperationCanceledException || AutomationUnavailable(ex)) { }
@@ -303,7 +307,7 @@ internal sealed partial class StatusbarComposerLocator : IDisposable
   {
     // Chromium menus can share the app's render HWND. Only a real semantic popup
     // on the official surface can suspend the strip. An IME or another application
-    // is already above our ordinary owned window and must never be inspected.
+    // is already above our non-activating strip and must never be inspected.
     if (NativeWallpaperWindows.GetForegroundWindow() != target.Handle) return false;
     var point = new Point(row.Anchor.Left + row.Anchor.Width / 2, row.Anchor.Top + row.Anchor.Height / 2);
     if (GetAncestor(WindowFromPoint(point), 2) != target.Handle) return false;

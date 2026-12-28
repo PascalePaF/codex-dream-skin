@@ -224,23 +224,32 @@ internal static class WallpaperLibraryState
     ArgumentNullException.ThrowIfNull(items);
     var excluded = new HashSet<string>(settings.ExcludedWallpaperKeys, KeyComparer);
     var seen = new HashSet<string>(KeyComparer);
-    HashSet<string>? members = groupId switch
-    {
-      AllGroupId => null,
-      FavoritesGroupId => new(settings.FavoriteWallpaperKeys, KeyComparer),
-      UngroupedGroupId => new(settings.LibraryGroups.SelectMany(group => group.WallpaperKeys), KeyComparer),
-      _ => new(FindGroup(settings, groupId).WallpaperKeys, KeyComparer),
-    };
+    var includes = GroupMembership(settings, groupId);
     var result = new List<WallpaperItem>();
     foreach (var item in items)
     {
       if (item is null || !TryNormalizePath(item.Path, out var key) || excluded.Contains(key) || !seen.Add(key))
         continue;
-      if (members is not null && members.Contains(key) == (groupId == UngroupedGroupId)) continue;
+      if (!includes(key)) continue;
       result.Add(item);
       CheckLimit(result.Count, MaximumItems);
     }
     return result;
+  }
+
+  // Use exactly the same membership test on an already validated, sorted
+  // library index. The caller supplies normalized settings and canonical keys.
+  internal static Func<string, bool> GroupMembership(AppSettings settings, string groupId)
+  {
+    if (groupId == AllGroupId) return static _ => true;
+    IEnumerable<string> keys = groupId switch
+    {
+      FavoritesGroupId => settings.FavoriteWallpaperKeys,
+      UngroupedGroupId => settings.LibraryGroups.SelectMany(group => group.WallpaperKeys),
+      _ => FindGroup(settings, groupId).WallpaperKeys,
+    };
+    var members = keys.ToHashSet(KeyComparer);
+    return groupId == UngroupedGroupId ? key => !members.Contains(key) : members.Contains;
   }
 
   // A missing file can hide an intentionally unchecked member of a named

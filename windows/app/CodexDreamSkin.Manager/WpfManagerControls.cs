@@ -16,6 +16,13 @@ namespace CodexDreamSkin.Manager;
 
 public sealed class ResponsiveWallpaperPanel : System.Windows.Controls.Panel
 {
+  // Keep the ListBoxItem (selection, keyboard navigation and scroll target)
+  // but defer its image, footer and controls until the viewport approaches.
+  public static readonly DependencyProperty CardReadyProperty = DependencyProperty.RegisterAttached(
+    "CardReady", typeof(bool), typeof(ResponsiveWallpaperPanel), new FrameworkPropertyMetadata(false));
+  public static bool GetCardReady(DependencyObject element) => (bool)element.GetValue(CardReadyProperty);
+  public static void SetCardReady(DependencyObject element, bool ready) => element.SetValue(CardReadyProperty, ready);
+
   public static readonly DependencyProperty DesiredItemWidthProperty = DependencyProperty.Register(
     nameof(DesiredItemWidth), typeof(double), typeof(ResponsiveWallpaperPanel),
     new FrameworkPropertyMetadata(226d, FrameworkPropertyMetadataOptions.AffectsMeasure));
@@ -31,11 +38,18 @@ public sealed class ResponsiveWallpaperPanel : System.Windows.Controls.Panel
     var columns = Columns(width);
     var itemWidth = Math.Max(1, (width - (columns - 1) * Gap) / columns);
     double height = 0, rowHeight = 0;
+    // Every library card uses the same image aspect and two single-line
+    // captions. Measure one real card at the current width/font/DPI rather
+    // than baking in a height for the as-yet empty containers.
+    var initial = Math.Max(12, columns * 2);
+    var firstHeight = 0d;
     for (var index = 0; index < InternalChildren.Count; index++)
     {
       var child = InternalChildren[index];
+      if (index < initial && !GetCardReady(child)) SetCardReady(child, true);
       child.Measure(new WpfSize(itemWidth, double.PositiveInfinity));
-      rowHeight = Math.Max(rowHeight, child.DesiredSize.Height);
+      if (index == 0) firstHeight = child.DesiredSize.Height;
+      rowHeight = Math.Max(rowHeight, GetCardReady(child) ? child.DesiredSize.Height : firstHeight);
       if ((index + 1) % columns == 0 || index == InternalChildren.Count - 1)
       {
         height += rowHeight + (index < InternalChildren.Count - 1 ? Gap : 0);
@@ -55,7 +69,10 @@ public sealed class ResponsiveWallpaperPanel : System.Windows.Controls.Panel
       var count = Math.Min(columns, InternalChildren.Count - start);
       var rowHeight = 0d;
       for (var offset = 0; offset < count; offset++)
-        rowHeight = Math.Max(rowHeight, InternalChildren[start + offset].DesiredSize.Height);
+      {
+        var child = InternalChildren[start + offset];
+        rowHeight = Math.Max(rowHeight, GetCardReady(child) ? child.DesiredSize.Height : InternalChildren[0].DesiredSize.Height);
+      }
       for (var offset = 0; offset < count; offset++)
         InternalChildren[start + offset].Arrange(new WpfRect(offset * (itemWidth + Gap), y, itemWidth, rowHeight));
       y += rowHeight + Gap;

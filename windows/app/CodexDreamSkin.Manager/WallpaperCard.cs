@@ -11,8 +11,8 @@ internal sealed class WallpaperCard : ObservableState
   private bool _isMarked;
   private bool _isCurrent;
   public WallpaperCard(WallpaperItem item) : this(item, WallpaperThumbnailSource.Read(item)) { }
-  internal WallpaperCard(WallpaperItem item, WallpaperThumbnailSource source)
-  { _item = item; Key = WallpaperLibraryState.KeyFor(item); ThumbnailSource = source; }
+  internal WallpaperCard(WallpaperItem item, WallpaperThumbnailSource source, string? key = null)
+  { _item = item; Key = key ?? WallpaperLibraryState.KeyFor(item); ThumbnailSource = source; }
   internal string Key { get; }
   public WallpaperItem Item => _item;
   public string Name => Item.Name;

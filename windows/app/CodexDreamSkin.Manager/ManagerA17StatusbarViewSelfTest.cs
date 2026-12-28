@@ -96,6 +96,20 @@ internal static class ManagerA17StatusbarViewSelfTest
         !form.Visible && SendMessage(form.Handle, 0x21, IntPtr.Zero, IntPtr.Zero) == new IntPtr(3),
         "Chips and popovers accept local clicks without taking keyboard focus or adding taskbar buttons.");
     }
+    using var target = new Form();
+    strip.ShowDetached(target.Handle);
+    Require(strip.Visible && NativeWallpaperWindows.GetWindow(strip.Handle, 4) != target.Handle &&
+      StatusbarForeground.IsOurOverlay(strip.Handle, target.Handle) &&
+      !StatusbarForeground.IsOurOverlay(strip.Handle, details.Handle) &&
+      !StatusbarForeground.IsOurOverlay(details.Handle, target.Handle),
+      "The strip must not join the target window's owner chain or exempt unrelated windows.");
+    details.Show(strip);
+    Require(StatusbarForeground.IsOurOverlay(details.Handle, target.Handle),
+      "Only the strip's local popover follows its logical target.");
+    details.Hide();
+    strip.Hide();
+    Require(!StatusbarForeground.IsOurOverlay(strip.Handle, target.Handle),
+      "Hidden strips no longer participate in hit testing.");
   }
 
   private static void RequireTransparentReadouts(StatusbarPills layout, uint dpi, StatusbarType type, StatusbarPalette palette)

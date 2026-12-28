@@ -2,13 +2,13 @@
 
 # codex dream skin
 
-[What's new](docs/releases/V1.0.1.A40-en.md) · Clearer stills for Workshop GIFs that fade in, with automatic refresh of existing web covers.
+[What's new](docs/releases/V1.0.1.A41-en.md) · Six playback orders, pinned preview controls, faster group navigation and a more independent status overlay.
 
 Image and video wallpapers for a normally launched official Codex desktop window on Windows. Select a wallpaper, preview your changes, then press Apply. Switching wallpapers does not require restarting the official client.
 
 [简体中文](README.md) · [Downloads](https://github.com/PascalePaF/codex-dream-skin/releases) · [Changes](CUSTOM_CHANGELOG.md) · [Issues](https://github.com/PascalePaF/codex-dream-skin/issues)
 
-This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.1.A40**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
+This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-Dynamic-Skin](https://github.com/CCDawn/Codex-Dynamic-Skin). This page describes source version **V1.0.1.A41**. Published installers are available on [Releases](https://github.com/PascalePaF/codex-dream-skin/releases). See [NOTICE](NOTICE.md) for attribution, branding and the project's independent status, and [LICENSE](LICENSE) for the MIT software license.
 
 ## Features
 
@@ -19,7 +19,7 @@ This **standalone Windows wallpaper manager** is customized from [CCDawn/Codex-D
 - The suit logo follows the light or dark palette. Click the current wallpaper name in the sidebar to copy it.
 - A permanent Favorites group collects existing favorites. Completed Workshop downloads are added automatically by default, with an option in Settings.
 - Choose a playback group in Preview. Both group selectors stay in sync. Click a thumbnail and check the starting wallpaper above **应用播放** (Apply playback). Click Apply to start there. Clicking the caption copies the name. In the full playlist editor, select a row and click **设为起点** (Set as start) to include and preview that member. You can include an unchecked wallpaper directly from Preview. Browsing or editing leaves the current queue running until you apply. Stop playback keeps the current image. For a single wallpaper, choose **仅当前壁纸** (Current wallpaper only).
-- **顺序播放一次** (Play once in order) follows library order from the selection to the last checked member and stops. **顺序循环** (Loop in order) wraps to the beginning. Shuffle starts with the selection and plays every member once per pass. Applying the same shuffle again advances to the next member. Repeat one keeps the selected wallpaper. Search, filters and pagination leave the submitted queue intact.
+- **顺序播放** (Forward) and **倒序播放** (Reverse) follow library order from your selection and wrap around. **顺序播放一次** and **倒序播放一次** stop at the last or first checked member respectively. **随机播放** (Shuffle) starts with the selection and plays every member once per pass. Applying the same shuffle again advances to the next member. **单个循环** (Repeat one) keeps the selection. Search, filters and pagination leave the submitted queue intact.
 - Preview and Advanced → Playback share one interval per group, from 30 seconds to seven days. Bare numbers mean seconds. Upgrades keep the previous mode's effective time. The full panel lets you select members, override an individual time or restore the group interval. Pending drafts defer automatic updates.
 - Select wallpapers in Batch mode and choose Auto color to analyze each image independently. Cancel while processing or undo the previews before saving. Confirm Save color results to update only the selected colors, preserving saved framing, opacity and playback settings. Reapply the playlist to use the new colors.
 - The enlarged preview scales the full client window to fit. The sidebar shows the manager’s CPU, GPU and memory usage.

@@ -85,6 +85,7 @@ jobs:
           New-Item -Path $evidence -ItemType Directory | Out-Null
           $env:TEMP = $evidence
           $env:TMP = $evidence
+          $env:CDS_GROUP_BENCHMARK = '1'
           $test = Start-Process $manager -ArgumentList '--self-test' -WindowStyle Hidden -PassThru -Wait
           $journal = @(Get-ChildItem -Path (Join-Path $evidence 'codex-manager-self-test-*\steps.log') -File)
           if ($journal.Count -ne 1) { throw 'Expected one self-test journal' }
@@ -95,6 +96,8 @@ jobs:
             throw "Manager self-test failed with exit code $($test.ExitCode)"
           }
           ./tools/verify-manager-self-test.ps1 -JournalPath $journal[0].FullName
+          Get-Content -LiteralPath (Join-Path $evidence 'cds-group-benchmark.txt') -ErrorAction Stop
+          Get-Content -LiteralPath (Join-Path $evidence 'cds-library-cards.txt') -ErrorAction Stop
           if ((Get-FileHash -LiteralPath $manager -Algorithm SHA256).Hash -ne $hash) { throw 'Manager changed during self-test' }
       - name: Build and test modern Setup
         shell: pwsh
